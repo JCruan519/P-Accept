@@ -66,11 +66,15 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
         r")"
     ),
     "arxiv_stamp": re.compile(r"(?i)\barxiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?\b"),
-    "email": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
-    "url": re.compile(r"(?i)(?:https?://\S+|www\.\S+|github\.com/\S+|huggingface\.co/\S+|gitlab\.com/\S+)"),
+    "email": re.compile(r"(?:\{[^{}\n]*\}|[A-Za-z0-9._%+-]+)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    "url": re.compile(r"(?i)(?:https?://\S+|www\.\S+|github\.com/\S+|huggingface\.co/\S+|gitlab\.com/\S+|[\w.-]+\.github\.io\b)"),
 }
 
-_WRAPPED_URL_RE = re.compile(r"(?i)https?:\s*\n\s*//\S+")
+# Line-wrapped URLs: "https:\n//..." and URLs broken after "/" or "-" ("https://github.com/\nuser/repo")
+_WRAPPED_URL_RE = re.compile(
+    r"(?i)https?:\s*\n\s*//\S+|"
+    r"(?:https?://|www\.|(?:github|gitlab|huggingface)\.(?:com|co)/|[\w.-]+\.github\.io)\S*[/-][^\S\n]*\n[^\S\n]*\S+"
+)
 _BARE_YEAR_LINE_RE = re.compile(r"^\s*(?:19|20)\d{2}\.?\s*$")
 
 # Patterns stripped during sanitization
@@ -567,8 +571,8 @@ def _sanitize_text_block(
     # Pass 3: Inline redactions (URLs including line-wrapped URLs, emails, arXiv IDs, DOIs, copyright snippets, awards, venues)
     text = _WRAPPED_URL_RE.sub("[ANONYMIZED_URL]", text)
     text = re.sub(r"(?i)(?:https?://\S+|www\.\S+)", "[ANONYMIZED_URL]", text)
-    text = re.sub(r"(?i)(?:github|gitlab|huggingface)\.(?:com|co)/\S+", "[ANONYMIZED_URL]", text)
-    text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[ANONYMIZED_EMAIL]", text)
+    text = re.sub(r"(?i)(?:(?:github|gitlab|huggingface)\.(?:com|co)/\S+|[\w.-]+\.github\.io\b\S*)", "[ANONYMIZED_URL]", text)
+    text = re.sub(r"(?:\{[^{}\n]*\}|[A-Za-z0-9._%+-]+)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[ANONYMIZED_EMAIL]", text)
     text = re.sub(r"(?i)\barxiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?\b", "[PREPRINT_ID]", text)
     text = re.sub(r"(?i)\bdoi\s*[:/]?\s*10\.\d{4,9}/\s*\S*", "[DOI_REDACTED]", text)
     text = re.sub(r"10\.(?:1145|1109)/\s*\S*", "[DOI_REDACTED]", text)
