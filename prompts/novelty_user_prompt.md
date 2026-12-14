@@ -48,11 +48,26 @@ Return ONLY a single valid JSON object with these exact keys:
     }
   },
   "pioneer_bonus": {
-    "score": <integer 0, 1, or 2 (null if is_benchmark_paper is true): 1-2 ONLY if first method/theory paper pioneering a cross-domain intersection such as embodied AI x unlearning or LLM x diffusion; distinct from narrower new_scenario>,
-    "evidence": "Cross-domain intersection pioneered (or 'Not a cross-domain first' if 0, or null if benchmark)."
+    "score": <integer 0, 1, or 2 (null if is_benchmark_paper is true): 1=cross-subfield pioneer bridging two distinct specialized subfields (e.g., machine unlearning x world models, mechanistic interpretability x physics-informed neural PDEs, topological data analysis x machine unlearning, formal verification x MARL); 2=macro-field pioneer opening a new macro-scale direction or top-level cross-pillar fusion; 0=single established subfield or crowded intersection>,
+    "evidence": "Macro-field or cross-subfield intersection pioneered (or 'Not a cross-domain pioneer' if 0, or null if benchmark)."
+  },
+  "novelty_penalties": {
+    "textbook_assembly_exercise": {
+      "deduction": <integer 0, 1, or 2 (null if is_benchmark_paper is true): deduct 1-2 if classical textbook tools are assembled into a tidy exercise without solving a real high-friction bottleneck>,
+      "evidence": "Concrete audit citing whether this is a textbook assembly exercise without real pain-point resolution (or 'None', or null if benchmark)."
+    },
+    "artificial_closed_assumption_tautology": {
+      "deduction": <integer 0, 1, or 2 (null if is_benchmark_paper is true): deduct 1-2 if unrealistic, isolated artificial assumptions manufacture a closed loop whose insight reduces to mere definitional corollaries>,
+      "evidence": "Concrete audit citing whether artificial closed assumptions + definitional-corollary insight apply (or 'None', or null if benchmark)."
+    },
+    "zero_gain_overcomplexity": {
+      "deduction": <integer 0, 1, or 2 (null if is_benchmark_paper is true): deduct 1-2 if elaborate proposed machinery performs nearly identically to a trivial one-line or naive baseline>,
+      "evidence": "Concrete audit citing exact empirical gap vs. trivial/one-line baseline (or 'None', or null if benchmark)."
+    },
+    "total_deduction": <integer 0, 1, or 2 (null if is_benchmark_paper is true), strictly equal to min(2, textbook_assembly_exercise.deduction + artificial_closed_assumption_tautology.deduction + zero_gain_overcomplexity.deduction)>
   },
   "fallback_default_assessment": "<null unless routing_mode == 'fallback_default'; otherwise 3-4 sentences evaluating benchmark gap, task realism, curation rigor, and diagnostic novelty on a 1-10 default scale>",
-  "total_novelty_score": <integer 0-10 equal to min(10, active ruler axes + pioneer_bonus) (or 1-10 default score if fallback_default)>,
+  "total_novelty_score": <integer 0-10 equal to max(0, min(10, active ruler axes + pioneer_bonus) - novelty_penalties.total_deduction) (or 1-10 default score if fallback_default)>,
   "novelty_tier": "<'T0_Zero_or_AutoSlop (0-1)' | 'T1_Incremental_Patch (2-4)' | 'T2_Solid_Research (5-6)' | 'T3_Strong_Breakthrough (7-8)' | 'T4_Paradigm_Leap (9-10)' | 'Benchmark_Default_Route'>",
   "human_reviewer_verdict": "2 blunt sentences summarizing whether a picky human researcher would find this genuinely refreshing/inspiring or dismiss it as polished routine/auto-slop."
 }

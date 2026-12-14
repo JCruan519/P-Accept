@@ -57,6 +57,10 @@ def _novelty_payload(
     field_impact: int | None = None,
     gate_b: bool = False,
     pioneer_bonus: int = 0,
+    penalty_textbook: int = 0,
+    penalty_artificial: int = 0,
+    penalty_zero_gain: int = 0,
+    penalty_total: int | None = None,
     total_score: int = 10,
     novelty_tier: str = "T4_Paradigm_Leap (9-10)",
     mechanical_ab: bool = False,
@@ -91,6 +95,12 @@ def _novelty_payload(
                 "field_impact": {"score": None, "evidence": None},
             },
             "pioneer_bonus": {"score": None, "evidence": None},
+            "novelty_penalties": {
+                "textbook_assembly_exercise": {"deduction": None, "evidence": None},
+                "artificial_closed_assumption_tautology": {"deduction": None, "evidence": None},
+                "zero_gain_overcomplexity": {"deduction": None, "evidence": None},
+                "total_deduction": None,
+            },
             "fallback_default_assessment": "Strong new curated evaluation suite filling a real diagnostic gap.",
             "total_novelty_score": total_score,
             "novelty_tier": "Benchmark_Default_Route",
@@ -140,7 +150,26 @@ def _novelty_payload(
         },
         "pioneer_bonus": {
             "score": pioneer_bonus,
-            "evidence": "First method bridging two distinct subfields." if pioneer_bonus > 0 else "Not a cross-domain first.",
+            "evidence": "First method bridging two distinct subfields." if pioneer_bonus > 0 else "Not a cross-domain pioneer.",
+        },
+        "novelty_penalties": {
+            "textbook_assembly_exercise": {
+                "deduction": penalty_textbook,
+                "evidence": "Textbook assembly." if penalty_textbook > 0 else "None",
+            },
+            "artificial_closed_assumption_tautology": {
+                "deduction": penalty_artificial,
+                "evidence": "Artificial closed assumptions." if penalty_artificial > 0 else "None",
+            },
+            "zero_gain_overcomplexity": {
+                "deduction": penalty_zero_gain,
+                "evidence": "Negligible gain vs one-line baseline." if penalty_zero_gain > 0 else "None",
+            },
+            "total_deduction": (
+                min(2, penalty_textbook + penalty_artificial + penalty_zero_gain)
+                if penalty_total is None
+                else penalty_total
+            ),
         },
         "fallback_default_assessment": None,
         "total_novelty_score": total_score,
@@ -216,6 +245,11 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     )
     nov_sys, nov_usr = render_novelty_prompts(latex_body, use_vision=True)
     assert "0-10 Innovation Ruler" in nov_sys
+    assert "Shock Value" in nov_sys
+    assert "Cross-Subfield Pioneer" in nov_sys
+    assert "Macro-Field Pioneer" in nov_sys
+    assert "DISCRETIONARY NOVELTY PENALTIES" in nov_sys
+    assert "novelty_penalties" in nov_usr
     assert "ATTACHED VISUAL PAGES:" in nov_usr
     assert "\\mathcal{F}_\\epsilon" in nov_usr
     assert "literal {paper_text} and {novelty_context}" in nov_usr
@@ -244,6 +278,43 @@ def test_novelty_validator_routes_gates_and_rejects_inconsistencies() -> None:
     assert pioneer_capped["total_novelty_score"] == 10
     with pytest.raises(ValueError, match="pioneer_bonus"):
         validate_novelty_payload(_novelty_payload(pioneer_bonus=3, total_score=10))
+
+    # 1c. Novelty penalties cap deduction at 2 and floor total_novelty_score at 0
+    penalized = validate_novelty_payload(
+        _novelty_payload(
+            new_problem=1,
+            new_paradigm=1,
+            insight=1,
+            new_scenario=0,
+            new_algorithm=1,
+            penalty_textbook=1,
+            penalty_artificial=1,
+            penalty_zero_gain=1,
+            total_score=2,
+            novelty_tier="T1_Incremental_Patch (2-4)",
+        )
+    )
+    assert penalized["novelty_penalties"]["total_deduction"] == 2
+    assert penalized["total_novelty_score"] == 2
+
+    floored = validate_novelty_payload(
+        _novelty_payload(
+            new_problem=0,
+            new_paradigm=0,
+            insight=0,
+            new_scenario=0,
+            new_algorithm=1,
+            penalty_zero_gain=2,
+            total_score=0,
+            novelty_tier="T0_Zero_or_AutoSlop (0-1)",
+        )
+    )
+    assert floored["total_novelty_score"] == 0
+
+    with pytest.raises(ValueError, match="novelty_penalties.total_deduction"):
+        validate_novelty_payload(_novelty_payload(penalty_textbook=1, penalty_total=2, total_score=8))
+    with pytest.raises(ValueError, match="novelty_penalties.total_deduction"):
+        validate_novelty_payload(_novelty_payload(penalty_textbook=2, penalty_artificial=1, penalty_total=3, total_score=7))
 
     # 2. Route 3 negative auto-slop trap (One Order, Many Queries: 0/10)
     neg = validate_novelty_payload(

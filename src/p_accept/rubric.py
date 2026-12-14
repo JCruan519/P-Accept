@@ -31,6 +31,11 @@ PROMPT_FILENAMES: dict[str, str] = {
 NOVELTY_ROUTING_MODES: frozenset[str] = frozenset(
     {"fallback_default", "analytical_diagnostic_route", "strict_novelty_ruler"}
 )
+NOVELTY_PENALTY_KEYS: tuple[str, ...] = (
+    "textbook_assembly_exercise",
+    "artificial_closed_assumption_tautology",
+    "zero_gain_overcomplexity",
+)
 EVIDENCE_PARADIGMS: frozenset[str] = frozenset({"empirical", "pure_theory", "hybrid"})
 COMPUTE_REGIMES: frozenset[str] = frozenset({"heavy_compute", "light_or_medium_compute"})
 POSITIONING_VERDICTS: tuple[str, ...] = (
@@ -243,6 +248,30 @@ def validate_novelty_payload(parsed: Any) -> dict[str, Any]:
             pioneer_score = _require_int(pb.get("score"), 0, 2, "pioneer_bonus.score")
             _require_str(pb.get("evidence"), "pioneer_bonus.evidence")
 
+        penalty_score = 0
+        if "novelty_penalties" in out:
+            np_block = out.get("novelty_penalties")
+            if not isinstance(np_block, dict):
+                raise ValueError("novelty_penalties must be a JSON object.")
+            raw_deduction_sum = 0
+            for pkey in NOVELTY_PENALTY_KEYS:
+                pitem = np_block.get(pkey)
+                if not isinstance(pitem, dict):
+                    raise ValueError(f"novelty_penalties.{pkey} must be a JSON object.")
+                raw_deduction_sum += _require_int(
+                    pitem.get("deduction"), 0, 2, f"novelty_penalties.{pkey}.deduction"
+                )
+                _require_str(pitem.get("evidence"), f"novelty_penalties.{pkey}.evidence")
+            penalty_score = _require_int(
+                np_block.get("total_deduction"), 0, 2, "novelty_penalties.total_deduction"
+            )
+            expected_deduction = min(2, raw_deduction_sum)
+            if penalty_score != expected_deduction:
+                raise ValueError(
+                    f"novelty_penalties.total_deduction ({penalty_score}) does not match "
+                    f"min(2, sum of deductions) ({expected_deduction})"
+                )
+
         core_scores: dict[str, int] = {}
         for axis in ("new_problem", "new_paradigm", "insight"):
             item = core_axes.get(axis)
@@ -309,10 +338,11 @@ def validate_novelty_payload(parsed: Any) -> dict[str, Any]:
             expected_total = core_sum + scen_score + alg_score
 
         total = _require_int(out.get("total_novelty_score"), 0, 10, "total_novelty_score")
-        capped_expected = min(10, expected_total + pioneer_score)
+        capped_expected = max(0, min(10, expected_total + pioneer_score) - penalty_score)
         if total != capped_expected:
             raise ValueError(
-                f"Novelty total_novelty_score ({total}) does not match min(10, active axes + pioneer_bonus) ({capped_expected})"
+                f"Novelty total_novelty_score ({total}) does not match "
+                f"max(0, min(10, active axes + pioneer_bonus) - novelty_penalties.total_deduction) ({capped_expected})"
             )
 
     expected_tier = canonical_novelty_tier(total, routing)
@@ -554,6 +584,9 @@ def rubric_to_dossier(novelty: dict[str, Any], five_dims: dict[str, Any]) -> dic
     trap_note = ""
     if traps["is_mechanical_ab_or_patchwork"]:
         trap_note = " Flagged as mechanical A+B / incremental patchwork."
+    penalties = novelty.get("novelty_penalties")
+    if isinstance(penalties, dict) and isinstance(penalties.get("total_deduction"), int) and penalties["total_deduction"] > 0:
+        trap_note += f" Novelty deductions: -{penalties['total_deduction']}."
     nov_audit = (
         f"[Novelty: {novelty['total_novelty_score']}/10 | {novelty['novelty_tier']} | "
         f"route={novelty['routing_mode']}] {novelty['paper_core_claim']} "

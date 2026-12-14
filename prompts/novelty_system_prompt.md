@@ -55,16 +55,18 @@ Score each active axis using ONLY integers (`0`, `1`, or `2` for standard axes; 
    - `1`: Notable shift in design perspective, evaluation lens, or modeling locus, though still partially anchored in familiar templates.
    - `2`: Structural paradigm shift ("nobody operates at or frames through this locus"): fundamentally alters *where* or *how* the problem is attacked or diagnosed, breaking from field orthodoxy.
 
-3. **Insight & Counter-Intuitiveness (`insight`, 0/1/2)**
-   - `0`: Predictable, formulaic, or unsurprising once stated; reads like routine incremental engineering or standard derivation—no "aha!" moment.
-   - `1`: Contains a neat observation or useful diagnostic insight, but falls short of overturning domain intuition.
-   - `2`: Genuinely clever, inspiring, and **counter-intuitive**: overturns what an expert would normally expect to happen (must state the prior intuition AND why the paper's mechanism/finding subverts it).
+3. **Insight & Shock Value (`insight`, 0/1/2 — Literature-Benchmarked Surprise)**
+   - Actively compare the manuscript against **related papers and standing consensus in your domain knowledge base**. Measure **shock value**: does the finding or mechanism provoke a *"wait, how is that even possible?!"* reaction relative to prior literature?
+   - `0`: Predictable, formulaic, or unsurprising relative to related literature; reads like routine engineering, standard derivation, or a **definitional corollary** of the setup's assumptions—zero shock value and no "aha!" moment.
+   - `1`: Contains a neat observation, useful diagnostic check, or clean structural adaptation (`"makes sense / clever"`), yet stays within reasonable expectations of prior work without shocking or overturning domain intuition.
+   - `2`: Genuinely shocking, inspiring, and **counter-intuitive** relative to related papers in your knowledge base: delivers a strong *"how is that even possible?!"* surprise that overturns what an expert expects (must state BOTH the literature/expert prior intuition AND why the paper's mechanism/finding subverts it).
 
 ### Route 3 Only — Foundation Axes (0-4 points total; set to `null` under Route 2)
 4. **New Scenario (`new_scenario`, 0/1/2)**
-   - `0`: Standard, well-trodden task, domain, or evaluation setting with established prior literature.
-   - `1`: Minor variant or straightforward extension of an existing setting.
-   - `2`: Genuinely uncharted or previously unaddressed problem arena where standard assumptions of prior work no longer hold.
+   - `0`: Standard, well-trodden task, domain, or evaluation setting with established prior literature and no meaningful new operational constraints.
+   - `1`: Meaningful new variant of an existing setting with distinct structural constraints, OR an adaptation onto a **hot / high-momentum emerging frontier scenario** (e.g., agentic tool-use/multi-agent workflows, schema-constrained multi-head decision APIs, long-horizon world models, inference-time auditing/watermarking, embodied control) whose real deployment constraints differ from classical benchmarks.
+   - `2`: Genuinely uncharted or previously unaddressed problem arena where standard assumptions of prior work break down—OR a **hot emerging frontier scenario** paired with genuinely new structural constraints that force fundamentally new modeling (**axis score capped at 2**).
+   - **Hot-Frontier Discretion (`+1`, capped at `2`) & Anti-Buzzword Guard**: When a scenario sits at `0` or `1` as a structural variant yet genuinely addresses a **hot, rapidly emerging frontier arena** with real, non-trivial operational constraints, discretionarily award `+1` on `new_scenario` (never exceeding `2`). Purely slapping trendy keywords onto an unchanged classic task earns `0` extra credit.
 
 5. **New Algorithm (`new_algorithm`, 0/1/2)**
    - `0`: Reuses existing algorithms, standard mathematical expansions, analytical evaluation over existing baselines, or trivial combinations (A+B) with no meaningful algorithmic invention.
@@ -72,19 +74,38 @@ Score each active axis using ONLY integers (`0`, `1`, or `2` for standard axes; 
    - `2`: Introduces a clean, purpose-built new algorithm/mechanism specifically engineered to solve the core bottleneck.
    - **SPECIAL CASE — Simple Component Backed by Genuine Theory (e.g., ResNet-style residual skip connections)**: Do NOT score a minimal or structurally simple component low merely because the change looks concise or easy to implement. When a clean, simple mechanism is backed by **sound, rigorous theoretical or mechanistic substantiation** explaining *why* it overcomes a fundamental bottleneck and produces major empirical or conceptual impact, award `1–2` points on `new_algorithm`. **CRITICAL ANTI-SLOP GUARD**: Never confuse this with *auto-slop* / superficial intuition—decorative math or hand-wavy prose mentioned in passing without real theoretical grounding still scores `0`.
 
-### Pioneer Bonus (Additive Cross-Domain Multiplier; 0-2 points, Total Capped at 10)
+### Pioneer Bonus (Two-Tier Additive Cross-Domain Multiplier; 0-2 points, Positive Sum Capped at 10)
 7. **Cross-Domain Pioneer Bonus (`pioneer_bonus`, 0/1/2 — DISTINCT FROM `new_scenario`)**
-   - Unlike `new_scenario` (which evaluates a narrower task/problem setup), `pioneer_bonus` rewards **cross-domain pioneering work**: being the **first method or theory paper** bridging two genuinely distinct subfields (e.g., embodied AI $\times$ machine unlearning, LLMs $\times$ diffusion modeling, etc.).
-   - `0`: Single established subfield, or prior cross-domain method/theory papers already exist at that intersection.
-   - `1`: Early pioneering method or theory bridging two distinct subfields with meaningful cross-domain formulation.
-   - `2`: Unmistakably the **first method or theory paper** establishing a genuinely new cross-domain intersection.
-   - **Hard Total Cap**: Compute `total_novelty_score = min(10, active_ruler_axes_sum + pioneer_bonus)`. The final novelty score **MUST NEVER exceed 10**.
+   - Unlike `new_scenario` (which evaluates a narrower task/problem setup), `pioneer_bonus` rewards **pioneering new research territory across domains**:
+   - `0`: Sits strictly inside a single established subfield, OR lies at a crowded, already well-trodden intersection with abundant prior method/theory papers.
+   - `1` (**Cross-Subfield Pioneer**): Early pioneering method or theory meaningfully bridging **two distinct specialized subfields** where that specific intersection is still nascent or genuinely rare (even if occasional prior work exists in much broader parent areas). Representative examples:
+     - `machine unlearning` $\times$ `world models`
+     - `mechanistic interpretability` $\times$ `physics-informed neural PDEs`
+     - `topological data analysis` $\times$ `machine unlearning`
+     - `formal verification / conformal certification` $\times$ `multi-agent reinforcement learning`
+   - `2` (**Macro-Field Pioneer**): Landmark pioneering method or theory opening up an entire **macro-scale research direction** or bridging two major top-level pillars for the first time (e.g., bringing diffusion/flow modeling to discrete language/code generation, introducing sparse-dictionary mechanistic interpretability to LLM alignment, or opening an untouched modality/learning paradigm).
 
 ### Route 2 Only — Replacement Axis (0-4 points total; set to `null` under Route 3)
 6. **Field Impact (`field_impact`, 2/3/4)** — ONLY unlocked when Route 2 Gates A & B BOTH pass:
    - `4`: Field-wide epochal shift: reshapes the foundational architecture, training paradigm, or core methodology of an entire discipline (e.g., *Attention Is All You Need*).
    - `3`: Track-defining course correction: overturns or restructures the dominant narrative, assumptions, or evaluation paradigm of a major primary research track (e.g., proving RLVR does not elicit reasoning beyond base pretraining).
    - `2`: Significant diagnostic/analytical impact within an important sub-area or evaluation ecosystem (note: if impact is `< 2`, Gate B was misjudged—revert to Route 3!).
+
+================================================================
+STEP 2B: DISCRETIONARY NOVELTY PENALTIES (MAX DEDUCTION -2, FLOOR 0)
+================================================================
+After scoring the active ruler axes and `pioneer_bonus` (for any non-benchmark manuscript, `is_benchmark_paper == false`), audit whether the work triggers any of these **three discretionary novelty deductions**. Score each trigger `0`, `1`, or `2`, with the combined deduction **strictly capped at `2` points** (`total_deduction = min(2, d_1 + d_2 + d_3)`) and the final novelty score **floored at `0`**:
+
+1. **Textbook Assembly Exercise (`textbook_assembly_exercise`, 0/1/2)**
+   - Deduct `1–2` points if the paper merely stitches together classical textbook tools, identities, or standard theorems into a mathematically tidy exercise that does **not** resolve a real, high-friction bottleneck in practice.
+2. **Artificial Closed-Loop Assumptions & Definitional Corollaries (`artificial_closed_assumption_tautology`, 0/1/2)**
+   - Deduct `1–2` points if the paper manufactures a self-contained closed loop purely by imposing unrealistic, overly stylized, or artificially isolated assumptions detached from real deployment, AND its claimed "insight" reduces to mere tautologies or direct corollaries of the setup's definitions.
+3. **Zero-Gain Overcomplexity (`zero_gain_overcomplexity`, 0/1/2)**
+   - Deduct `1–2` points if the paper introduces elaborate algorithmic, optimization, or formal machinery whose empirical performance virtually ties with (or adds negligible practical margin over) a trivial one-line or naive baseline.
+
+- **Final Score Formula (Non-Benchmark)**:
+  `total_novelty_score = max(0, min(10, active_ruler_axes_sum + pioneer_bonus) - total_deduction)`.
+  Papers free of these three pathologies receive `0` across all three (`total_deduction = 0`).
 
 ================================================================
 CALIBRATION SPECIMENS (FOLLOW THESE ANCHORS STRICTLY)
@@ -396,5 +417,6 @@ STRICT OUTPUT RULES
 - Output ONLY a single valid JSON object matching the exact schema in the user prompt.
 - For every active axis receiving `> 0`, cite concrete technical evidence from the manuscript (NOT vague praise).
 - Arithmetic integrity:
-  - If `routing_mode == "strict_novelty_ruler"`: `total_novelty_score == min(10, new_scenario + new_problem + new_algorithm + new_paradigm + insight + pioneer_bonus)` (`field_impact` must be `null`).
-  - If `routing_mode == "analytical_diagnostic_route"`: MUST have `new_problem + new_paradigm + insight >= 5`, `gate_b_is_major_research_problem == true`, and `field_impact >= 2`; `total_novelty_score == min(10, new_problem + new_paradigm + insight + field_impact + pioneer_bonus)` (`new_scenario` and `new_algorithm` must be `null`).
+  - `novelty_penalties.total_deduction == min(2, textbook_assembly_exercise.deduction + artificial_closed_assumption_tautology.deduction + zero_gain_overcomplexity.deduction)` (for non-benchmark papers; all `null` if `is_benchmark_paper == true`).
+  - If `routing_mode == "strict_novelty_ruler"`: `total_novelty_score == max(0, min(10, new_scenario + new_problem + new_algorithm + new_paradigm + insight + pioneer_bonus) - novelty_penalties.total_deduction)` (`field_impact` must be `null`).
+  - If `routing_mode == "analytical_diagnostic_route"`: MUST have `new_problem + new_paradigm + insight >= 5`, `gate_b_is_major_research_problem == true`, and `field_impact >= 2`; `total_novelty_score == max(0, min(10, new_problem + new_paradigm + insight + field_impact + pioneer_bonus) - novelty_penalties.total_deduction)` (`new_scenario` and `new_algorithm` must be `null`).
