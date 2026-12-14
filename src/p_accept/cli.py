@@ -78,6 +78,7 @@ from p_accept.presets import (
     normalize_venue_name,
     peer_source_priority,
     read_peer_provenance,
+    resolve_preset,
     search_preset_peers,
 )
 from p_accept.ranking import (
@@ -921,6 +922,22 @@ def _load_stage1_pool(
     return pool
 
 
+def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
+    """Return the reference year auto-fetch will actually draw peers from.
+
+    The preset-first pipeline resolves a missing catalog year to the newest
+    older catalog (e.g. CVPR 2026 -> cvpr_2025). Labelling that cohort with
+    the requested year would misstate the peer provenance in the refs folder,
+    receipt, JSON payload and Stage 2 label, so the whole auto-fetch cohort
+    (preset plus OpenAlex/arXiv fill) uses the catalog year instead. Venues
+    without a preset catalog keep the requested year for the online sources.
+    """
+    preset = resolve_preset(venue, ref_year=requested_year)
+    if preset is not None and int(preset["year"]) < requested_year:
+        return int(preset["year"])
+    return requested_year
+
+
 def cmd_evaluate(args: argparse.Namespace) -> int:
     override_reason = (getattr(args, "allow_nonstandard_protocol", None) or "").strip()
     weak_override_reason = (getattr(args, "allow_weak_model", None) or "").strip()
@@ -971,6 +988,13 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         refs_dir = Path(args.refs_dir)
     else:
         auto_fetched = True
+        catalog_yr = _auto_fetch_ref_year(args.venue, prior_yr)
+        if catalog_yr != prior_yr:
+            print(
+                f"[0/4] No {args.venue} {prior_yr} preset catalog; using the {catalog_yr} "
+                f"catalog as the reference year."
+            )
+            prior_yr = catalog_yr
         safe_v = "".join(ch if ch.isalnum() else "_" for ch in args.venue.strip()) or "venue"
         refs_dir = Path(f"./refs_{safe_v}_{prior_yr}")
         eff_topic = (getattr(args, "ref_topic", "") or "").strip()
