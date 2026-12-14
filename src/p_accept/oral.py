@@ -191,10 +191,14 @@ def _compact(text: str) -> str:
     return "".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold()))
 
 
-def _matches_heading(title: str, openings: list[str]) -> bool:
-    """Match a full catalog title across line breaks/hyphenation near the start of page 1."""
+def _matches_heading(title: str, openings: list[tuple[str, str]]) -> bool:
+    """Match a full catalog title across line breaks/hyphenation near the start of page 1.
+
+    Each opening comes with its paper's own compact title, and the catalog title must cover more than
+    half of it, so "Navigation World Models" does not match "Scaling Navigation World Models to ...".
+    """
     key = _compact(title)
-    return len(key) >= 18 and any(key in opening for opening in openings)
+    return len(key) >= 18 and any(key in opening and 2 * len(key) > len(own) for opening, own in openings)
 
 
 def _topic(paper: RawPaper) -> str:
@@ -227,7 +231,7 @@ def search_oral_peers(
 ) -> tuple[dict | None, list[dict], frozenset[str]]:
     """Search the local preset catalog for top-tier Award/Oral peers (with optional Spotlight fallback)."""
     expected_year = ref_year if ref_year is not None else (target_year - 1 if target_year else None)
-    opening = [_compact(candidate.raw_text[:550])]
+    opening = [(_compact(candidate.raw_text[:550]), _compact(candidate.title))]
 
     def _query(tiers: frozenset[str]) -> tuple[dict | None, list[dict]]:
         preset, matches = search_preset_peers(
@@ -334,7 +338,7 @@ def oral_references(
     seen: set[tuple[str, str]] = set()
     hashes: set[str] = set()
     forbidden_titles: list[set[str]] = []
-    openings: list[str] = []
+    openings: list[tuple[str, str]] = []
     for paper in [candidate, *first_refs]:
         if paper.source_path:
             path = Path(paper.source_path)
@@ -344,7 +348,7 @@ def oral_references(
         seen.update(_identity(meta))
         seen.update(_identity({"paper_id": paper.paper_id, "title": paper.title}))
         hashes.update((_paper_content_hash(paper), _text_hash(paper)))
-        openings.append(_compact(paper.raw_text[:550]))
+        openings.append((_compact(paper.raw_text[:550]), _compact(paper.title)))
         forbidden_titles.extend(
             title_tokens(s) for s in (paper.title, meta.get("title")) if isinstance(s, str) and s
         )
@@ -362,7 +366,7 @@ def oral_references(
         seen.update(_identity(meta))
         seen.update(_identity({"paper_id": paper.paper_id, "title": paper.title}))
         hashes.update((_paper_content_hash(paper), _text_hash(paper)))
-        openings.append(_compact(paper.raw_text[:550]))
+        openings.append((_compact(paper.raw_text[:550]), _compact(paper.title)))
         for s in (paper.title, meta.get("title")):
             if isinstance(s, str) and s:
                 forbidden_titles.append(title_tokens(s))
