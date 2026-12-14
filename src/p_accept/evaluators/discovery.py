@@ -42,7 +42,13 @@ def _has_opencode_key(provider: str, home: Path | None = None) -> bool:
 
 
 def probe_ollama_model(base_url: str = "http://127.0.0.1:11434", timeout: float = 0.8) -> str | None:
-    """Return the first installed local Ollama model tag if a daemon is reachable, else None."""
+    """Return a local Ollama chat model tag if a daemon is reachable, else None.
+
+    Embedding models are skipped, and the first tag the capability gate allows wins.
+    If every chat tag is blocked, the first one is returned so the gate can explain why.
+    """
+    from p_accept.sanity import classify_evaluator_model
+
     try:
         req = urllib.request.Request(f"{base_url.rstrip('/')}/api/tags", method="GET")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -50,9 +56,13 @@ def probe_ollama_model(base_url: str = "http://127.0.0.1:11434", timeout: float 
                 return None
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
         models = payload.get("models") or []
-        for item in models:
-            if isinstance(item, dict) and item.get("name"):
-                return str(item["name"])
+        names = [str(item["name"]) for item in models if isinstance(item, dict) and item.get("name")]
+        chat = [n for n in names if "embed" not in n.lower()]
+        for name in chat:
+            if not classify_evaluator_model(f"ollama:{name}")["blocked"]:
+                return name
+        if names:
+            return (chat or names)[0]
     except Exception:
         return None
     return None
@@ -74,7 +84,7 @@ def resolve_evaluator_spec(
       1. Authenticated `codex` CLI (`codex login status`) -> `codex:gpt-6.2-sol`
       2. Configured API key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`)
       3. Installed `claude` CLI (`claude --version`) -> `claude:default`
-      4. Running local Ollama daemon -> `ollama:<first_model>`
+      4. Running local Ollama daemon -> `ollama:<first chat model the gate allows>`
       5. Host-subagent fallback -> `host:subagent` (uses the host agent's built-in model via isolated subagents)
     """
     eff_env = os.environ if env is None else env
