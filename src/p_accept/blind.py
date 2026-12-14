@@ -38,7 +38,9 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
         r")\b"
     ),
     "venue_acronym": re.compile(
-        r"\b(?:ICLR|NeurIPS|NIPS|ICML|ISCA|ASPLOS|MICRO|HPCA|CVPR|ECCV|ICCV|ACL|EMNLP|OSDI|SOSP|SIGMOD|VLDB|DAC|ISSCC|ICCAD|DATE|CHI|CCS|AAAI|IJCAI|KDD|SIGGRAPH|USENIX|NDSS|MICCAI)\b"
+        r"\b(?:ICLR|NeurIPS|NIPS|ICML|ISCA|ASPLOS|HPCA|CVPR|ECCV|ICCV|EMNLP|OSDI|SOSP|SIGMOD|VLDB|ISSCC|ICCAD|AAAI|IJCAI|KDD|SIGGRAPH|USENIX|NDSS|MICCAI)\b|"
+        # These are also everyday technical terms ("an 8-bit DAC", "the ACL table"), so they need a year: DAC '24, ACL 2023
+        r"\b(?:MICRO|ACL|DAC|DATE|CHI|CCS)(?=[^\S\n]?[-–]?[^\S\n]?(?:['’][^\S\n]?\d{2}\b|(?:19|20)\d{2}\b))"
     ),
     "publisher_copyright": re.compile(
         r"(?i)(?:"
@@ -79,7 +81,7 @@ _LINE_DROP_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^\s*preprint\.?\s*(?:under\s+review|work\s+in\s+progress)?\.?\s*$"),
     re.compile(r"(?i)^\s*(?:ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|OSDI|SOSP|DAC|MICCAI)\s*[’'\-]?\s*\d{2,4}.*$"),
     re.compile(r"(?i)^\s*\d{4}\s+(?:IEEE|ACM)\b.*$"),
-    re.compile(r"(?i)^\s*(?:ACM\s+Reference\s+Format|CCS\s+Concepts|Keywords)\s*:?.*$"),
+    re.compile(r"(?i)^\s*(?:(?:ACM\s+Reference\s+Format|CCS\s+Concepts)\s*:?|(?-i:Keywords|KEYWORDS)\s*(?:[:.—–-]|$)).*$"),
     re.compile(r"(?i)^.*\bACM,\s+New\s+York,\s+NY,\s+USA\b.*$"),
     re.compile(r"(?i)^\s*\d{4},\s+[A-Za-z\-\s]+,\s+(?:USA|Netherlands|Japan|Republic of Korea|Korea|Germany|France|Canada|China|Italy|Spain|United Kingdom|UK|Austria|Switzerland)\..*$"),
     re.compile(r"(?i)^\s*Permission\s+to\s+make\s+digital\s+or\s+hard\s+copies.*$"),
