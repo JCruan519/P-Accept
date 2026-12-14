@@ -182,6 +182,18 @@ def aggregate_stage_a_veto_and_champion(
     return best_veto, best_champ
 
 
+def _validate_stage_a_labels(parsed: Any) -> None:
+    """Require valid v3 severity/champion labels and store them in canonical lower_snake form."""
+    if not isinstance(parsed, dict):
+        raise ValueError("Stage A response must be a JSON object.")
+    for key, allowed in (("fatal_flaw_severity", VETO_SEVERITY_MAP), ("champion_strength", CHAMPION_STRENGTH_MAP)):
+        raw = parsed.get(key)
+        label = "_".join(raw.lower().split()) if isinstance(raw, str) else None
+        if label not in allowed:
+            raise ValueError(f"Stage A '{key}' must be one of {', '.join(allowed)}; got {raw!r}.")
+        parsed[key] = label
+
+
 def extract_dossier(
     paper_key: str,
     blind_text: str,
@@ -226,15 +238,21 @@ def extract_dossier(
     if checkpoint is not None:
         cached = checkpoint.get(cache_key)
         if cached is not None and isinstance(cached.get("dossier"), dict):
-            return TechnicalDossier(
-                paper_key=paper_key,
-                model=cached.get("model", evaluator.model),
-                dossier=cached["dossier"],
-                prompt_tokens=int(cached.get("prompt_tokens", 0)),
-                completion_tokens=int(cached.get("completion_tokens", 0)),
-                latency_s=float(cached.get("latency_s", 0.0)),
-                vision_used=bool(cached.get("vision_used", use_vision)),
-            )
+            cached_dossier = dict(cached["dossier"])
+            try:
+                if prompt_version == "v3_full_veto":
+                    _validate_stage_a_labels(cached_dossier)
+                return TechnicalDossier(
+                    paper_key=paper_key,
+                    model=cached.get("model", evaluator.model),
+                    dossier=cached_dossier,
+                    prompt_tokens=int(cached.get("prompt_tokens", 0)),
+                    completion_tokens=int(cached.get("completion_tokens", 0)),
+                    latency_s=float(cached.get("latency_s", 0.0)),
+                    vision_used=bool(cached.get("vision_used", use_vision)),
+                )
+            except ValueError:
+                pass
 
     if prompt_version == "v3_full_veto":
         vision_note = (
@@ -281,6 +299,7 @@ def extract_dossier(
             record_template={
                 "model": f"{evaluator.provider}:{evaluator.model}",
                 "vision_used": use_vision,
+                "prompt_version": prompt_version,
             },
         )
         return TechnicalDossier(
@@ -290,13 +309,26 @@ def extract_dossier(
             vision_used=use_vision,
         )
 
-    resp = evaluator.complete_json(
-        sys_p,
-        usr_p,
-        temperature=0.0,
-        max_tokens=max_tok,
-        image_paths=eff_images,
-    )
+    last_err: ValueError | None = None
+    for _attempt in range(2):
+        resp = evaluator.complete_json(
+            sys_p,
+            usr_p,
+            temperature=0.0,
+            max_tokens=max_tok,
+            image_paths=eff_images,
+        )
+        parsed = resp.parsed or {}
+        if prompt_version != "v3_full_veto":
+            break
+        try:
+            _validate_stage_a_labels(parsed)
+            last_err = None
+            break
+        except ValueError as exc:
+            last_err = exc
+    if last_err is not None:
+        raise ValueError(f"Stage A dossier for {paper_key} failed schema validation: {last_err}") from last_err
     actual_vision = bool(use_vision and resp.metadata.get("vision_used", True))
     if use_vision and not actual_vision:
         cache_key = CheckpointStore.make_key(
@@ -306,7 +338,6 @@ def extract_dossier(
             *CheckpointStore.evaluator_key_parts(evaluator),
             text_sha,
         )
-    parsed = resp.parsed or {}
     for k in required_str:
         if k not in parsed:
             parsed[k] = ""

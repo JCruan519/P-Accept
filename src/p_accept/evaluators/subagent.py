@@ -219,6 +219,10 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
     stage = str(task.get("stage") or "").lower()
     tpl = task.get("record_template") or {}
     if stage == "stage_a":
+        if tpl.get("prompt_version") == "v3_full_veto":
+            from p_accept.dossier import _validate_stage_a_labels
+
+            _validate_stage_a_labels(parsed)
         return
     if stage == "stage_b":
         expected_ids = tpl.get("expected_ids")
