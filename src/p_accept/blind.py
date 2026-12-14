@@ -288,6 +288,16 @@ def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -
                     if page0_body_y0 is None or by0 < page0_body_y0:
                         page0_body_y0 = by0
 
+        # Text inside or below the top of a teaser figure above the Abstract is figure labels and caption
+        # ("Instant NGP", "Ground Truth"), not the title/author preamble (as in _extract_pdf_known_authors).
+        teaser_y0: float | None = None
+        if page0_body_y0 is not None:
+            fig_prims, tbl_prims = _collect_page0_visuals(page, w, h)
+            teaser_y0 = min(
+                (r.y0 for r in fig_prims + tbl_prims if r.width >= 0.20 * w and r.height >= 0.07 * h and r.y0 < page0_body_y0),
+                default=None,
+            )
+
         # Keep text blocks (type == 0), filter top/bottom margin running headers/footers on pages > 0
         kept: list[tuple[float, float, str]] = []
         seen_on_page: set[str] = set()
@@ -310,6 +320,8 @@ def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -
                 continue
             if page_idx == 0:
                 if y1 < 0.065 * h and _looks_like_banner_or_venue(txt_clean):
+                    continue
+                if teaser_y0 is not None and teaser_y0 + 4.0 < y1 <= page0_body_y0:
                     continue
                 if y0 > 0.91 * h and (
                     _looks_like_copyright_or_footer(txt_clean) or len(txt_clean) < 120
