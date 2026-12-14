@@ -49,6 +49,8 @@ def test_shipped_data_resolves_in_this_checkout():
     assert (resources.bundled_path("data", "presets") / "manifest.json").is_file()
     assert (resources.bundled_path(".agents", "skills", "p-accept") / "SKILL.md").is_file()
     for fname in (
+        "rubric_system_prompt.md",
+        "rubric_user_prompt.md",
         "novelty_system_prompt.md",
         "novelty_user_prompt.md",
         "five_dimensions_system_prompt.md",

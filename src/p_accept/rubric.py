@@ -1,11 +1,11 @@
-"""Two-step calibrated forensic rubric engine (Novelty -> Five Orthogonal Dimensions).
+"""Calibrated forensic rubric engine (Unified Single-Call or Optional Two-Step: Novelty + 5 Dimensions).
 
-Loads the four built-in prompt specifications from ``prompts/`` via
+Loads the built-in prompt specifications from ``prompts/`` via
 ``p_accept.resources.bundled_path`` and provides:
 1. Safe prompt rendering (preserving literal JSON braces and LaTeX braces).
-2. Strict schema, routing-gate, and arithmetic validation for both JSON outputs.
+2. Strict schema, routing-gate, penalty, and arithmetic validation for JSON outputs.
 3. Seamless conversion into ``TechnicalDossier`` payloads for ``v4_rubric`` Stage A/B.
-4. A standalone, machine-validated scorer API for automated research pipelines.
+4. A standalone, machine-validated diagnostic scorer API for automated research pipelines.
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ from p_accept.resources import bundled_path
 RUBRIC_PROMPT_VERSION = "v4_rubric"
 
 PROMPT_FILENAMES: dict[str, str] = {
+    "rubric_system": "rubric_system_prompt.md",
+    "rubric_user": "rubric_user_prompt.md",
     "novelty_system": "novelty_system_prompt.md",
     "novelty_user": "novelty_user_prompt.md",
     "five_dims_system": "five_dimensions_system_prompt.md",
@@ -107,6 +109,32 @@ def load_prompt_text(key: str) -> str:
     if not path.is_file():
         raise FileNotFoundError(f"Built-in rubric prompt missing at {path}")
     return path.read_text(encoding="utf-8")
+
+
+def rubric_prompt_digest(*, two_step: bool = False) -> str:
+    """Return a short content hash of the active rubric prompts to bust stale caches on edits."""
+    keys = (
+        ("novelty_system", "novelty_user", "five_dims_system", "five_dims_user")
+        if two_step
+        else ("rubric_system", "rubric_user")
+    )
+    h = hashlib.sha256()
+    for k in keys:
+        h.update(k.encode("utf-8"))
+        h.update(b"\0")
+        h.update(load_prompt_text(k).encode("utf-8"))
+        h.update(b"\0")
+    return h.hexdigest()[:12]
+
+
+def render_unified_rubric_prompts(paper_text: str, *, use_vision: bool = False) -> tuple[str, str]:
+    """Return `(system_prompt, user_prompt)` for the single-call unified Stage A rubric."""
+    sys_p = load_prompt_text("rubric_system")
+    usr_tpl = load_prompt_text("rubric_user")
+    if use_vision and "MANUSCRIPT TEXT:" in usr_tpl:
+        usr_tpl = usr_tpl.replace("MANUSCRIPT TEXT:", f"{_VISION_ADDENDUM}MANUSCRIPT TEXT:", 1)
+    usr_p = _substitute_placeholders(usr_tpl, {"paper_text": paper_text})
+    return sys_p, usr_p
 
 
 def _substitute_placeholders(template: str, replacements: dict[str, str]) -> str:
@@ -287,23 +315,25 @@ def validate_novelty_payload(parsed: Any) -> dict[str, Any]:
                 _require_str(item.get("evidence"), f"core_axes_preliminary.{axis}.evidence")
 
         core_sum = sum(core_scores.values())
-        if gate_check.get("gate_a_three_axis_sum") is not None:
-            declared_sum = _require_int(
-                gate_check.get("gate_a_three_axis_sum"), 0, 6, "analytical_channel_gate_check.gate_a_three_axis_sum"
+        declared_sum = _require_int(
+            gate_check.get("gate_a_three_axis_sum"), 0, 6, "analytical_channel_gate_check.gate_a_three_axis_sum"
+        )
+        if declared_sum != core_sum:
+            raise ValueError(
+                f"gate_a_three_axis_sum ({declared_sum}) does not match new_problem+new_paradigm+insight ({core_sum})"
             )
-            if declared_sum != core_sum:
-                raise ValueError(
-                    f"gate_a_three_axis_sum ({declared_sum}) does not match new_problem+new_paradigm+insight ({core_sum})"
-                )
-        if gate_check.get("gate_a_passed") is not None:
-            declared_a = _require_bool(gate_check.get("gate_a_passed"), "analytical_channel_gate_check.gate_a_passed")
-            if declared_a != (core_sum >= 5):
-                raise ValueError(
-                    f"gate_a_passed ({declared_a}) contradicts three-axis sum {core_sum} (>=5 required)"
-                )
+        declared_a = _require_bool(gate_check.get("gate_a_passed"), "analytical_channel_gate_check.gate_a_passed")
+        if declared_a != (core_sum >= 5):
+            raise ValueError(
+                f"gate_a_passed ({declared_a}) contradicts three-axis sum {core_sum} (>=5 required)"
+            )
         gate_b = _require_bool(
             gate_check.get("gate_b_is_major_research_problem"),
             "analytical_channel_gate_check.gate_b_is_major_research_problem",
+        )
+        channel_unlocked = _require_bool(
+            gate_check.get("channel_unlocked"),
+            "analytical_channel_gate_check.channel_unlocked",
         )
 
         scen = route_axes.get("new_scenario") or {}
@@ -319,7 +349,7 @@ def validate_novelty_payload(parsed: Any) -> dict[str, Any]:
                 )
             if not gate_b:
                 raise ValueError("analytical_diagnostic_route requires gate_b_is_major_research_problem=True")
-            if gate_check.get("channel_unlocked") is False:
+            if not channel_unlocked:
                 raise ValueError("analytical_diagnostic_route contradicts channel_unlocked=False")
             if scen.get("score") is not None or alg.get("score") is not None:
                 raise ValueError("new_scenario and new_algorithm scores must be null under analytical_diagnostic_route")
@@ -327,7 +357,7 @@ def validate_novelty_payload(parsed: Any) -> dict[str, Any]:
             _require_str(f_imp.get("evidence"), "route_specific_axes.field_impact.evidence")
             expected_total = core_sum + fi_score
         else:
-            if gate_check.get("channel_unlocked") is True:
+            if channel_unlocked:
                 raise ValueError("strict_novelty_ruler contradicts channel_unlocked=True")
             if f_imp.get("score") is not None:
                 raise ValueError("field_impact.score must be null under strict_novelty_ruler")
@@ -453,6 +483,17 @@ def validate_five_dimensions_payload(parsed: Any) -> dict[str, Any]:
     return out
 
 
+def validate_unified_rubric_payload(parsed: Any) -> dict[str, Any]:
+    """Validate and normalize a unified single-call `{"novelty": ..., "five_dimensions": ...}` payload."""
+    if not isinstance(parsed, dict):
+        raise ValueError("Unified rubric response must be a JSON object.")
+    if "novelty" not in parsed or "five_dimensions" not in parsed:
+        raise ValueError("Unified rubric response must contain 'novelty' and 'five_dimensions' keys.")
+    nov = validate_novelty_payload(parsed["novelty"])
+    five = validate_five_dimensions_payload(parsed["five_dimensions"])
+    return {"novelty": nov, "five_dimensions": five}
+
+
 def derive_fatal_flaw_and_champion(
     novelty: dict[str, Any],
     five_dims: dict[str, Any],
@@ -510,7 +551,7 @@ def _format_subscore_audit(block: dict[str, Any], label: str) -> str:
     subs = block["sub_scores"]
     parts = [f"{k}={subs[k]['score']}/2" for k in subs]
     deductions = [f"{k}: {subs[k]['evidence']}" for k in subs if subs[k]["score"] < 2]
-    detail = f" Gaps: {' | '.join(deductions[:3])}" if deductions else ""
+    detail = f" Gaps: {' | '.join(deductions[:2])}" if deductions else ""
     return f"[{label}: {block['total_score']}/10 | {', '.join(parts)}] {block['summary']}{detail}"
 
 
@@ -651,6 +692,10 @@ def build_rubric_result(
         "schema_version": RUBRIC_PROMPT_VERSION,
         "paper_key": paper_key,
         "model": model,
+        "calibration_note": (
+            "Uncalibrated standalone diagnostic rubric (no peer cohort or OpenReview prior-odds calibration). "
+            "Use 'p-accept evaluate' for peer-anchored P(Accept) and calibrated venue positioning."
+        ),
         "scores": build_rubric_scores(novelty, five_dims),
         "routing": {
             "is_benchmark_paper": novelty["is_benchmark_paper"],
@@ -709,12 +754,32 @@ def _run_validated_step(
     raise ValueError(f"Rubric {step_name} failed schema validation: {last_err}") from last_err
 
 
-def _novelty_cache_key(
-    image_hashes: list[str] | str, evaluator: BaseOfflineEvaluator, text_sha: str
+def _unified_rubric_cache_key(
+    image_hashes: list[str] | str,
+    evaluator: BaseOfflineEvaluator,
+    text_sha: str,
+    prompt_digest: str,
 ) -> str:
     return CheckpointStore.make_key(
-        "rubric_novelty_v1",
+        "rubric_unified_v1",
         RUBRIC_PROMPT_VERSION,
+        prompt_digest,
+        image_hashes,
+        *CheckpointStore.evaluator_key_parts(evaluator),
+        text_sha,
+    )
+
+
+def _novelty_cache_key(
+    image_hashes: list[str] | str,
+    evaluator: BaseOfflineEvaluator,
+    text_sha: str,
+    prompt_digest: str,
+) -> str:
+    return CheckpointStore.make_key(
+        "rubric_novelty_v2",
+        RUBRIC_PROMPT_VERSION,
+        prompt_digest,
         image_hashes,
         *CheckpointStore.evaluator_key_parts(evaluator),
         text_sha,
@@ -726,10 +791,12 @@ def _five_dims_cache_key(
     evaluator: BaseOfflineEvaluator,
     text_sha: str,
     novelty_sha: str,
+    prompt_digest: str,
 ) -> str:
     return CheckpointStore.make_key(
-        "rubric_five_dims_v1",
+        "rubric_five_dims_v2",
         RUBRIC_PROMPT_VERSION,
+        prompt_digest,
         image_hashes,
         *CheckpointStore.evaluator_key_parts(evaluator),
         text_sha,
@@ -744,8 +811,13 @@ def evaluate_paper_rubric(
     *,
     checkpoint: CheckpointStore | None = None,
     image_paths: list[str | Path] | None = None,
+    two_step: bool = False,
 ) -> dict[str, Any] | None:
-    """Run the two-step Novelty -> Five-Dimensions rubric evaluation on one anonymized manuscript.
+    """Run the calibrated rubric evaluation on one anonymized manuscript.
+
+    By default (``two_step=False``), evaluates ``novelty`` followed sequentially by
+    ``five_dimensions`` in ONE compact autoregressive call (cutting Stage A token cost
+    and API/subagent call count by ~50-65%). Pass ``two_step=True`` for two separate calls.
 
     Returns ``None`` when ``evaluator.is_host_subagent`` is True and a wave task was queued
     into ``evaluator`` (callers should raise ``SubagentTasksPending`` after queueing all jobs).
@@ -762,9 +834,81 @@ def evaluate_paper_rubric(
     )
     text_sha = hashlib.sha256(paper_text.encode("utf-8")).hexdigest()[:16]
     model_label = f"{evaluator.provider}:{evaluator.model}"
+    p_digest = rubric_prompt_digest(two_step=two_step)
 
-    # Step 1: Novelty assessment
-    nov_ck = _novelty_cache_key(image_hashes, evaluator, text_sha)
+    if not two_step:
+        uni_ck = _unified_rubric_cache_key(image_hashes, evaluator, text_sha, p_digest)
+        uni_cached = checkpoint.get(uni_ck) if checkpoint is not None else None
+        uni_data: dict[str, Any] | None = None
+        uni_pt = uni_ct = 0
+        uni_lat = 0.0
+        uni_vis = use_vision
+
+        if uni_cached is not None and isinstance(uni_cached.get("rubric"), dict):
+            try:
+                uni_data = validate_unified_rubric_payload(uni_cached["rubric"])
+                uni_pt = int(uni_cached.get("prompt_tokens", 0))
+                uni_ct = int(uni_cached.get("completion_tokens", 0))
+                uni_lat = float(uni_cached.get("latency_s", 0.0))
+                uni_vis = bool(uni_cached.get("vision_used", use_vision))
+            except ValueError:
+                uni_data = None
+
+        if uni_data is None:
+            uni_sys, uni_usr = render_unified_rubric_prompts(paper_text, use_vision=use_vision)
+            if getattr(evaluator, "is_host_subagent", False):
+                evaluator.queue_task(
+                    cache_key=uni_ck,
+                    stage="stage_a_rubric",
+                    result_field="rubric",
+                    system_prompt=uni_sys,
+                    user_prompt=uni_usr,
+                    image_paths=eff_images,
+                    max_tokens=3400,
+                    record_template={"model": model_label, "vision_used": use_vision},
+                )
+                return None
+            uni_data, uni_pt, uni_ct, uni_lat, uni_vis = _run_validated_step(
+                evaluator,
+                uni_sys,
+                uni_usr,
+                validate_unified_rubric_payload,
+                max_tokens=3400,
+                image_paths=eff_images,
+                step_name="unified_rubric",
+            )
+            if checkpoint is not None:
+                save_ck = (
+                    _unified_rubric_cache_key("txt", evaluator, text_sha, p_digest)
+                    if (use_vision and not uni_vis)
+                    else uni_ck
+                )
+                checkpoint.put(
+                    save_ck,
+                    {
+                        "paper_key": paper_key,
+                        "model": model_label,
+                        "rubric": uni_data,
+                        "prompt_tokens": uni_pt,
+                        "completion_tokens": uni_ct,
+                        "latency_s": uni_lat,
+                        "vision_used": uni_vis,
+                    },
+                )
+
+        return build_rubric_result(
+            uni_data["novelty"],
+            uni_data["five_dimensions"],
+            paper_key=paper_key,
+            model=model_label,
+            prompt_tokens=uni_pt,
+            completion_tokens=uni_ct,
+            latency_s=uni_lat,
+            vision_used=uni_vis if eff_images else False,
+        )
+
+    # Optional Step 1: Novelty assessment
+    nov_ck = _novelty_cache_key(image_hashes, evaluator, text_sha, p_digest)
     nov_cached = checkpoint.get(nov_ck) if checkpoint is not None else None
     novelty_data: dict[str, Any] | None = None
     nov_pt = nov_ct = 0
@@ -791,7 +935,7 @@ def evaluate_paper_rubric(
                 system_prompt=nov_sys,
                 user_prompt=nov_usr,
                 image_paths=eff_images,
-                max_tokens=2400,
+                max_tokens=2000,
                 record_template={"model": model_label, "vision_used": use_vision},
             )
             return None
@@ -800,13 +944,13 @@ def evaluate_paper_rubric(
             nov_sys,
             nov_usr,
             validate_novelty_payload,
-            max_tokens=2400,
+            max_tokens=2000,
             image_paths=eff_images,
             step_name="novelty",
         )
         if checkpoint is not None:
             save_ck = (
-                _novelty_cache_key("txt", evaluator, text_sha)
+                _novelty_cache_key("txt", evaluator, text_sha, p_digest)
                 if (use_vision and not nov_vis)
                 else nov_ck
             )
@@ -823,12 +967,12 @@ def evaluate_paper_rubric(
                 },
             )
 
-    # Step 2: Five Orthogonal Non-Novelty Dimensions (conditioned on Step 1 novelty)
+    # Optional Step 2: Five Orthogonal Non-Novelty Dimensions (conditioned on Step 1 novelty)
     novelty_ctx_str = format_novelty_context(novelty_data)
     novelty_sha = hashlib.sha256(novelty_ctx_str.encode("utf-8")).hexdigest()[:16]
     five_images = eff_images if nov_vis else None
     five_image_hashes: list[str] | str = image_hashes if nov_vis else "txt"
-    five_ck = _five_dims_cache_key(five_image_hashes, evaluator, text_sha, novelty_sha)
+    five_ck = _five_dims_cache_key(five_image_hashes, evaluator, text_sha, novelty_sha, p_digest)
     five_cached = checkpoint.get(five_ck) if checkpoint is not None else None
     five_data: dict[str, Any] | None = None
     five_pt = five_ct = 0
@@ -857,7 +1001,7 @@ def evaluate_paper_rubric(
                 system_prompt=five_sys,
                 user_prompt=five_usr,
                 image_paths=five_images,
-                max_tokens=3600,
+                max_tokens=2800,
                 record_template={"model": model_label, "vision_used": bool(five_images)},
             )
             return None
@@ -866,13 +1010,13 @@ def evaluate_paper_rubric(
             five_sys,
             five_usr,
             validate_five_dimensions_payload,
-            max_tokens=3600,
+            max_tokens=2800,
             image_paths=five_images,
             step_name="five_dimensions",
         )
         if checkpoint is not None:
             save_five_ck = (
-                _five_dims_cache_key("txt", evaluator, text_sha, novelty_sha)
+                _five_dims_cache_key("txt", evaluator, text_sha, novelty_sha, p_digest)
                 if (bool(five_images) and not five_vis)
                 else five_ck
             )

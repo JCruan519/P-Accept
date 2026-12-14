@@ -1,13 +1,15 @@
 # Built-In Calibrated Forensic Rubric Prompts (`v4_rubric`)
 
-This directory stores the four canonical prompt templates powering P-Accept's **two-step decomposed forensic rubric** (`v4_rubric`):
+This directory stores the canonical prompt templates powering P-Accept's **calibrated forensic rubric** (`v4_rubric`):
 
 | File | Role |
 | :--- | :--- |
-| [`novelty_system_prompt.md`](novelty_system_prompt.md) | Step-1 system specification: 3-way novelty router (`fallback_default`, `analytical_diagnostic_route` with Gates A & B, `strict_novelty_ruler`), anti-auto-slop & anti-polish traps, and 20+ tier-calibrated specimens (`T0`–`T4`). |
-| [`novelty_user_prompt.md`](novelty_user_prompt.md) | Step-1 JSON output schema and `{paper_text}` template. |
-| [`five_dimensions_system_prompt.md`](five_dimensions_system_prompt.md) | Step-2 system specification: 5 orthogonal non-novelty dimensions (`methodology`, `experiments`, `clarity`, `veto_resistance`, `overall`), 25 `{0, 1, 2}` integer sub-indicators, pure-theory paradigm protection, compute-aware single-seed fairness, missing-code cap, and anti-clarity-tax calibration specimens. |
-| [`five_dimensions_user_prompt.md`](five_dimensions_user_prompt.md) | Step-2 JSON output schema receiving `{novelty_context}` and `{paper_text}`. |
+| [`rubric_system_prompt.md`](rubric_system_prompt.md) | **Default unified single-call Stage A system spec:** sequentially enforces `novelty` (3-way routing, shock-value insight, hot-frontier scenario, two-tier pioneer bonus, max-2 penalties) followed by the 5 orthogonal non-novelty dimensions (`methodology`, `experiments`, `clarity`, `veto_resistance`, `overall`) with pure-theory/systems-simulator/heavy-compute fairness and conference-Accept calibration. |
+| [`rubric_user_prompt.md`](rubric_user_prompt.md) | **Default unified single-call Stage A JSON schema** and single `{paper_text}` template. |
+| [`novelty_system_prompt.md`](novelty_system_prompt.md) | Optional `--two-step` Step-1 system specification (`novelty`). |
+| [`novelty_user_prompt.md`](novelty_user_prompt.md) | Optional `--two-step` Step-1 JSON output schema (`novelty`). |
+| [`five_dimensions_system_prompt.md`](five_dimensions_system_prompt.md) | Optional `--two-step` Step-2 system specification (`five_dimensions`). |
+| [`five_dimensions_user_prompt.md`](five_dimensions_user_prompt.md) | Optional `--two-step` Step-2 JSON output schema receiving `{novelty_context}` and `{paper_text}`. |
 
 ## Why This Matters (and Auto-Pipeline Readiness)
 
@@ -21,7 +23,7 @@ Standard LLM-as-a-Reviewer prompts often fail on three systematic traps:
   ```bash
   p-accept evaluate --candidate draft.pdf --venue ICLR --year 2027 --prompt-version v4_rubric --out report.pdf
   ```
-- **Standalone machine-validated scoring for automated research pipelines** (`auto pipeline` / Best-of-$N$ / iterative revision loops):
+- **Standalone machine-validated diagnostic scoring for automated research pipelines** (`auto pipeline` / Best-of-$N$ / iterative revision loops — note: standalone `p-accept rubric` outputs uncalibrated diagnostic bands without peer anchoring; use `p-accept evaluate` for venue `P(Accept)`):
   ```bash
   p-accept rubric --candidate draft.pdf --model codex:gpt-6.2-sol --json --out rubric_score.json
   ```

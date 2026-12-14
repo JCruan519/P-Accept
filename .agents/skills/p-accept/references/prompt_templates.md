@@ -14,7 +14,7 @@ All LLM calls execute with **zero tools, zero web search plugins, and `:online` 
 ### Stage A: Independent Blind Technical Dossier
 Each anonymized manuscript is distilled independently into a factual JSON dossier:
 - **Default (`v3_full_veto`):** `research_area`, `novelty_and_delta_audit`, `methodology_and_soundness_audit`, `full_evaluation_and_visual_audit`, `writing_and_presentation_audit`, `fatal_flaw_severity`, `fatal_flaw_reason`, `champion_strength`, `champion_reason`, `key_strengths`, `key_weaknesses_and_gaps`.
-- **Calibrated Rubric (`v4_rubric`, `prompts/`):** Two-step sequential audit (`prompts/novelty_*.md` -> `prompts/five_dimensions_*.md`) with 3-way novelty routing, 25 integer `{0, 1, 2}` sub-indicators, pure-theory & heavy-compute single-seed protection, and anti-auto-slop trap checks (`src/p_accept/rubric.py`), mapped cleanly into `TechnicalDossier` + `rubric_assessment` (also exposed standalone via `p-accept rubric`).
+- **Calibrated Rubric (`v4_rubric`, `prompts/`):** Compact single-call sequential audit (`prompts/rubric_*.md`, matching `v3_full_veto` Stage A call count; optional `--two-step` via `prompts/novelty_*.md` + `prompts/five_dimensions_*.md`) with 3-way novelty routing, 25 integer `{0, 1, 2}` sub-indicators, pure-theory / deterministic-simulator / heavy-compute single-seed fairness, and anti-auto-slop checks (`src/p_accept/rubric.py`), mapped cleanly into `TechnicalDossier` + `rubric_assessment` (also exposed standalone as an uncalibrated diagnostic scorer via `p-accept rubric`).
 
 ### Stage B: Multi-Permutation Peer-Anchored Ranking
 All $K+1$ dossiers are cryptographically shuffled $M=3$ times with fresh anonymous IDs (`Paper_01` ... `Paper_{K+1}`) in each permutation. The offline evaluator produces:

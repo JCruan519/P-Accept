@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore
-from p_accept.rubric import RUBRIC_PROMPT_VERSION, evaluate_paper_rubric
+from p_accept.rubric import RUBRIC_PROMPT_VERSION, evaluate_paper_rubric, rubric_prompt_digest
 
 VETO_SEVERITY_MAP: dict[str, float] = {
     "none": 1.0,
@@ -144,8 +144,7 @@ class TechnicalDossier:
                     f"Veto Resistance {sc.get('veto_resistance', 'N/A')}/10 · "
                     f"Overall {sc.get('overall', 'N/A')}/10 "
                     f"(Paradigm={rt.get('evidence_paradigm', 'N/A')}, "
-                    f"Compute={rt.get('compute_regime', 'N/A')}, "
-                    f"Verdict={vd.get('positioning_verdict', 'N/A')})\n"
+                    f"Compute={rt.get('compute_regime', 'N/A')})\n"
                 )
             return (
                 f"### [{anon_id}]\n"
@@ -236,9 +235,14 @@ def extract_dossier(
     # images themselves so figure-only revisions cannot hit legacy "visN" entries.
     image_hashes = [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in (eff_images or [])]
     text_sha = hashlib.sha256(neutral_text.encode("utf-8")).hexdigest()[:16]
+    prompt_tag = (
+        f"{prompt_version}:{rubric_prompt_digest()}"
+        if prompt_version == RUBRIC_PROMPT_VERSION
+        else prompt_version
+    )
     cache_key = CheckpointStore.make_key(
         "dossier_v2",
-        prompt_version,
+        prompt_tag,
         image_hashes or "txt",
         *CheckpointStore.evaluator_key_parts(evaluator),
         text_sha,
@@ -286,7 +290,7 @@ def extract_dossier(
             save_ck = (
                 CheckpointStore.make_key(
                     "dossier_v2",
-                    prompt_version,
+                    prompt_tag,
                     "txt",
                     *CheckpointStore.evaluator_key_parts(evaluator),
                     text_sha,

@@ -25,8 +25,11 @@ from p_accept.rubric import (
     load_prompt_text,
     render_five_dimensions_prompts,
     render_novelty_prompts,
+    render_unified_rubric_prompts,
+    rubric_prompt_digest,
     validate_five_dimensions_payload,
     validate_novelty_payload,
+    validate_unified_rubric_payload,
 )
 
 
@@ -238,11 +241,26 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     for key in PROMPT_FILENAMES:
         text = load_prompt_text(key)
         assert len(text) > 1000
+        assert "One Order, Many Queries" not in text
+
+    # Unified single-call prompt suite stays compact (much smaller than legacy 74 KB 2-step prompts)
+    uni_sys_raw = load_prompt_text("rubric_system")
+    uni_usr_raw = load_prompt_text("rubric_user")
+    assert len(uni_sys_raw) + len(uni_usr_raw) < 25000
 
     latex_body = (
         "Abstract\nWe compute $\\mathcal{F}_\\epsilon$ via $\\frac{\\gamma}{2}$ "
         "and test literal {paper_text} and {novelty_context} tokens safely."
     )
+    uni_sys, uni_usr = render_unified_rubric_prompts(latex_body, use_vision=True)
+    assert "Unified Calibrated Forensic Evaluation" in uni_sys
+    assert "Cross-Subfield Pioneer" in uni_sys
+    assert "Macro-Field Pioneer" in uni_sys
+    assert "novelty_penalties" in uni_usr
+    assert "ATTACHED VISUAL PAGES:" in uni_usr
+    assert "\\mathcal{F}_\\epsilon" in uni_usr
+    assert "literal {paper_text} and {novelty_context}" in uni_usr
+
     nov_sys, nov_usr = render_novelty_prompts(latex_body, use_vision=True)
     assert "0-10 Innovation Ruler" in nov_sys
     assert "Shock Value" in nov_sys
@@ -316,7 +334,7 @@ def test_novelty_validator_routes_gates_and_rejects_inconsistencies() -> None:
     with pytest.raises(ValueError, match="novelty_penalties.total_deduction"):
         validate_novelty_payload(_novelty_payload(penalty_textbook=2, penalty_artificial=1, penalty_total=3, total_score=7))
 
-    # 2. Route 3 negative auto-slop trap (One Order, Many Queries: 0/10)
+    # 2. Route 3 negative auto-slop trap (high-polish routine derivation: 0/10)
     neg = validate_novelty_payload(
         _novelty_payload(
             new_problem=0,
@@ -490,18 +508,11 @@ class _ScriptedRubricPipelineEval(BaseOfflineEvaluator):
         return "poster"
 
     def complete_json(self, system_prompt: str, user_prompt: str, **kwargs) -> EvalResponse:
-        if "Novelty & Intellectual Insight" in system_prompt:
-            self.calls.append("novelty")
-            if self.fail_first_novelty_once:
-                self.fail_first_novelty_once = False
-                # Deliberately return invalid arithmetic to verify retry recovery
-                bad = _novelty_payload(total_score=7)
-                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=bad)
-            kind = self._classify(user_prompt)
+        def _nov_for(kind: str) -> dict[str, Any]:
             if kind == "strong_cand":
-                parsed = _novelty_payload(total_score=10, core_claim="Anonymous breakthrough method.")
-            elif kind == "slop_cand":
-                parsed = _novelty_payload(
+                return _novelty_payload(total_score=10, core_claim="Anonymous breakthrough method.")
+            if kind == "slop_cand":
+                return _novelty_payload(
                     new_problem=0,
                     new_paradigm=0,
                     insight=0,
@@ -513,40 +524,28 @@ class _ScriptedRubricPipelineEval(BaseOfflineEvaluator):
                     core_claim="Routine tie-break variance formula over existing metrics.",
                     verdict="High-polish mathematical triviality.",
                 )
-            elif kind == "oral":
-                parsed = _novelty_payload(
+            if kind == "oral":
+                return _novelty_payload(
                     new_scenario=1,
                     new_algorithm=2,
                     total_score=9,
                     novelty_tier="T4_Paradigm_Leap (9-10)",
                     core_claim="Strong oral peer breakthrough.",
                 )
-            else:
-                parsed = _novelty_payload(
-                    new_problem=1,
-                    new_paradigm=1,
-                    insight=1,
-                    new_scenario=1,
-                    new_algorithm=1,
-                    total_score=5,
-                    novelty_tier="T2_Solid_Research (5-6)",
-                    core_claim="Solid accepted poster contribution.",
-                )
-            return EvalResponse(
-                model=self.model,
-                provider=self.provider,
-                raw_text="{}",
-                parsed=parsed,
-                metadata={"vision_used": bool(kwargs.get("image_paths"))},
+            return _novelty_payload(
+                new_problem=1,
+                new_paradigm=1,
+                insight=1,
+                new_scenario=1,
+                new_algorithm=1,
+                total_score=5,
+                novelty_tier="T2_Solid_Research (5-6)",
+                core_claim="Solid accepted poster contribution.",
             )
 
-        if "5 Orthogonal Non-Novelty Dimensions" in system_prompt:
-            self.calls.append("five_dims")
-            # Confirm upstream novelty JSON was injected into {novelty_context}
-            assert '"total_novelty_score":' in user_prompt
-            kind = self._classify(user_prompt)
+        def _five_for(kind: str) -> dict[str, Any]:
             if kind == "strong_cand":
-                parsed = _five_dims_payload(
+                return _five_dims_payload(
                     {
                         "methodology": [2, 2, 2, 2, 2],
                         "experiments": [2, 2, 2, 2, 2],
@@ -556,8 +555,8 @@ class _ScriptedRubricPipelineEval(BaseOfflineEvaluator):
                     },
                     positioning_verdict="Strong_Accept",
                 )
-            elif kind == "slop_cand":
-                parsed = _five_dims_payload(
+            if kind == "slop_cand":
+                return _five_dims_payload(
                     {
                         "methodology": [2, 0, 1, 1, 1],
                         "experiments": [1, 0, 2, 0, 2],
@@ -569,8 +568,8 @@ class _ScriptedRubricPipelineEval(BaseOfflineEvaluator):
                     positioning_verdict="Reject",
                     primary_veto_risks=["Fatal premise & auto-slop triviality trap"],
                 )
-            elif kind == "oral":
-                parsed = _five_dims_payload(
+            if kind == "oral":
+                return _five_dims_payload(
                     {
                         "methodology": [2, 2, 2, 2, 1],
                         "experiments": [2, 2, 2, 2, 2],
@@ -580,22 +579,58 @@ class _ScriptedRubricPipelineEval(BaseOfflineEvaluator):
                     },
                     positioning_verdict="Strong_Accept",
                 )
-            else:
-                parsed = _five_dims_payload(
-                    {
-                        "methodology": [1, 2, 1, 2, 1],
-                        "experiments": [1, 1, 2, 1, 1],
-                        "clarity": [2, 1, 2, 1, 1],
-                        "veto_resistance": [2, 1, 2, 1, 2],
-                        "overall": [1, 1, 1, 2, 2],
-                    },
-                    positioning_verdict="Accept",
-                )
+            return _five_dims_payload(
+                {
+                    "methodology": [1, 2, 1, 2, 1],
+                    "experiments": [1, 1, 2, 1, 1],
+                    "clarity": [2, 1, 2, 1, 1],
+                    "veto_resistance": [2, 1, 2, 1, 2],
+                    "overall": [1, 1, 1, 2, 2],
+                },
+                positioning_verdict="Accept",
+            )
+
+        if "Unified Calibrated Forensic Evaluation" in system_prompt:
+            self.calls.append("unified_rubric")
+            kind = self._classify(user_prompt)
+            if self.fail_first_novelty_once:
+                self.fail_first_novelty_once = False
+                bad_uni = {"novelty": _novelty_payload(total_score=7), "five_dimensions": _five_for(kind)}
+                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=bad_uni)
             return EvalResponse(
                 model=self.model,
                 provider=self.provider,
                 raw_text="{}",
-                parsed=parsed,
+                parsed={"novelty": _nov_for(kind), "five_dimensions": _five_for(kind)},
+                metadata={"vision_used": bool(kwargs.get("image_paths"))},
+            )
+
+        if "Novelty & Intellectual Insight" in system_prompt:
+            self.calls.append("novelty")
+            if self.fail_first_novelty_once:
+                self.fail_first_novelty_once = False
+                # Deliberately return invalid arithmetic to verify retry recovery
+                bad = _novelty_payload(total_score=7)
+                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=bad)
+            kind = self._classify(user_prompt)
+            return EvalResponse(
+                model=self.model,
+                provider=self.provider,
+                raw_text="{}",
+                parsed=_nov_for(kind),
+                metadata={"vision_used": bool(kwargs.get("image_paths"))},
+            )
+
+        if "5 Orthogonal Non-Novelty Dimensions" in system_prompt:
+            self.calls.append("five_dims")
+            # Confirm upstream novelty JSON was injected into {novelty_context}
+            assert '"total_novelty_score":' in user_prompt
+            kind = self._classify(user_prompt)
+            return EvalResponse(
+                model=self.model,
+                provider=self.provider,
+                raw_text="{}",
+                parsed=_five_for(kind),
                 metadata={"vision_used": bool(kwargs.get("image_paths"))},
             )
 
@@ -653,24 +688,32 @@ def test_rubric_retry_cache_and_ranking_v4_dimensions(tmp_path: Path) -> None:
     ckpt = CheckpointStore(tmp_path / "rubric_ckpt.jsonl")
     ev = _ScriptedRubricPipelineEval(fail_first_novelty_once=True)
 
-    # Retry recovers from first invalid novelty sum and caches both steps
+    # Default single-call unified mode: retry recovers from invalid novelty sum and caches result
     res1 = evaluate_paper_rubric("p1", "STRONG_CAND_TOK body", ev, checkpoint=ckpt)
     assert res1 is not None
+    assert "calibration_note" in res1
     assert res1["scores"]["novelty"] == 10
     assert res1["scores"]["overall"] == 10
-    assert ev.calls == ["novelty", "novelty", "five_dims"]
+    assert ev.calls == ["unified_rubric", "unified_rubric"]
 
-    # Cache hit skips both LLM calls
+    # Cache hit skips LLM calls
     res2 = evaluate_paper_rubric("p1", "STRONG_CAND_TOK body", ev, checkpoint=ckpt)
     assert res2 == res1
-    assert ev.calls == ["novelty", "novelty", "five_dims"]
+    assert ev.calls == ["unified_rubric", "unified_rubric"]
 
-    # Stage A + Stage B integration with v4_rubric uses all 6 DIMENSIONS_V2 (with veto_resistance)
+    # Optional two_step=True still executes cleanly in 2 calls
+    ev2 = _ScriptedRubricPipelineEval()
+    res_2step = evaluate_paper_rubric("p1_2step", "STRONG_CAND_TOK body", ev2, checkpoint=ckpt, two_step=True)
+    assert res_2step is not None
+    assert ev2.calls == ["novelty", "five_dims"]
+
+    # Stage A + Stage B integration with v4_rubric uses all 6 DIMENSIONS_V2 (without leaking Verdict= into Stage B)
     d_cand = extract_dossier("cand", "# [Paper_01]\n\nSTRONG_CAND_TOK body", ev, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION)
     d_ref = extract_dossier("ref1", "# [Paper_02]\n\nPOSTER_PEER_TOK body", ev, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION)
     rendered = d_cand.render_for_comparison("Paper_01")
     assert "Calibrated Rubric Scorecard (0-10):" in rendered
     assert "Novelty 10/10" in rendered
+    assert "Verdict=" not in rendered
 
     rk = run_comparative_ranking(
         d_cand, [d_ref], ev, n_permutations=2, seed=42, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION
@@ -836,7 +879,7 @@ def test_host_subagent_v4_rubric_waves_zero_leak_and_standalone_cli(tmp_path: Pa
     assert rc_weak == 2
     assert "capability gate" in capsys.readouterr().err
 
-    # 2. Standalone `p-accept rubric` with host:subagent pauses in 2 waves (novelty -> five_dims)
+    # 2. Standalone `p-accept rubric` with host:subagent pauses in 1 unified Stage A wave by default
     rub_sub_dir = tmp_path / "rubric_sub"
     rub_out = tmp_path / "rubric_out.md"
     rub_argv = [
@@ -851,28 +894,31 @@ def test_host_subagent_v4_rubric_waves_zero_leak_and_standalone_cli(tmp_path: Pa
         "--json",
     ]
     eval_helper = _ScriptedRubricPipelineEval()
-    for expected_stage in ("stage_a_novelty", "stage_a_five_dims"):
-        rc = cli.main(rub_argv)
-        assert rc == EXIT_SUBAGENT_PENDING
-        bundle_txt = (rub_sub_dir / "tasks.json").read_text(encoding="utf-8")
-        assert "secret_cand_v4_filename" not in bundle_txt
-        bundle = json.loads(bundle_txt)
-        assert bundle["stage"] == expected_stage
-        assert len(bundle["tasks"]) == 1
-        t0 = bundle["tasks"][0]
-        assert len(t0["image_paths"]) >= 1
-        resp = eval_helper.complete_json(t0["system_prompt"], t0["user_prompt"], image_paths=t0["image_paths"]).parsed
-        (rub_sub_dir / "responses.json").write_text(json.dumps({t0["cache_key"]: resp}), encoding="utf-8")
-        assert cli.main(["submit-subagent-results", "--tasks", str(rub_sub_dir / "tasks.json"), "--responses", str(rub_sub_dir / "responses.json")]) == 0
+    rc = cli.main(rub_argv)
+    assert rc == EXIT_SUBAGENT_PENDING
+    bundle_txt = (rub_sub_dir / "tasks.json").read_text(encoding="utf-8")
+    assert "secret_cand_v4_filename" not in bundle_txt
+    bundle = json.loads(bundle_txt)
+    assert bundle["stage"] == "stage_a_rubric"
+    assert len(bundle["tasks"]) == 1
+    t0 = bundle["tasks"][0]
+    assert len(t0["image_paths"]) >= 1
+    resp = eval_helper.complete_json(t0["system_prompt"], t0["user_prompt"], image_paths=t0["image_paths"]).parsed
+    (rub_sub_dir / "responses.json").write_text(json.dumps({t0["cache_key"]: resp}), encoding="utf-8")
+    assert cli.main(["submit-subagent-results", "--tasks", str(rub_sub_dir / "tasks.json"), "--responses", str(rub_sub_dir / "responses.json")]) == 0
 
     capsys.readouterr()
     assert cli.main(rub_argv) == 0
     rub_payload = json.loads(capsys.readouterr().out)
     assert rub_payload["scores"]["novelty"] == 10
     assert rub_payload["scores"]["overall"] == 10
+    assert "Uncalibrated" in rub_payload["calibration_note"]
     assert rub_out.exists() and rub_out.with_suffix(".json").exists()
+    rub_md = rub_out.read_text(encoding="utf-8")
+    assert "Diagnostic Notice:" in rub_md
+    assert "Diagnostic Band (Uncalibrated):" in rub_md
 
-    # 3. Full `evaluate --prompt-version v4_rubric` in host:subagent mode runs 4 clean waves
+    # 3. Full `evaluate --prompt-version v4_rubric` in host:subagent mode runs 3 clean waves (11 Stage A tasks)
     eval_sub_dir = tmp_path / "eval_sub"
     eval_out = tmp_path / "eval_sub_out.json"
     eval_argv = [
@@ -897,16 +943,17 @@ def test_host_subagent_v4_rubric_waves_zero_leak_and_standalone_cli(tmp_path: Pa
         "--out",
         str(eval_out),
     ]
-    for exp_stage, exp_n in (("stage_a_novelty", 11), ("stage_a_five_dims", 11), ("stage_b", 18), ("stage_c", 6)):
+    for exp_stage, exp_n in (("stage_a_rubric", 11), ("stage_b", 18), ("stage_c", 6)):
         assert cli.main(eval_argv) == EXIT_SUBAGENT_PENDING
         bundle = json.loads((eval_sub_dir / "tasks.json").read_text(encoding="utf-8"))
         assert bundle["stage"] == exp_stage
         assert len(bundle["tasks"]) == exp_n
-        if exp_stage == "stage_a_novelty":
-            # Verify submit-subagent-results rejects corrupted novelty arithmetic
-            bad_resp = {
-                bundle["tasks"][0]["cache_key"]: _novelty_payload(total_score=4)
-            }
+        if exp_stage == "stage_a_rubric":
+            # Verify submit-subagent-results rejects corrupted novelty arithmetic inside unified payload
+            good_sample = eval_helper.complete_json(bundle["tasks"][0]["system_prompt"], bundle["tasks"][0]["user_prompt"]).parsed
+            bad_uni = copy.deepcopy(good_sample)
+            bad_uni["novelty"] = _novelty_payload(total_score=4)
+            bad_resp = {bundle["tasks"][0]["cache_key"]: bad_uni}
             (eval_sub_dir / "bad_responses.json").write_text(json.dumps(bad_resp), encoding="utf-8")
             with pytest.raises(ValueError, match="does not match"):
                 cli.main(["submit-subagent-results", "--tasks", str(eval_sub_dir / "tasks.json"), "--responses", str(eval_sub_dir / "bad_responses.json")])
@@ -961,7 +1008,7 @@ def test_rubric_vision_fallback_and_no_blind_markdown(tmp_path: Path, monkeypatc
     # Calling again without images hits the fallback "txt" cache cleanly
     res_txt = evaluate_paper_rubric("p_vis", "STRONG_CAND_TOK body", ev, checkpoint=ckpt)
     assert res_txt == res
-    assert len(ev.calls) == 2
+    assert len(ev.calls) == 1
 
     md_cand = tmp_path / "sanitized.md"
     md_cand.write_text("# [Paper_01]\n\nSTRONG_CAND_TOK pre-sanitized draft.", encoding="utf-8")

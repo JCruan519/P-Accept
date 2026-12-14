@@ -1453,10 +1453,12 @@ def _format_rubric_markdown(res: dict[str, Any]) -> str:
     lines = [
         f"# P-Accept Built-In Rubric Assessment (`{res['schema_version']}`)",
         "",
+        f"> **Diagnostic Notice:** {res.get('calibration_note') or 'Uncalibrated standalone rubric scores (not peer-anchored P(Accept)).'}",
+        "",
         f"- **Model:** `{res['model']}`",
         f"- **Routing & Regime:** Paradigm `{rt['evidence_paradigm']}` · Compute `{rt['compute_regime']}` · "
         f"Novelty Route `{rt['novelty_routing_mode']}` · Benchmark Paper `{rt['is_benchmark_paper']}`",
-        f"- **Verdict:** `{vd['positioning_verdict']}` · Novelty Tier `{vd['novelty_tier']}` · "
+        f"- **Diagnostic Band (Uncalibrated):** `{vd['positioning_verdict']}` · Novelty Tier `{vd['novelty_tier']}` · "
         f"Veto Severity `{vd['fatal_flaw_severity']}` · Champion `{vd['champion_strength']}`",
         "",
         "| Dimension | Score (0–10) |",
@@ -1477,7 +1479,7 @@ def _format_rubric_markdown(res: dict[str, Any]) -> str:
 
 
 def cmd_rubric(args: argparse.Namespace) -> int:
-    """Run the standalone 2-step Novelty -> Five-Dimensions rubric scorer (auto-pipeline ready)."""
+    """Run the standalone calibrated rubric diagnostic scorer (single-call default; optional --two-step)."""
     primary_spec, primary_reason = resolve_evaluator_spec(getattr(args, "model", "auto"))
     weak_override = (getattr(args, "allow_weak_model", None) or "").strip()
     model_devs = validate_model_gate([primary_spec])
@@ -1546,12 +1548,13 @@ def cmd_rubric(args: argparse.Namespace) -> int:
             ev,
             checkpoint=ckpt,
             image_paths=imgs,
+            two_step=bool(getattr(args, "two_step", False)),
         )
 
     if res is None:
         assert ckpt is not None
         pending_tasks = ev.consume_pending_tasks()
-        stage = str(pending_tasks[0].get("stage") or "stage_a_novelty") if pending_tasks else "stage_a_novelty"
+        stage = str(pending_tasks[0].get("stage") or "stage_a_rubric") if pending_tasks else "stage_a_rubric"
         return _emit_pending_subagent_instructions(
             SubagentTasksPending(stage, pending_tasks),
             subagent_dir=subagent_dir,
@@ -1781,7 +1784,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt-version",
         choices=["auto", "v3_full_veto", RUBRIC_PROMPT_VERSION, "v2_forensic"],
         default="auto",
-        help="Stage A prompt engine: auto (v3_full_veto for v2, v2_forensic for v1) or v4_rubric (2-step Novelty -> 5-Dim calibrated rubric)",
+        help="Stage A prompt engine: auto (v3_full_veto for v2, v2_forensic for v1) or v4_rubric (compact single-call calibrated rubric)",
     )
     p_eval.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images in v2")
     p_eval.add_argument("--joint-dims", action="store_true", help="Rank all 6 aspects in one joint JSON call instead of default KV-cached independent aspect forks")
@@ -1816,7 +1819,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rub = sub.add_parser(
         "rubric",
-        help="Run standalone 2-step Novelty -> Five-Dimensions rubric evaluation (auto-pipeline ready)",
+        help="Run standalone uncalibrated diagnostic rubric evaluation (single-call default; use 'evaluate' for peer-anchored P(Accept))",
     )
     p_rub.add_argument("--candidate", required=True, help="Path to candidate PDF, Markdown, or text file")
     p_rub.add_argument(
@@ -1832,6 +1835,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rub.add_argument("--max-chars", type=int, default=70000, help="Max body characters (default: 70000)")
     p_rub.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images")
     p_rub.add_argument("--no-blind", action="store_true", help="Evaluate already-sanitized text without running blind_paper()")
+    p_rub.add_argument("--two-step", action="store_true", help="Split Novelty and Five-Dimensions into 2 separate calls instead of 1 unified call")
     p_rub.add_argument("--subagent-dir", default=None, help="Directory for isolated host-subagent tasks/assets")
     p_rub.add_argument("--checkpoint", default=None, help="Optional JSONL cache file")
     p_rub.add_argument("--no-cache", action="store_true", help="Disable persistent content-hashed rubric cache")
