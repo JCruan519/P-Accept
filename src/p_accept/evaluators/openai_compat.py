@@ -110,6 +110,13 @@ class OpenAICompatOfflineEvaluator(BaseOfflineEvaluator):
 
         cfg = PROVIDER_DEFAULTS.get(provider, {})
         resolved_base = base_url or cfg.get("base_url")
+        # The OpenAI client falls back to api.openai.com, so an unknown prefix needs an explicit endpoint.
+        if not resolved_base and not os.environ.get("OPENAI_BASE_URL"):
+            raise ValueError(
+                f"Unknown evaluator provider '{provider}'. Use a supported prefix "
+                f"(codex, claude, host, {', '.join(PROVIDER_DEFAULTS)}), or set OPENAI_BASE_URL "
+                "(or pass base_url) to an OpenAI-compatible endpoint for a custom provider."
+            )
         resolved_key = _resolve_api_key(provider, api_key)
 
         default_headers: dict[str, str] = {}
