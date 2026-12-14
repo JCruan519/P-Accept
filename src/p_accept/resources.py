@@ -1,7 +1,7 @@
 """Locate data files that ship with P-Accept.
 
 In a source checkout (including editable installs) the data lives at the
-repository root: ``configs/``, ``data/presets/`` and
+repository root: ``configs/``, ``data/presets/``, ``prompts/`` and
 ``.agents/skills/p-accept/``.  Wheels built from that checkout copy the same
 trees into ``p_accept/_bundled/`` (see ``setup.py``), because a non-editable
 install has no repository around the package.  ``bundled_path`` resolves a

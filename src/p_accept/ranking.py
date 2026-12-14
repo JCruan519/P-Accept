@@ -36,6 +36,8 @@ DIMENSIONS_V2: tuple[str, ...] = (
     "overall",
 )
 
+V2_PROMPT_VERSIONS: frozenset[str] = frozenset({"v3_full_veto", "v4_rubric"})
+
 # Prefix-shared "Read -> Fork -> Ask" independent single-aspect prompts:
 # Placing the immutable system prompt + full cohort dossiers FIRST ensures byte-identical
 # KV-cache prefixes across all 6 independent aspect forks (avoiding 6x re-prefill on OpenAI,
@@ -503,9 +505,10 @@ def run_comparative_ranking(
     k_refs = len(references)
     ref_keys = [r.paper_key for r in references]
 
-    active_dims = DIMENSIONS_V2 if prompt_version == "v3_full_veto" else DIMENSIONS
-    sys_prompt = RANKING_V3_SYSTEM_PROMPT if prompt_version == "v3_full_veto" else RANKING_SYSTEM_PROMPT
-    usr_template = RANKING_V3_USER_TEMPLATE if prompt_version == "v3_full_veto" else RANKING_USER_TEMPLATE
+    is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
+    active_dims = DIMENSIONS_V2 if is_v2_prompt else DIMENSIONS
+    sys_prompt = RANKING_V3_SYSTEM_PROMPT if is_v2_prompt else RANKING_SYSTEM_PROMPT
+    usr_template = RANKING_V3_USER_TEMPLATE if is_v2_prompt else RANKING_USER_TEMPLATE
 
     # Pre-build deterministic permutation specifications so parallel execution is 100% order-invariant
     perm_specs: list[dict[str, Any]] = []
@@ -729,7 +732,7 @@ def run_comparative_ranking(
                     result_field="parsed",
                     system_prompt=sys_prompt,
                     user_prompt=user_prompt,
-                    max_tokens=2400 if prompt_version == "v3_full_veto" else 2048,
+                    max_tokens=2400 if is_v2_prompt else 2048,
                     record_template={
                         "perm_idx": spec["perm_idx"],
                         "expected_ids": list(spec["anon_ids"]),
@@ -746,7 +749,7 @@ def run_comparative_ranking(
                     sys_prompt,
                     user_prompt,
                     temperature=0.0,
-                    max_tokens=2400 if prompt_version == "v3_full_veto" else 2048,
+                    max_tokens=2400 if is_v2_prompt else 2048,
                 )
                 parsed_res = resp.parsed or {}
                 try:
@@ -849,7 +852,7 @@ def run_comparative_ranking(
 
     # Use the same mix of overall and core-dimension rankings for each permutation.
     pl_inputs = list(all_pl_rankings)
-    fourth_dim = "veto_resistance" if prompt_version == "v3_full_veto" else "clarity"
+    fourth_dim = "veto_resistance" if is_v2_prompt else "clarity"
     for dim in ("novelty", "methodology", "experiments", fourth_dim):
         pl_inputs.extend(dim_rankings_idx[dim])
     theta = fit_plackett_luce(pl_inputs, n_items=n_items)

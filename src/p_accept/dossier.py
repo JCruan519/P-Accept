@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore
+from p_accept.rubric import RUBRIC_PROMPT_VERSION, evaluate_paper_rubric
 
 VETO_SEVERITY_MAP: dict[str, float] = {
     "none": 1.0,
@@ -128,9 +129,28 @@ class TechnicalDossier:
         strengths = "\n".join(f"  - {s}" for s in (d.get("key_strengths") or [])[:4])
         weaknesses = "\n".join(f"  - {w}" for w in (d.get("key_weaknesses_and_gaps") or [])[:5])
         if "novelty_and_delta_audit" in d or "fatal_flaw_severity" in d:
+            rubric_line = ""
+            rub = d.get("rubric_assessment")
+            if isinstance(rub, dict) and isinstance(rub.get("scores"), dict):
+                sc = rub["scores"]
+                rt = rub.get("routing") or {}
+                vd = rub.get("verdicts") or {}
+                rubric_line = (
+                    f"- **Calibrated Rubric Scorecard (0-10):** "
+                    f"Novelty {sc.get('novelty', 'N/A')}/10 ({vd.get('novelty_tier', 'N/A')}) · "
+                    f"Methodology {sc.get('methodology', 'N/A')}/10 · "
+                    f"Experiments {sc.get('experiments', 'N/A')}/10 · "
+                    f"Clarity {sc.get('clarity', 'N/A')}/10 · "
+                    f"Veto Resistance {sc.get('veto_resistance', 'N/A')}/10 · "
+                    f"Overall {sc.get('overall', 'N/A')}/10 "
+                    f"(Paradigm={rt.get('evidence_paradigm', 'N/A')}, "
+                    f"Compute={rt.get('compute_regime', 'N/A')}, "
+                    f"Verdict={vd.get('positioning_verdict', 'N/A')})\n"
+                )
             return (
                 f"### [{anon_id}]\n"
                 f"- **Area:** {d.get('research_area', 'N/A')}\n"
+                f"{rubric_line}"
                 f"- **PC Champion Case ({d.get('champion_strength', 'N/A')}):** {d.get('champion_reason', '')}\n"
                 f"- **Fatal Flaw / Veto Risk ({d.get('fatal_flaw_severity', 'N/A')}):** {d.get('fatal_flaw_reason', '')}\n"
                 f"- **Novelty & Delta Audit:** {d.get('novelty_and_delta_audit', '')}\n"
@@ -235,6 +255,47 @@ def extract_dossier(
                 latency_s=float(cached.get("latency_s", 0.0)),
                 vision_used=bool(cached.get("vision_used", use_vision)),
             )
+
+    if prompt_version == RUBRIC_PROMPT_VERSION:
+        rubric_res = evaluate_paper_rubric(
+            paper_key,
+            neutral_text,
+            evaluator,
+            checkpoint=checkpoint,
+            image_paths=eff_images,
+        )
+        if rubric_res is None:
+            return TechnicalDossier(
+                paper_key=paper_key,
+                model=f"{evaluator.provider}:{evaluator.model}",
+                dossier={},
+                vision_used=use_vision,
+            )
+        usage = rubric_res.get("usage") or {}
+        actual_vision = bool(usage.get("vision_used", False))
+        td = TechnicalDossier(
+            paper_key=paper_key,
+            model=str(rubric_res.get("model") or f"{evaluator.provider}:{evaluator.model}"),
+            dossier=dict(rubric_res["dossier"]),
+            prompt_tokens=int(usage.get("prompt_tokens", 0)),
+            completion_tokens=int(usage.get("completion_tokens", 0)),
+            latency_s=float(usage.get("latency_s", 0.0)),
+            vision_used=actual_vision,
+        )
+        if checkpoint is not None:
+            save_ck = (
+                CheckpointStore.make_key(
+                    "dossier_v2",
+                    prompt_version,
+                    "txt",
+                    *CheckpointStore.evaluator_key_parts(evaluator),
+                    text_sha,
+                )
+                if (use_vision and not actual_vision)
+                else cache_key
+            )
+            checkpoint.put(save_ck, td.to_dict())
+        return td
 
     if prompt_version == "v3_full_veto":
         vision_note = (

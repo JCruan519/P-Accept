@@ -1,0 +1,914 @@
+"""Comprehensive offline cross-validation tests for the built-in v4_rubric prompt suite."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+import pytest
+
+from p_accept import cli
+from p_accept.dossier import extract_dossier
+from p_accept.evaluators import EXIT_SUBAGENT_PENDING
+from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore, EvalResponse
+from p_accept.ranking import DIMENSIONS_V2, run_comparative_ranking
+from p_accept.rubric import (
+    FIVE_DIM_SUBAXES,
+    PROMPT_FILENAMES,
+    RUBRIC_PROMPT_VERSION,
+    derive_fatal_flaw_and_champion,
+    evaluate_paper_rubric,
+    load_prompt_text,
+    render_five_dimensions_prompts,
+    render_novelty_prompts,
+    validate_five_dimensions_payload,
+    validate_novelty_payload,
+)
+
+
+def _make_pdf(path: Path, text: str, n_pages: int = 6) -> Path:
+    doc = pymupdf.open()
+    for i in range(n_pages):
+        pg = doc.new_page()
+        page_body = (
+            text
+            if i == 0
+            else f"{i + 1} Experiments Part {i}\nParagraph {i} evaluation metrics benchmark throughput detail_{i}."
+        )
+        pg.insert_textbox(pymupdf.Rect(72, 72, 540, 720), f"Page {i + 1}\n{page_body}")
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+def _novelty_payload(
+    *,
+    is_benchmark: bool = False,
+    routing_mode: str = "strict_novelty_ruler",
+    new_problem: int = 2,
+    new_paradigm: int = 2,
+    insight: int = 2,
+    new_scenario: int | None = 2,
+    new_algorithm: int | None = 2,
+    field_impact: int | None = None,
+    gate_b: bool = False,
+    pioneer_bonus: int = 0,
+    total_score: int = 10,
+    novelty_tier: str = "T4_Paradigm_Leap (9-10)",
+    mechanical_ab: bool = False,
+    core_claim: str = "Anonymous method providing strict invariance guarantees.",
+    verdict: str = "Strong framing with clear structural insight.",
+) -> dict[str, Any]:
+    if is_benchmark:
+        return {
+            "is_benchmark_paper": True,
+            "paper_core_claim": core_claim,
+            "slop_and_polish_trap_check": {
+                "surface_rigor_vs_real_delta": "Substantive curation beyond surface polish.",
+                "is_mechanical_ab_or_patchwork": False,
+                "hype_claims_debunked": "None",
+            },
+            "core_axes_preliminary": {
+                "new_problem": {"score": None, "evidence": None},
+                "new_paradigm": {"score": None, "evidence": None},
+                "insight": {"score": None, "prior_intuition": None, "why_counter_intuitive_or_clever": None},
+            },
+            "analytical_channel_gate_check": {
+                "gate_a_three_axis_sum": None,
+                "gate_a_passed": False,
+                "gate_b_is_major_research_problem": False,
+                "gate_b_justification": "Benchmark creation route.",
+                "channel_unlocked": False,
+            },
+            "routing_mode": "fallback_default",
+            "route_specific_axes": {
+                "new_scenario": {"score": None, "evidence": None},
+                "new_algorithm": {"score": None, "evidence": None},
+                "field_impact": {"score": None, "evidence": None},
+            },
+            "pioneer_bonus": {"score": None, "evidence": None},
+            "fallback_default_assessment": "Strong new curated evaluation suite filling a real diagnostic gap.",
+            "total_novelty_score": total_score,
+            "novelty_tier": "Benchmark_Default_Route",
+            "human_reviewer_verdict": verdict,
+        }
+
+    core_sum = new_problem + new_paradigm + insight
+    unlocked = routing_mode == "analytical_diagnostic_route"
+    return {
+        "is_benchmark_paper": False,
+        "paper_core_claim": core_claim,
+        "slop_and_polish_trap_check": {
+            "surface_rigor_vs_real_delta": "Clean delta" if not mechanical_ab else "20 pages masking routine delta.",
+            "is_mechanical_ab_or_patchwork": mechanical_ab,
+            "hype_claims_debunked": "None" if total_score >= 6 else "Overstates routine covariance refinement.",
+        },
+        "core_axes_preliminary": {
+            "new_problem": {"score": new_problem, "evidence": f"Problem evidence ({new_problem}/2)."},
+            "new_paradigm": {"score": new_paradigm, "evidence": f"Paradigm evidence ({new_paradigm}/2)."},
+            "insight": {
+                "score": insight,
+                "prior_intuition": "Standard expert intuition.",
+                "why_counter_intuitive_or_clever": "Subverts prior expectation." if insight == 2 else "Routine.",
+            },
+        },
+        "analytical_channel_gate_check": {
+            "gate_a_three_axis_sum": core_sum,
+            "gate_a_passed": core_sum >= 5,
+            "gate_b_is_major_research_problem": gate_b,
+            "gate_b_justification": "Foundational field pillar." if gate_b else "Sub-field scope.",
+            "channel_unlocked": unlocked,
+        },
+        "routing_mode": routing_mode,
+        "route_specific_axes": {
+            "new_scenario": {
+                "score": new_scenario,
+                "evidence": f"Scenario ({new_scenario}/2)." if new_scenario is not None else None,
+            },
+            "new_algorithm": {
+                "score": new_algorithm,
+                "evidence": f"Algorithm ({new_algorithm}/2)." if new_algorithm is not None else None,
+            },
+            "field_impact": {
+                "score": field_impact,
+                "evidence": f"Impact ({field_impact}/4)." if field_impact is not None else None,
+            },
+        },
+        "pioneer_bonus": {
+            "score": pioneer_bonus,
+            "evidence": "First method bridging two distinct subfields." if pioneer_bonus > 0 else "Not a cross-domain first.",
+        },
+        "fallback_default_assessment": None,
+        "total_novelty_score": total_score,
+        "novelty_tier": novelty_tier,
+        "human_reviewer_verdict": verdict,
+    }
+
+
+def _five_dims_payload(
+    dim_scores: dict[str, list[int]],
+    *,
+    evidence_paradigm: str = "hybrid",
+    compute_regime: str = "heavy_compute",
+    positioning_verdict: str = "Strong_Accept",
+    primary_veto_risks: list[str] | None = None,
+    cross_arch_or_scale_bonus: int = 0,
+    cross_domain_dataset_bonus: int = 0,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "routing_and_regime": {
+            "evidence_paradigm": evidence_paradigm,
+            "compute_regime": compute_regime,
+            "compute_regime_justification": f"Classified as {compute_regime} based on training footprint.",
+        },
+        "forensic_trap_scan": {
+            "formula_intimidation_or_fragile_assumptions": "Assumptions checked.",
+            "table_stuffing_or_unfair_baselines": "Baselines matched.",
+            "auto_slop_polish_illusion": "Substance matches polish.",
+        },
+    }
+    for dim, subkeys in FIVE_DIM_SUBAXES.items():
+        vals = dim_scores[dim]
+        subs = {
+            sk: {"score": val, "evidence": f"{dim}.{sk} scored {val}/2."}
+            for sk, val in zip(subkeys, vals)
+        }
+        raw_sum = sum(vals)
+        block: dict[str, Any] = {
+            "sub_scores": subs,
+            "total_score": raw_sum,
+            "summary": f"{dim} summary ({raw_sum}/10).",
+        }
+        if dim == "experiments":
+            block["generalization_bonus"] = {
+                "cross_arch_or_scale_bonus": cross_arch_or_scale_bonus,
+                "cross_domain_dataset_bonus": cross_domain_dataset_bonus,
+                "evidence": (
+                    "Cross-architecture/domain transfer checks."
+                    if (cross_arch_or_scale_bonus or cross_domain_dataset_bonus)
+                    else "None"
+                ),
+            }
+            block["total_score"] = min(10, raw_sum + cross_arch_or_scale_bonus + cross_domain_dataset_bonus)
+            block["summary"] = f"{dim} summary ({block['total_score']}/10)."
+        if dim == "veto_resistance":
+            block["primary_veto_risks"] = primary_veto_risks or ["None"]
+        elif dim == "overall":
+            block.pop("summary")
+            block["positioning_verdict"] = positioning_verdict
+            block["human_pc_chair_summary"] = f"PC Chair verdict: {positioning_verdict} ({sum(vals)}/10)."
+        out[dim] = block
+    return out
+
+
+def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
+    for key in PROMPT_FILENAMES:
+        text = load_prompt_text(key)
+        assert len(text) > 1000
+
+    latex_body = (
+        "Abstract\nWe compute $\\mathcal{F}_\\epsilon$ via $\\frac{\\gamma}{2}$ "
+        "and test literal {paper_text} and {novelty_context} tokens safely."
+    )
+    nov_sys, nov_usr = render_novelty_prompts(latex_body, use_vision=True)
+    assert "0-10 Innovation Ruler" in nov_sys
+    assert "ATTACHED VISUAL PAGES:" in nov_usr
+    assert "\\mathcal{F}_\\epsilon" in nov_usr
+    assert "literal {paper_text} and {novelty_context}" in nov_usr
+
+    five_sys, five_usr = render_five_dimensions_prompts(
+        latex_body, novelty_context={"total_novelty_score": 10}, use_vision=False
+    )
+    assert "5 Orthogonal Non-Novelty Dimensions" in five_sys
+    assert "ATTACHED VISUAL PAGES:" not in five_usr
+    assert '"total_novelty_score": 10' in five_usr
+    assert "\\frac{\\gamma}{2}" in five_usr
+
+
+def test_novelty_validator_routes_gates_and_rejects_inconsistencies() -> None:
+    # 1. Route 3 strong positive (constrained-prediction profile: 8/10)
+    pos = validate_novelty_payload(
+        _novelty_payload(new_scenario=1, insight=1, total_score=8, novelty_tier="T3_Strong_Breakthrough (7-8)")
+    )
+    assert pos["total_novelty_score"] == 8
+    assert pos["novelty_tier"] == "T3_Strong_Breakthrough (7-8)"
+
+    # 1b. Pioneer bonus adds 1-2 points and caps total at 10
+    pioneer_capped = validate_novelty_payload(
+        _novelty_payload(new_scenario=1, pioneer_bonus=2, total_score=10, novelty_tier="T4_Paradigm_Leap (9-10)")
+    )
+    assert pioneer_capped["total_novelty_score"] == 10
+    with pytest.raises(ValueError, match="pioneer_bonus"):
+        validate_novelty_payload(_novelty_payload(pioneer_bonus=3, total_score=10))
+
+    # 2. Route 3 negative auto-slop trap (One Order, Many Queries: 0/10)
+    neg = validate_novelty_payload(
+        _novelty_payload(
+            new_problem=0,
+            new_paradigm=0,
+            insight=0,
+            new_scenario=0,
+            new_algorithm=0,
+            total_score=0,
+            novelty_tier="T0_Zero_or_AutoSlop (0-1)",
+            mechanical_ab=True,
+        )
+    )
+    assert neg["total_novelty_score"] == 0
+
+    # 3. Route 2 unlocked (Attention Is All You Need: 2+2+2+4=10)
+    r2 = validate_novelty_payload(
+        _novelty_payload(
+            routing_mode="analytical_diagnostic_route",
+            new_scenario=None,
+            new_algorithm=None,
+            field_impact=4,
+            gate_b=True,
+            total_score=10,
+            novelty_tier="T4_Paradigm_Leap (9-10)",
+        )
+    )
+    assert r2["routing_mode"] == "analytical_diagnostic_route"
+
+    # 4. Route 1 benchmark paper
+    r1 = validate_novelty_payload(_novelty_payload(is_benchmark=True, total_score=8))
+    assert r1["routing_mode"] == "fallback_default"
+    assert r1["novelty_tier"] == "Benchmark_Default_Route"
+
+    # 5. Reject Gate A violation in Route 2 (sum 4 < 5)
+    bad_gate_a = _novelty_payload(
+        routing_mode="analytical_diagnostic_route",
+        new_problem=2,
+        new_paradigm=1,
+        insight=1,
+        new_scenario=None,
+        new_algorithm=None,
+        field_impact=4,
+        gate_b=True,
+        total_score=8,
+        novelty_tier="T3_Strong_Breakthrough (7-8)",
+    )
+    with pytest.raises(ValueError, match="Gate A"):
+        validate_novelty_payload(bad_gate_a)
+
+    # 6. Reject Gate B violation in Route 2
+    bad_gate_b = _novelty_payload(
+        routing_mode="analytical_diagnostic_route",
+        new_scenario=None,
+        new_algorithm=None,
+        field_impact=3,
+        gate_b=False,
+        total_score=9,
+    )
+    with pytest.raises(ValueError, match="gate_b"):
+        validate_novelty_payload(bad_gate_b)
+
+    # 7. Reject arithmetic mismatch and bool masquerading as int
+    bad_sum = _novelty_payload(total_score=9)
+    with pytest.raises(ValueError, match="does not match"):
+        validate_novelty_payload(bad_sum)
+
+    bad_bool = _novelty_payload()
+    bad_bool["core_axes_preliminary"]["new_problem"]["score"] = True
+    with pytest.raises(ValueError, match="integer"):
+        validate_novelty_payload(bad_bool)
+
+
+def test_five_dimensions_validator_and_veto_champion_mapping() -> None:
+    strong_5d = validate_five_dimensions_payload(
+        _five_dims_payload(
+            {
+                "methodology": [2, 2, 2, 2, 2],
+                "experiments": [2, 2, 2, 2, 2],
+                "clarity": [2, 2, 2, 2, 1],
+                "veto_resistance": [2, 2, 2, 2, 2],
+                "overall": [2, 2, 2, 2, 2],
+            },
+            evidence_paradigm="hybrid",
+            compute_regime="heavy_compute",
+            positioning_verdict="Strong Accept",
+        )
+    )
+    assert strong_5d["overall"]["positioning_verdict"] == "Strong_Accept"
+    assert strong_5d["clarity"]["total_score"] == 9
+
+    sev, _, champ, _ = derive_fatal_flaw_and_champion(_novelty_payload(), strong_5d)
+    assert sev == "none"
+    assert champ == "best_paper_caliber"
+
+    # Negative auto-slop trap: Clarity=6, Methodology=5, Experiments=5, Veto=3, Overall=2
+    weak_5d = validate_five_dimensions_payload(
+        _five_dims_payload(
+            {
+                "methodology": [2, 0, 1, 1, 1],
+                "experiments": [1, 0, 2, 0, 2],
+                "clarity": [1, 1, 2, 2, 0],
+                "veto_resistance": [0, 1, 1, 0, 1],
+                "overall": [0, 1, 0, 1, 0],
+            },
+            compute_regime="light_or_medium_compute",
+            positioning_verdict="Reject",
+            primary_veto_risks=["Moot uniform-key premise; over-formalized incremental note"],
+        )
+    )
+    weak_nov = validate_novelty_payload(
+        _novelty_payload(
+            new_problem=0,
+            new_paradigm=0,
+            insight=0,
+            new_scenario=0,
+            new_algorithm=0,
+            total_score=0,
+            novelty_tier="T0_Zero_or_AutoSlop (0-1)",
+            mechanical_ab=True,
+        )
+    )
+    w_sev, _, w_champ, _ = derive_fatal_flaw_and_champion(weak_nov, weak_5d)
+    assert w_sev == "major"
+    assert w_champ == "none"
+
+    # Enforce generalization bonus bounds (0/1 each, capped at 10) and reject sum mismatch
+    gen_5d = validate_five_dimensions_payload(
+        _five_dims_payload(
+            {
+                "methodology": [2, 2, 2, 1, 1],
+                "experiments": [2, 2, 1, 2, 1],
+                "clarity": [2, 2, 2, 1, 1],
+                "veto_resistance": [2, 2, 2, 1, 1],
+                "overall": [2, 2, 1, 2, 1],
+            },
+            cross_arch_or_scale_bonus=1,
+            cross_domain_dataset_bonus=1,
+        )
+    )
+    assert gen_5d["experiments"]["total_score"] == 10
+
+    bad_gen = copy.deepcopy(gen_5d)
+    bad_gen["experiments"]["generalization_bonus"]["cross_arch_or_scale_bonus"] = 2
+    with pytest.raises(ValueError, match="cross_arch_or_scale_bonus"):
+        validate_five_dimensions_payload(bad_gen)
+
+    bad_5d = copy.deepcopy(strong_5d)
+    bad_5d["methodology"]["total_score"] = 9
+    with pytest.raises(ValueError, match="does not match"):
+        validate_five_dimensions_payload(bad_5d)
+
+
+class _ScriptedRubricPipelineEval(BaseOfflineEvaluator):
+    """Deterministic evaluator simulating v4_rubric (Step 1+2), Stage B, and Stage C."""
+
+    provider = "test"
+    model = "rubric-mock"
+    supports_vision = True
+
+    def __init__(self, *, fail_first_novelty_once: bool = False) -> None:
+        self.fail_first_novelty_once = fail_first_novelty_once
+        self.calls: list[str] = []
+
+    def _classify(self, prompt: str) -> str:
+        if "STRONG_CAND_TOK" in prompt:
+            return "strong_cand"
+        if "AUTOSLOP_CAND_TOK" in prompt:
+            return "slop_cand"
+        if "ORAL_PEER_TOK" in prompt:
+            return "oral"
+        return "poster"
+
+    def complete_json(self, system_prompt: str, user_prompt: str, **kwargs) -> EvalResponse:
+        if "Novelty & Intellectual Insight" in system_prompt:
+            self.calls.append("novelty")
+            if self.fail_first_novelty_once:
+                self.fail_first_novelty_once = False
+                # Deliberately return invalid arithmetic to verify retry recovery
+                bad = _novelty_payload(total_score=7)
+                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=bad)
+            kind = self._classify(user_prompt)
+            if kind == "strong_cand":
+                parsed = _novelty_payload(total_score=10, core_claim="Anonymous breakthrough method.")
+            elif kind == "slop_cand":
+                parsed = _novelty_payload(
+                    new_problem=0,
+                    new_paradigm=0,
+                    insight=0,
+                    new_scenario=0,
+                    new_algorithm=0,
+                    total_score=0,
+                    novelty_tier="T0_Zero_or_AutoSlop (0-1)",
+                    mechanical_ab=True,
+                    core_claim="Routine tie-break variance formula over existing metrics.",
+                    verdict="High-polish mathematical triviality.",
+                )
+            elif kind == "oral":
+                parsed = _novelty_payload(
+                    new_scenario=1,
+                    new_algorithm=2,
+                    total_score=9,
+                    novelty_tier="T4_Paradigm_Leap (9-10)",
+                    core_claim="Strong oral peer breakthrough.",
+                )
+            else:
+                parsed = _novelty_payload(
+                    new_problem=1,
+                    new_paradigm=1,
+                    insight=1,
+                    new_scenario=1,
+                    new_algorithm=1,
+                    total_score=5,
+                    novelty_tier="T2_Solid_Research (5-6)",
+                    core_claim="Solid accepted poster contribution.",
+                )
+            return EvalResponse(
+                model=self.model,
+                provider=self.provider,
+                raw_text="{}",
+                parsed=parsed,
+                metadata={"vision_used": bool(kwargs.get("image_paths"))},
+            )
+
+        if "5 Orthogonal Non-Novelty Dimensions" in system_prompt:
+            self.calls.append("five_dims")
+            # Confirm upstream novelty JSON was injected into {novelty_context}
+            assert '"total_novelty_score":' in user_prompt
+            kind = self._classify(user_prompt)
+            if kind == "strong_cand":
+                parsed = _five_dims_payload(
+                    {
+                        "methodology": [2, 2, 2, 2, 2],
+                        "experiments": [2, 2, 2, 2, 2],
+                        "clarity": [2, 2, 2, 2, 1],
+                        "veto_resistance": [2, 2, 2, 2, 2],
+                        "overall": [2, 2, 2, 2, 2],
+                    },
+                    positioning_verdict="Strong_Accept",
+                )
+            elif kind == "slop_cand":
+                parsed = _five_dims_payload(
+                    {
+                        "methodology": [2, 0, 1, 1, 1],
+                        "experiments": [1, 0, 2, 0, 2],
+                        "clarity": [1, 1, 2, 2, 0],
+                        "veto_resistance": [0, 1, 0, 0, 1],
+                        "overall": [0, 1, 0, 1, 0],
+                    },
+                    compute_regime="light_or_medium_compute",
+                    positioning_verdict="Reject",
+                    primary_veto_risks=["Fatal premise & auto-slop triviality trap"],
+                )
+            elif kind == "oral":
+                parsed = _five_dims_payload(
+                    {
+                        "methodology": [2, 2, 2, 2, 1],
+                        "experiments": [2, 2, 2, 2, 2],
+                        "clarity": [2, 2, 2, 2, 2],
+                        "veto_resistance": [2, 2, 2, 2, 1],
+                        "overall": [2, 2, 2, 2, 1],
+                    },
+                    positioning_verdict="Strong_Accept",
+                )
+            else:
+                parsed = _five_dims_payload(
+                    {
+                        "methodology": [1, 2, 1, 2, 1],
+                        "experiments": [1, 1, 2, 1, 1],
+                        "clarity": [2, 1, 2, 1, 1],
+                        "veto_resistance": [2, 1, 2, 1, 2],
+                        "overall": [1, 1, 1, 2, 2],
+                    },
+                    positioning_verdict="Accept",
+                )
+            return EvalResponse(
+                model=self.model,
+                provider=self.provider,
+                raw_text="{}",
+                parsed=parsed,
+                metadata={"vision_used": bool(kwargs.get("image_paths"))},
+            )
+
+        if "Advocate + Skeptic head-to-head comparison" in user_prompt:
+            self.calls.append("stage_c")
+            text_a = user_prompt.split("[Paper_B]", 1)[0]
+            cand_in_a = "STRONG_CAND_TOK" in text_a or "AUTOSLOP_CAND_TOK" in text_a
+            is_strong = "STRONG_CAND_TOK" in user_prompt
+            if is_strong:
+                winner = "A" if cand_in_a else "B"
+                margin = 3 if cand_in_a else -3
+            else:
+                winner = "B" if cand_in_a else "A"
+                margin = -3 if cand_in_a else 3
+            return EvalResponse(
+                model=self.model,
+                provider=self.provider,
+                raw_text="{}",
+                parsed={
+                    "advocate_A": "Strong point A",
+                    "advocate_B": "Strong point B",
+                    "skeptic_A": "Check A",
+                    "skeptic_B": "Check B",
+                    "winner": winner,
+                    "margin_A_minus_B": margin,
+                    "verdict_reason": "Clear technical separation",
+                },
+            )
+
+        # Stage B ranking: rank using the rendered Rubric Scorecard
+        self.calls.append("stage_b")
+        blocks = re.findall(r"### \[(Paper_\d+)\](.*?)(?=### \[Paper_|\Z)", user_prompt, flags=re.S)
+        scored: list[tuple[int, str]] = []
+        for aid, body in blocks:
+            m = re.search(r"Overall (\d+)/10", body)
+            ov = int(m.group(1)) if m else 5
+            scored.append((ov, aid))
+        scored.sort(key=lambda x: (-x[0], x[1]))
+        ranked = [aid for _, aid in scored]
+        rel = {aid: round(2.0 + 0.7 * ov, 2) for ov, aid in scored}
+        return EvalResponse(
+            model=self.model,
+            provider=self.provider,
+            raw_text="{}",
+            parsed={
+                "ranking": ranked,
+                "rankings": {"overall": ranked},
+                "relative_scores": rel,
+                "brief_rationales": {aid: f"Overall={ov}/10" for ov, aid in scored},
+            },
+        )
+
+
+def test_rubric_retry_cache_and_ranking_v4_dimensions(tmp_path: Path) -> None:
+    ckpt = CheckpointStore(tmp_path / "rubric_ckpt.jsonl")
+    ev = _ScriptedRubricPipelineEval(fail_first_novelty_once=True)
+
+    # Retry recovers from first invalid novelty sum and caches both steps
+    res1 = evaluate_paper_rubric("p1", "STRONG_CAND_TOK body", ev, checkpoint=ckpt)
+    assert res1 is not None
+    assert res1["scores"]["novelty"] == 10
+    assert res1["scores"]["overall"] == 10
+    assert ev.calls == ["novelty", "novelty", "five_dims"]
+
+    # Cache hit skips both LLM calls
+    res2 = evaluate_paper_rubric("p1", "STRONG_CAND_TOK body", ev, checkpoint=ckpt)
+    assert res2 == res1
+    assert ev.calls == ["novelty", "novelty", "five_dims"]
+
+    # Stage A + Stage B integration with v4_rubric uses all 6 DIMENSIONS_V2 (with veto_resistance)
+    d_cand = extract_dossier("cand", "# [Paper_01]\n\nSTRONG_CAND_TOK body", ev, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION)
+    d_ref = extract_dossier("ref1", "# [Paper_02]\n\nPOSTER_PEER_TOK body", ev, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION)
+    rendered = d_cand.render_for_comparison("Paper_01")
+    assert "Calibrated Rubric Scorecard (0-10):" in rendered
+    assert "Novelty 10/10" in rendered
+
+    rk = run_comparative_ranking(
+        d_cand, [d_ref], ev, n_permutations=2, seed=42, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION
+    )
+    assert tuple(rk.dim_percentiles.keys()) == DIMENSIONS_V2
+    assert rk.dim_percentiles["overall"] == pytest.approx(1.0)
+    assert rk.dim_percentiles["veto_resistance"] == pytest.approx(1.0)
+
+
+def _make_peer_pool(root: Path) -> Path:
+    refs_dir = root / "refs"
+    refs_dir.mkdir(exist_ok=True)
+    topics = [
+        "kv cache eviction token compression autoregressive generation",
+        "fp8 matrix multiplication systolic array tensor core layout",
+        "speculative decoding draft verification tree sampling",
+        "mixture of experts token routing load balancing communication",
+        "flashattention tiled softmax register pressure warp scheduling",
+        "weight-only int4 activation-aware calibration group quantization",
+        "structured 2:4 sparsity pruning fine-tuning recovery",
+        "speculative prefetching dram bank conflict memory controller",
+        "low-rank lora adapter serving multi-tenant batching",
+        "continuous batching paged attention memory fragmentation",
+    ]
+    prov = {}
+    for i, top in enumerate(topics):
+        tier = "oral" if i < 2 else "poster"
+        marker = "ORAL_PEER_TOK" if tier == "oral" else "POSTER_PEER_TOK"
+        fname = f"peer_{i:02d}.pdf"
+        _make_pdf(
+            refs_dir / fname,
+            f"Abstract\n{marker} transformer attention quantization kernel latency {top} evaluation.\n\n"
+            f"1 Introduction\n{marker} transformer attention quantization {top} evaluation.",
+        )
+        prov[fname] = {
+            "paper_id": f"peer_{i:02d}",
+            "title": f"Peer {i:02d}: {top}",
+            "tier": tier,
+            "provenance": "official_proceedings",
+        }
+    (refs_dir / "peer_provenance.json").write_text(json.dumps(prov), encoding="utf-8")
+    return refs_dir
+
+
+def test_cross_validation_positive_vs_negative_evaluate_v4_rubric_and_pdf(tmp_path: Path, monkeypatch) -> None:
+    refs_dir = _make_peer_pool(tmp_path)
+    strong_pdf = _make_pdf(
+        tmp_path / "strong_cand.pdf",
+        "Abstract\nSTRONG_CAND_TOK transformer attention quantization kernel latency scaling evaluation.\n\n"
+        "1 Introduction\nSTRONG_CAND_TOK transformer attention quantization theorems and benchmarks.",
+    )
+    slop_pdf = _make_pdf(
+        tmp_path / "slop_cand.pdf",
+        "Abstract\nAUTOSLOP_CAND_TOK transformer attention quantization kernel latency scaling evaluation.\n\n"
+        "1 Introduction\nAUTOSLOP_CAND_TOK transformer attention quantization routine incremental derivation.",
+    )
+
+    monkeypatch.setattr(cli, "suggest_same_field_papers", lambda *a, **kw: [])
+    monkeypatch.setattr(cli, "create_evaluator", lambda spec: _ScriptedRubricPipelineEval())
+
+    out_strong = tmp_path / "strong_report.pdf"
+    rc1 = cli.main(
+        [
+            "evaluate",
+            "--candidate",
+            str(strong_pdf),
+            "--refs-dir",
+            str(refs_dir),
+            "--venue",
+            "ICLR",
+            "--year",
+            "2026",
+            "--prompt-version",
+            "v4_rubric",
+            "--model",
+            "codex:gpt-6.2-sol",
+            "--no-oral",
+            "--no-cache",
+            "--workers",
+            "1",
+            "--out",
+            str(out_strong),
+        ]
+    )
+    assert rc1 == 0
+    p_strong = json.loads(out_strong.with_suffix(".json").read_text(encoding="utf-8"))
+    assert p_strong["prompt_version"] == "v4_rubric"
+    assert p_strong["dossier"]["rubric_assessment"]["scores"]["novelty"] == 10
+    assert p_strong["calibration"]["positioning"]["tier_key"] == "strong_accept"
+    assert out_strong.exists() and out_strong.read_bytes().startswith(b"%PDF-")
+
+    # Also verify Chinese PDF + Markdown rendering for v4_rubric payload
+    out_strong_zh = tmp_path / "strong_report_zh.pdf"
+    rc_zh = cli.main(["render-pdf", str(out_strong.with_suffix(".json")), "--lang", "zh", "--engine", "matplotlib", "--out", str(out_strong_zh)])
+    assert rc_zh == 0 and out_strong_zh.exists()
+    md_strong = out_strong.with_suffix(".md").read_text(encoding="utf-8")
+    assert "Stage A Built-In Rubric Breakdown (`v4_rubric`)" in md_strong
+
+    # Negative auto-slop trap must score sharply lower and trigger veto guard
+    out_slop = tmp_path / "slop_report.json"
+    rc2 = cli.main(
+        [
+            "evaluate",
+            "--candidate",
+            str(slop_pdf),
+            "--refs-dir",
+            str(refs_dir),
+            "--venue",
+            "ICLR",
+            "--year",
+            "2026",
+            "--prompt-version",
+            "v4_rubric",
+            "--model",
+            "codex:gpt-6.2-sol",
+            "--no-oral",
+            "--no-cache",
+            "--no-pdf",
+            "--workers",
+            "1",
+            "--out",
+            str(out_slop),
+        ]
+    )
+    assert rc2 == 0
+    p_slop = json.loads(out_slop.read_text(encoding="utf-8"))
+    assert p_slop["dossier"]["rubric_assessment"]["scores"]["novelty"] == 0
+    assert p_slop["dossier"]["fatal_flaw_severity"] == "fatal"
+    assert p_slop["calibration"]["p_accept"] < p_strong["calibration"]["p_accept"]
+    assert p_slop["calibration"]["positioning"]["tier_key"] == "reject"
+
+
+def test_host_subagent_v4_rubric_waves_zero_leak_and_standalone_cli(tmp_path: Path, monkeypatch, capsys) -> None:
+    refs_dir = _make_peer_pool(tmp_path)
+    cand_pdf = _make_pdf(
+        tmp_path / "secret_cand_v4_filename.pdf",
+        "Abstract\nSTRONG_CAND_TOK transformer attention quantization kernel latency scaling evaluation.\n\n"
+        "1 Introduction\nSTRONG_CAND_TOK transformer attention quantization theorems and benchmarks.",
+    )
+    monkeypatch.setattr(cli, "suggest_same_field_papers", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        cli,
+        "resolve_evaluator_spec",
+        lambda spec="auto": (
+            ("host:gemini-4-hydrogen", "no local CLI or API key")
+            if str(spec).strip().lower() in ("", "auto")
+            else (str(spec), "explicit")
+        ),
+    )
+
+    # 1. Standalone `p-accept rubric` blocks weak models without override
+    rc_weak = cli.main(
+        [
+            "rubric",
+            "--candidate",
+            str(cand_pdf),
+            "--model",
+            "openai:gpt-4o-mini",
+            "--subagent-dir",
+            str(tmp_path / "unused_sub"),
+        ]
+    )
+    assert rc_weak == 2
+    assert "capability gate" in capsys.readouterr().err
+
+    # 2. Standalone `p-accept rubric` with host:subagent pauses in 2 waves (novelty -> five_dims)
+    rub_sub_dir = tmp_path / "rubric_sub"
+    rub_out = tmp_path / "rubric_out.md"
+    rub_argv = [
+        "rubric",
+        "--candidate",
+        str(cand_pdf),
+        "--subagent-dir",
+        str(rub_sub_dir),
+        "--no-cache",
+        "--out",
+        str(rub_out),
+        "--json",
+    ]
+    eval_helper = _ScriptedRubricPipelineEval()
+    for expected_stage in ("stage_a_novelty", "stage_a_five_dims"):
+        rc = cli.main(rub_argv)
+        assert rc == EXIT_SUBAGENT_PENDING
+        bundle_txt = (rub_sub_dir / "tasks.json").read_text(encoding="utf-8")
+        assert "secret_cand_v4_filename" not in bundle_txt
+        bundle = json.loads(bundle_txt)
+        assert bundle["stage"] == expected_stage
+        assert len(bundle["tasks"]) == 1
+        t0 = bundle["tasks"][0]
+        assert len(t0["image_paths"]) >= 1
+        resp = eval_helper.complete_json(t0["system_prompt"], t0["user_prompt"], image_paths=t0["image_paths"]).parsed
+        (rub_sub_dir / "responses.json").write_text(json.dumps({t0["cache_key"]: resp}), encoding="utf-8")
+        assert cli.main(["submit-subagent-results", "--tasks", str(rub_sub_dir / "tasks.json"), "--responses", str(rub_sub_dir / "responses.json")]) == 0
+
+    capsys.readouterr()
+    assert cli.main(rub_argv) == 0
+    rub_payload = json.loads(capsys.readouterr().out)
+    assert rub_payload["scores"]["novelty"] == 10
+    assert rub_payload["scores"]["overall"] == 10
+    assert rub_out.exists() and rub_out.with_suffix(".json").exists()
+
+    # 3. Full `evaluate --prompt-version v4_rubric` in host:subagent mode runs 4 clean waves
+    eval_sub_dir = tmp_path / "eval_sub"
+    eval_out = tmp_path / "eval_sub_out.json"
+    eval_argv = [
+        "evaluate",
+        "--candidate",
+        str(cand_pdf),
+        "--refs-dir",
+        str(refs_dir),
+        "--venue",
+        "ICLR",
+        "--year",
+        "2026",
+        "--prompt-version",
+        "v4_rubric",
+        "--subagent-dir",
+        str(eval_sub_dir),
+        "--no-oral",
+        "--no-cache",
+        "--no-pdf",
+        "--workers",
+        "2",
+        "--out",
+        str(eval_out),
+    ]
+    for exp_stage, exp_n in (("stage_a_novelty", 11), ("stage_a_five_dims", 11), ("stage_b", 18), ("stage_c", 6)):
+        assert cli.main(eval_argv) == EXIT_SUBAGENT_PENDING
+        bundle = json.loads((eval_sub_dir / "tasks.json").read_text(encoding="utf-8"))
+        assert bundle["stage"] == exp_stage
+        assert len(bundle["tasks"]) == exp_n
+        if exp_stage == "stage_a_novelty":
+            # Verify submit-subagent-results rejects corrupted novelty arithmetic
+            bad_resp = {
+                bundle["tasks"][0]["cache_key"]: _novelty_payload(total_score=4)
+            }
+            (eval_sub_dir / "bad_responses.json").write_text(json.dumps(bad_resp), encoding="utf-8")
+            with pytest.raises(ValueError, match="does not match"):
+                cli.main(["submit-subagent-results", "--tasks", str(eval_sub_dir / "tasks.json"), "--responses", str(eval_sub_dir / "bad_responses.json")])
+        responses = {
+            t["cache_key"]: eval_helper.complete_json(t["system_prompt"], t["user_prompt"]).parsed
+            for t in bundle["tasks"]
+        }
+        (eval_sub_dir / "responses.json").write_text(json.dumps(responses), encoding="utf-8")
+        assert cli.main(["submit-subagent-results", "--tasks", str(eval_sub_dir / "tasks.json"), "--responses", str(eval_sub_dir / "responses.json")]) == 0
+
+    assert cli.main(eval_argv) == 0
+    final_payload = json.loads(eval_out.read_text(encoding="utf-8"))
+    assert final_payload["prompt_version"] == "v4_rubric"
+    assert final_payload["calibration"]["positioning"]["tier_key"] == "strong_accept"
+
+
+def test_v1_rejects_v4_rubric_flag(tmp_path: Path, capsys) -> None:
+    cand = _make_pdf(tmp_path / "c.pdf", "Abstract\nTest.")
+    rc = cli.main(
+        [
+            "evaluate",
+            "--candidate",
+            str(cand),
+            "--venue",
+            "ICLR",
+            "--pipeline",
+            "v1",
+            "--prompt-version",
+            "v4_rubric",
+            "--allow-nonstandard-protocol",
+            "test v1 guard",
+        ]
+    )
+    assert rc == 2
+    assert "requires --pipeline v2" in capsys.readouterr().err
+
+
+def test_rubric_vision_fallback_and_no_blind_markdown(tmp_path: Path, monkeypatch, capsys) -> None:
+    class _VisionFallbackEval(_ScriptedRubricPipelineEval):
+        def complete_json(self, system_prompt: str, user_prompt: str, **kwargs) -> EvalResponse:
+            resp = super().complete_json(system_prompt, user_prompt, **kwargs)
+            self.supports_vision = False
+            resp.metadata["vision_used"] = False
+            return resp
+
+    img = tmp_path / "page_m1.jpg"
+    img.write_bytes(b"\xff\xd8\xff\xe0dummy")
+    ckpt = CheckpointStore(tmp_path / "vis_fb.jsonl")
+    ev = _VisionFallbackEval()
+    res = evaluate_paper_rubric("p_vis", "STRONG_CAND_TOK body", ev, checkpoint=ckpt, image_paths=[img])
+    assert res is not None and res["usage"]["vision_used"] is False
+    # Calling again without images hits the fallback "txt" cache cleanly
+    res_txt = evaluate_paper_rubric("p_vis", "STRONG_CAND_TOK body", ev, checkpoint=ckpt)
+    assert res_txt == res
+    assert len(ev.calls) == 2
+
+    md_cand = tmp_path / "sanitized.md"
+    md_cand.write_text("# [Paper_01]\n\nSTRONG_CAND_TOK pre-sanitized draft.", encoding="utf-8")
+    monkeypatch.setattr(cli, "create_evaluator", lambda spec: _ScriptedRubricPipelineEval())
+    capsys.readouterr()
+    rc = cli.main(
+        [
+            "rubric",
+            "--candidate",
+            str(md_cand),
+            "--model",
+            "codex:gpt-6.2-sol",
+            "--no-blind",
+            "--no-cache",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["scores"]["novelty"] == 10
+    assert payload["scores"]["mean_6dim"] == pytest.approx(9.833, abs=1e-3)

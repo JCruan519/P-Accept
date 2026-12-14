@@ -100,6 +100,7 @@ from p_accept.protocol import (
 )
 from p_accept.report import format_report_markdown
 from p_accept.resources import bundled_path
+from p_accept.rubric import RUBRIC_PROMPT_VERSION, evaluate_paper_rubric
 from p_accept.sanity import (
     build_peer_entries_from_stage,
     classify_evaluator_model,
@@ -389,7 +390,10 @@ def _run_single_model_stages(
     cand_dossier = dossiers_by_id[cand.paper_id]
     ref_dossiers = [dossiers_by_id[r.paper_id] for r in refs]
     if getattr(ev, "is_host_subagent", False) and ev.pending_tasks:
-        raise SubagentTasksPending("stage_a", ev.consume_pending_tasks())
+        pending = ev.consume_pending_tasks()
+        stages = {str(t.get("stage") or "stage_a") for t in pending}
+        pending_stage = next(iter(stages)) if len(stages) == 1 else "stage_a"
+        raise SubagentTasksPending(pending_stage, pending)
     rank_res = run_comparative_ranking(
         cand_dossier,
         ref_dossiers,
@@ -954,7 +958,17 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         return 2
 
     use_v2 = getattr(args, "pipeline", "v2") == "v2"
-    prompt_ver = "v3_full_veto" if use_v2 else "v2_forensic"
+    raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
+    if raw_prompt_ver == "auto":
+        prompt_ver = "v3_full_veto" if use_v2 else "v2_forensic"
+    else:
+        prompt_ver = raw_prompt_ver
+    if not use_v2 and prompt_ver != "v2_forensic":
+        print(
+            f"Unsupported combination: --prompt-version {prompt_ver} requires --pipeline v2.",
+            file=sys.stderr,
+        )
+        return 2
     max_chars = args.max_chars if args.max_chars is not None else (70000 if use_v2 else 16000)
     use_vision = use_v2 and not getattr(args, "no_vision", False)
     use_pairwise = use_v2 and not getattr(args, "no_pairwise", False)
@@ -1097,39 +1111,23 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     if getattr(args, "no_noise_scaling", False):
         noise_v, n_rev = None, None
 
-    is_host_subagent_run = any(
-        m.lower().startswith(("host:", "host-subagent:", "subagent:")) or m.lower() in ("host", "subagent")
-        for m in models_to_run
+    is_host_subagent_run = any(_is_host_subagent_spec(m) for m in models_to_run)
+    ckpt = _resolve_checkpoint(
+        no_cache=bool(getattr(args, "no_cache", False)),
+        checkpoint_arg=getattr(args, "checkpoint", None),
+        is_host_subagent=is_host_subagent_run,
+        subagent_dir=subagent_dir,
     )
-    if getattr(args, "no_cache", False) and not is_host_subagent_run:
-        ckpt = None
-    elif args.checkpoint:
-        ckpt = CheckpointStore(args.checkpoint)
-    elif is_host_subagent_run and getattr(args, "no_cache", False):
-        ckpt = CheckpointStore(subagent_dir / "eval_cache.jsonl")
-    else:
-        ckpt = CheckpointStore(Path.home() / ".cache" / "p-accept" / "eval_cache.jsonl")
 
     def _handle_pending_subagent(pending: SubagentTasksPending) -> int:
         assert ckpt is not None
-        tasks_path = export_subagent_tasks(
-            pending.tasks,
+        return _emit_pending_subagent_instructions(
+            pending,
             subagent_dir=subagent_dir,
-            stage=pending.stage,
             checkpoint_path=ckpt.path,
             model_spec=primary_spec,
+            resume_cmd="p-accept evaluate ...",
         )
-        resp_hint = subagent_dir / "responses.json"
-        print(
-            f"\n[HOST-SUBAGENT PENDING — {pending.stage.upper()}] Exported {len(pending.tasks)} isolated blind task(s) to:\n"
-            f"  {tasks_path}\n\n"
-            f"Next steps for the host agent (strict anti-leakage):\n"
-            f"  1. Spawn ONE fresh, isolated subagent per task in {tasks_path} (no shared history; never pass candidate/reference filenames or sealed manifests).\n"
-            f"  2. Save JSON responses keyed by cache_key (or task_id) to {resp_hint}.\n"
-            f"  3. Run: p-accept submit-subagent-results --tasks {tasks_path} --responses {resp_hint}\n"
-            f"  4. Re-run the exact same `p-accept evaluate ...` command to advance to the next stage."
-        )
-        return EXIT_SUBAGENT_PENDING
 
     use_indep = not getattr(args, "joint_dims", False)
     use_bidir = not getattr(args, "no_swap_pairwise", False)
@@ -1369,6 +1367,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "year": args.year,
         "ref_year": prior_yr,
         "pipeline": "v2.5" if pairwise_res is not None else ("v2" if use_v2 else "v1"),
+        "prompt_version": prompt_ver,
         "venue_noise_info": {"noise_ratio_v": noise_v, "n_reviewers": n_rev},
         "protocol_audit": protocol_receipt,
         "sanity_check": stage1_sanity,
@@ -1394,6 +1393,185 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         saved_msg += f" and PDF ({engine}, {pdf_lang}) to {pdf_out}"
     print(saved_msg)
     print("\n" + report_md)
+    return 0
+
+
+def _is_host_subagent_spec(spec: str) -> bool:
+    low = spec.strip().lower()
+    return low.startswith(("host:", "host-subagent:", "subagent:")) or low in ("host", "subagent")
+
+
+def _resolve_checkpoint(
+    *,
+    no_cache: bool,
+    checkpoint_arg: str | Path | None,
+    is_host_subagent: bool,
+    subagent_dir: Path,
+) -> CheckpointStore | None:
+    if no_cache and not is_host_subagent:
+        return None
+    if checkpoint_arg:
+        return CheckpointStore(checkpoint_arg)
+    if is_host_subagent and no_cache:
+        return CheckpointStore(subagent_dir / "eval_cache.jsonl")
+    return CheckpointStore(Path.home() / ".cache" / "p-accept" / "eval_cache.jsonl")
+
+
+def _emit_pending_subagent_instructions(
+    pending: SubagentTasksPending,
+    *,
+    subagent_dir: Path,
+    checkpoint_path: Path,
+    model_spec: str,
+    resume_cmd: str,
+) -> int:
+    tasks_path = export_subagent_tasks(
+        pending.tasks,
+        subagent_dir=subagent_dir,
+        stage=pending.stage,
+        checkpoint_path=checkpoint_path,
+        model_spec=model_spec,
+    )
+    resp_hint = subagent_dir / "responses.json"
+    print(
+        f"\n[HOST-SUBAGENT PENDING — {pending.stage.upper()}] Exported {len(pending.tasks)} isolated blind task(s) to:\n"
+        f"  {tasks_path}\n\n"
+        f"Next steps for the host agent (strict anti-leakage):\n"
+        f"  1. Spawn ONE fresh, isolated subagent per task in {tasks_path} (no shared history; never pass candidate/reference filenames or sealed manifests).\n"
+        f"  2. Save JSON responses keyed by cache_key (or task_id) to {resp_hint}.\n"
+        f"  3. Run: p-accept submit-subagent-results --tasks {tasks_path} --responses {resp_hint}\n"
+        f"  4. Re-run the exact same `{resume_cmd}` command to advance to the next stage."
+    )
+    return EXIT_SUBAGENT_PENDING
+
+
+def _format_rubric_markdown(res: dict[str, Any]) -> str:
+    sc = res["scores"]
+    rt = res["routing"]
+    vd = res["verdicts"]
+    risks = vd.get("primary_veto_risks") or []
+    lines = [
+        f"# P-Accept Built-In Rubric Assessment (`{res['schema_version']}`)",
+        "",
+        f"- **Model:** `{res['model']}`",
+        f"- **Routing & Regime:** Paradigm `{rt['evidence_paradigm']}` · Compute `{rt['compute_regime']}` · "
+        f"Novelty Route `{rt['novelty_routing_mode']}` · Benchmark Paper `{rt['is_benchmark_paper']}`",
+        f"- **Verdict:** `{vd['positioning_verdict']}` · Novelty Tier `{vd['novelty_tier']}` · "
+        f"Veto Severity `{vd['fatal_flaw_severity']}` · Champion `{vd['champion_strength']}`",
+        "",
+        "| Dimension | Score (0–10) |",
+        "| :--- | :---: |",
+        f"| Novelty | {sc['novelty']} |",
+        f"| Methodology | {sc['methodology']} |",
+        f"| Experiments | {sc['experiments']} |",
+        f"| Clarity | {sc['clarity']} |",
+        f"| Veto Resistance | {sc['veto_resistance']} |",
+        f"| Overall Merit | {sc['overall']} |",
+        f"| **Mean (6-Dim)** | **{sc['mean_6dim']:.2f}** |",
+        "",
+        f"- **Novelty Verdict:** {vd['human_reviewer_verdict']}",
+        f"- **PC Chair Summary:** {vd['human_pc_chair_summary']}",
+        f"- **Primary Veto Risks:** {'; '.join(risks) if risks else 'None'}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_rubric(args: argparse.Namespace) -> int:
+    """Run the standalone 2-step Novelty -> Five-Dimensions rubric scorer (auto-pipeline ready)."""
+    primary_spec, primary_reason = resolve_evaluator_spec(getattr(args, "model", "auto"))
+    weak_override = (getattr(args, "allow_weak_model", None) or "").strip()
+    model_devs = validate_model_gate([primary_spec])
+    if model_devs and not weak_override:
+        print(
+            format_protocol_block_error(
+                title="Evaluator model failed pre-flight capability gate (Sanity Check).",
+                violations=model_devs,
+                next_steps=[
+                    "Use a recommended frontier model (e.g., codex:gpt-6.3-astra, codex:gpt-6.2-sol, gemini:gemini-2.5-pro, or an equivalent frontier reasoning model).",
+                    'Or, ONLY after explicit user approval, re-run with: --allow-weak-model "<user-approved reason>"',
+                ],
+            ),
+            file=sys.stderr,
+        )
+        return 2
+
+    cand_path = Path(args.candidate)
+    if not cand_path.exists():
+        print(f"Candidate file not found: {cand_path}", file=sys.stderr)
+        return 1
+
+    cand = _load_candidate(cand_path)
+    max_chars = int(getattr(args, "max_chars", 70000) or 70000)
+    if getattr(args, "no_blind", False):
+        eval_text = cand.raw_text[:max_chars]
+    else:
+        eval_text = blind_paper(
+            cand, "Paper_01", max_body_chars=max_chars, include_title=False, strict=True
+        ).blind_text
+
+    out_path = Path(args.out) if getattr(args, "out", None) else None
+    subagent_dir = (
+        Path(args.subagent_dir)
+        if getattr(args, "subagent_dir", None)
+        else ((out_path.parent if out_path else Path(".")) / ".p_accept_subagent")
+    )
+    is_host = _is_host_subagent_spec(primary_spec)
+    ckpt = _resolve_checkpoint(
+        no_cache=bool(getattr(args, "no_cache", False)),
+        checkpoint_arg=getattr(args, "checkpoint", None),
+        is_host_subagent=is_host,
+        subagent_dir=subagent_dir,
+    )
+    codex_effort = getattr(args, "codex_reasoning_effort", None)
+    if codex_effort and primary_spec.lower().startswith(("codex:", "codex-cli:")):
+        ev = create_evaluator(primary_spec, reasoning_effort=codex_effort)
+    else:
+        ev = create_evaluator(primary_spec)
+    if is_host and not getattr(args, "json", False):
+        print(f"[rubric] Offline evaluator backend: {primary_spec} ({primary_reason}).")
+
+    want_vision = (
+        not getattr(args, "no_vision", False)
+        and cand_path.suffix.lower() == ".pdf"
+        and bool(getattr(ev, "supports_vision", True))
+    )
+    with tempfile.TemporaryDirectory(prefix="p_accept_rubric_") as mdir:
+        imgs: list[str] | None = None
+        if want_vision:
+            m_paths = render_blind_page_montages(cand_path, Path(mdir) / "doc_01", max_montages=3)
+            imgs = [str(mp) for mp in m_paths] if m_paths else None
+        res = evaluate_paper_rubric(
+            cand.paper_id,
+            eval_text,
+            ev,
+            checkpoint=ckpt,
+            image_paths=imgs,
+        )
+
+    if res is None:
+        assert ckpt is not None
+        pending_tasks = ev.consume_pending_tasks()
+        stage = str(pending_tasks[0].get("stage") or "stage_a_novelty") if pending_tasks else "stage_a_novelty"
+        return _emit_pending_subagent_instructions(
+            SubagentTasksPending(stage, pending_tasks),
+            subagent_dir=subagent_dir,
+            checkpoint_path=ckpt.path,
+            model_spec=primary_spec,
+            resume_cmd="p-accept rubric ...",
+        )
+
+    if out_path is not None:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if out_path.suffix.lower() == ".md":
+            out_path.write_text(_format_rubric_markdown(res), encoding="utf-8")
+            out_path.with_suffix(".json").write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+        else:
+            out_path.write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if getattr(args, "json", False):
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(_format_rubric_markdown(res))
     return 0
 
 
@@ -1599,6 +1777,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_eval.add_argument("--ensemble-model", default=None, help="Optional second offline evaluator for 2-model ensembling (e.g., codex:gpt-6.2-astra)")
     p_eval.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Pipeline version: v2 (v2.5 70k + vision + veto + pairwise + noise scaling, default) or v1 (16k text-only)")
+    p_eval.add_argument(
+        "--prompt-version",
+        choices=["auto", "v3_full_veto", RUBRIC_PROMPT_VERSION, "v2_forensic"],
+        default="auto",
+        help="Stage A prompt engine: auto (v3_full_veto for v2, v2_forensic for v1) or v4_rubric (2-step Novelty -> 5-Dim calibrated rubric)",
+    )
     p_eval.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images in v2")
     p_eval.add_argument("--joint-dims", action="store_true", help="Rank all 6 aspects in one joint JSON call instead of default KV-cached independent aspect forks")
     p_eval.add_argument("--no-pairwise", action="store_true", help="Disable Stage C 3-anchor direct full-paper Advocate+Skeptic pairwise verification")
@@ -1629,6 +1813,37 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_eval.add_argument("--out", default=None, help="Output report path (.md or .pdf; writes .md, .json, and dashboard .pdf)")
     p_eval.set_defaults(func=cmd_evaluate)
+
+    p_rub = sub.add_parser(
+        "rubric",
+        help="Run standalone 2-step Novelty -> Five-Dimensions rubric evaluation (auto-pipeline ready)",
+    )
+    p_rub.add_argument("--candidate", required=True, help="Path to candidate PDF, Markdown, or text file")
+    p_rub.add_argument(
+        "--model",
+        default="auto",
+        help="Offline evaluator spec (default: auto — prefers host when agent session detected, then codex/API/claude/ollama/host)",
+    )
+    p_rub.add_argument(
+        "--codex-reasoning-effort",
+        choices=CODEX_REASONING_EFFORTS,
+        help="Reasoning effort for Codex CLI evaluations (default: medium, ignores user config)",
+    )
+    p_rub.add_argument("--max-chars", type=int, default=70000, help="Max body characters (default: 70000)")
+    p_rub.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images")
+    p_rub.add_argument("--no-blind", action="store_true", help="Evaluate already-sanitized text without running blind_paper()")
+    p_rub.add_argument("--subagent-dir", default=None, help="Directory for isolated host-subagent tasks/assets")
+    p_rub.add_argument("--checkpoint", default=None, help="Optional JSONL cache file")
+    p_rub.add_argument("--no-cache", action="store_true", help="Disable persistent content-hashed rubric cache")
+    p_rub.add_argument(
+        "--allow-weak-model",
+        default=None,
+        metavar="REASON",
+        help="Explicit user-approved reason required to use a lightweight/weak evaluator model",
+    )
+    p_rub.add_argument("--out", default=None, help="Optional output path (.json or .md)")
+    p_rub.add_argument("--json", action="store_true", help="Print full validated JSON to stdout")
+    p_rub.set_defaults(func=cmd_rubric)
 
     p_pdf = sub.add_parser("render-pdf", help="Render an existing P-Accept evaluation JSON into a dashboard PDF report")
     p_pdf.add_argument("input_json", help="Path to an evaluation .json report")

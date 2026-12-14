@@ -110,7 +110,7 @@ p-accept evaluate \
   --out ./p_accept_report.pdf
 ```
 
-*(Passing `--out ./p_accept_report.pdf` or `--out ./p_accept_report.md` writes all three files: `.pdf`, `.md`, and `.json`. Pass `--lang zh` whenever the user prefers a Chinese PDF report. Add a second evaluator such as `--ensemble-model codex:gpt-6.2-astra` only if the user chose that backend for an ensemble. Do **not** pass shortcut/downgrade flags or `--allow-nonstandard-protocol` unless the user explicitly approves.)*
+*(Passing `--out ./p_accept_report.pdf` or `--out ./p_accept_report.md` writes all three files: `.pdf`, `.md`, and `.json`. Pass `--lang zh` whenever the user prefers a Chinese PDF report, and `--prompt-version v4_rubric` to use the built-in 2-step Novelty -> Five-Dimensions rubric engine; use `p-accept rubric --candidate ... --json` for standalone auto-pipeline rubric scoring. Add a second evaluator such as `--ensemble-model codex:gpt-6.2-astra` only if the user chose that backend for an ensemble. Do **not** pass shortcut/downgrade flags or `--allow-nonstandard-protocol` unless the user explicitly approves.)*
 
 **If `p-accept evaluate` runs in `host-subagent` mode (exit code `3`):**
 1. Never evaluate directly inside the main chat session, and **never** expose candidate filenames, `refs_dir` paths, reference titles, or `sealed_manifest.json` to any subagent.

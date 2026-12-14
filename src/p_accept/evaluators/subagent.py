@@ -25,6 +25,8 @@ EXIT_SUBAGENT_PENDING = 3
 
 STAGE_DESCRIPTIONS: dict[str, str] = {
     "stage_a": "Stage A blind forensic technical dossier extraction",
+    "stage_a_novelty": "Stage A (Step 1/2) blind 0-10 Novelty & Intellectual Insight rubric extraction",
+    "stage_a_five_dims": "Stage A (Step 2/2) blind 5-dimension orthogonal rubric extraction",
     "stage_b": "Stage B blind multi-permutation aspect & overall ranking",
     "stage_c": "Stage C blind bidirectional A/B + B/A pairwise duels",
 }
@@ -219,6 +221,16 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
     stage = str(task.get("stage") or "").lower()
     tpl = task.get("record_template") or {}
     if stage == "stage_a":
+        return
+    if stage == "stage_a_novelty":
+        from p_accept.rubric import validate_novelty_payload
+
+        validate_novelty_payload(parsed)
+        return
+    if stage == "stage_a_five_dims":
+        from p_accept.rubric import validate_five_dimensions_payload
+
+        validate_five_dimensions_payload(parsed)
         return
     if stage == "stage_b":
         expected_ids = tpl.get("expected_ids")

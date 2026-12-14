@@ -473,6 +473,29 @@ def format_report_markdown(
             lines.append(f"- **Veto Risk / Fatal Flaw Audit (`{flaw_s}`):** {flaw_r or '—'}")
         lines.append("")
 
+    rubric = cand_dossier.get("rubric_assessment")
+    if isinstance(rubric, dict) and isinstance(rubric.get("scores"), dict):
+        r_sc = rubric["scores"]
+        r_rt = rubric.get("routing") or {}
+        r_vd = rubric.get("verdicts") or {}
+        lines.extend(
+            [
+                "### Stage A Built-In Rubric Breakdown (`v4_rubric`)",
+                "",
+                f"- **Routing & Regime:** Paradigm `{r_rt.get('evidence_paradigm', 'N/A')}` · "
+                f"Compute `{r_rt.get('compute_regime', 'N/A')}` · "
+                f"Novelty Route `{r_rt.get('novelty_routing_mode', 'N/A')}` · "
+                f"Rubric Verdict `{r_vd.get('positioning_verdict', 'N/A')}`",
+                f"- **Rubric Scores (0–10):** Novelty `{r_sc.get('novelty', 'N/A')}` ({r_vd.get('novelty_tier', 'N/A')}) · "
+                f"Methodology `{r_sc.get('methodology', 'N/A')}` · "
+                f"Experiments `{r_sc.get('experiments', 'N/A')}` · "
+                f"Clarity `{r_sc.get('clarity', 'N/A')}` · "
+                f"Veto Resistance `{r_sc.get('veto_resistance', 'N/A')}` · "
+                f"Overall `{r_sc.get('overall', 'N/A')}`",
+                "",
+            ]
+        )
+
     lines.append("### Where Your Draft Beats Accepted Peers")
     for s in (cand_dossier.get("key_strengths") or [])[:4]:
         lines.append(f"- {s}")
