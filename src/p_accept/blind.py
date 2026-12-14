@@ -501,15 +501,30 @@ def _strip_preamble_keep_from_abstract(
     return abstract_text, body_text, preamble_names
 
 
+def _is_terminal_heading(text: str, match: re.Match[str]) -> bool:
+    """Tell a real terminal section header from a wrapped sentence that ends on a line of its own.
+
+    Section headers start with a capital letter, so a lowercase "appendix." alone on a line is body text.
+    A header ending in "." or ":" directly below a line that stops mid-sentence (ends in a lowercase letter
+    or a comma) is body text too, as in "deferred to the\\nAppendix.". Real headers start their own line group.
+    """
+    header = match.group("header")
+    if header[:1].islower():
+        return False
+    if not header.rstrip().endswith((".", ":")):
+        return True
+    before = text[: match.start()].splitlines()
+    prev_end = before[-1].rstrip()[-1:] if before else ""
+    return not (prev_end.islower() or prev_end == ",")
+
+
 def _strip_terminal_sections(text: str) -> str:
     """Truncate text at Acknowledgments / References / Appendix / Funding."""
     # Only strip if the match appears after the first 20% of the document (avoid TOC false hits)
     min_pos = int(0.20 * len(text))
     earliest = len(text)
     for match in _TERMINAL_SECTION_RE.finditer(text):
-        # Section headers start with a capital letter. A sentence that wraps so that a lowercase
-        # "references." or "appendix." lands alone on a line is body text, not a section header.
-        if match.group("header")[:1].islower():
+        if not _is_terminal_heading(text, match):
             continue
         if match.start("header") >= min_pos:
             earliest = match.start()
@@ -1389,7 +1404,7 @@ def render_blind_page_montages(
             if len(b) < 7 or b[6] != 0:
                 continue
             btxt = str(b[4]).strip()
-            if _TERMINAL_SECTION_RE.search(btxt):
+            if any(_is_terminal_heading(btxt, m) for m in _TERMINAL_SECTION_RE.finditer(btxt)):
                 y0_f = float(b[1]) / h_pt
                 if term_y0_frac is None or y0_f < term_y0_frac:
                     term_y0_frac = y0_f
