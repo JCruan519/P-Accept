@@ -2056,11 +2056,18 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax.text(4.82, 7.82, f"90% range: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Single-shot: {vm['p_ss']*100:.1f}%", fontsize=8.4, color=INK["muted"])
         ax.plot([0.95, 7.55], [7.55, 7.55], color=INK["rule_soft"], linewidth=0.8)
 
-        summary = textwrap.fill(
-            f"{pos['summary']} Ranked #{vm['overall_rank']:.1f} of {vm['k_refs']+1} against accepted {vm['venue']} papers ({pos['lift_vs_prior']:.2f}x the {vm['pi_v']*100:.1f}% venue rate).",
-            width=84,
-        )
-        ax.text(0.95, 7.34, summary, fontsize=10, family="serif", color=INK["body"], va="top", linespacing=1.45)
+        s2_gate = f" {pos['stage2_gate_note']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note")) else ""
+        veto_note = f" {veto_cap_note(pos)}" if pos.get("veto_capped") else ""
+        s2_status = oral_summary(vm["oral"])
+        if s2_status:
+            s2_status = f" Stage 2 {s2_status}." if vm["oral"].get("status") == "scored" else f" {s2_status}"
+        summary_txt = f"{pos['summary']} Ranked #{vm['overall_rank']:.1f} of {vm['k_refs']+1} against accepted {vm['venue']} papers ({pos['lift_vs_prior']:.2f}x the {vm['pi_v']*100:.1f}% venue rate).{s2_gate}{veto_note}{s2_status}"
+        summary = textwrap.fill(summary_txt, width=84)
+        summary_fs, summary_ls = 10, 1.45
+        if summary.count("\n") > 4:  # cap and Stage 2 notes: smaller type keeps the summary inside the card frame
+            summary = textwrap.fill(summary_txt, width=94)
+            summary_fs, summary_ls = 9, 1.35
+        ax.text(0.95, 7.34, summary, fontsize=summary_fs, family="serif", color=INK["body"], va="top", linespacing=summary_ls)
 
         # Minimalist dot-plot
         ax.text(0.68, 5.75, "PEER-ANCHORED PROFILE", fontsize=9.2, fontweight="bold", color=INK["black"])
