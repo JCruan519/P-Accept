@@ -16,7 +16,7 @@
 | :--- | :--- | :--- |
 | **$P(\text{Accept})$ (Oracle Consensus Merit)** | **86.9%** *(90% CI: 70.9%–96.2%)* | **3.10×** the ICLR base rate (28.0%) — de-noised probability of clearing the consensus bar ($s^* > \tau^*$, removing committee lottery noise $v_v/m_v$) |
 | **Single-Shot Committee Lottery ($P_{\text{1-shot}}$)** | **62.7%** *(90% CI: 51.6%–74.1%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |
-| **Positioning Tier** | **Strong Accept** (`+2.84` log-odds lift) | Cutoffs at ICLR: Rej `<11%` · B-Rej `<32%` · B-Acc `<66%` · Acc `<85%` · Strong `≥85%` & Stage 2 `>50%` |
+| **Positioning Tier** | **Strong Accept** (`+2.84` log-odds lift) | Cutoffs at ICLR: Rej `<10.8%` · B-Rej `<32.2%` · B-Acc `<66.0%` · Acc `<85.2%` · Strong `≥85.2%` & Stage 2 `>50%` |
 | **Target Venue** | **ICLR** ($\pi_v = 28.0\%$ · review noise $v=4.21, m=3.1$ ($\gamma_v=0.838$)) | Benchmarked against $K = 10$ prior-year accepted peers ($M = 3$ permutations) |
 | **Offline Evaluator** | `codex-cli:gpt-6.3-astra` | Strictly blind & offline (zero web search, automated leak audit passed) |
 | **Signal Breakdown** | Listwise `94.5%` · Direct Pairwise `58.9%` | Fused with pairwise weight $\alpha_{pw} = 0.35$ |
@@ -102,18 +102,18 @@
 
 ## Reference Pool & Protocol Receipt
 
-| # | Prior-Year Accepted Peer | Pages | Topic Sim | Source |
-| :---: | :--- | :---: | :---: | :--- |
-| 1 | Context and Diversity Matter: The Emergence of In-Context Learning in World Models | 24 | `0.159` | arXiv Verified |
-| 2 | SPELL: Self-Play Reinforcement Learning for Evolving Long-Context Language Models | 33 | `0.144` | arXiv Verified |
-| 3 | In-Context Algebra | 35 | `0.153` | arXiv Verified |
-| 4 | Scalable In-Context Q-Learning | 21 | `0.186` | arXiv Verified |
-| 5 | InftyThink: Breaking the Length Limits of Long-Context Reasoning in Large Language Models | 40 | `0.127` | arXiv Verified |
-| 6 | Mechanism of Task-oriented Information Removal in In-context Learning | 87 | `0.139` | arXiv Verified |
-| 7 | In-Context Compositional Q-Learning for Offline Reinforcement Learning | 30 | `0.108` | arXiv Verified |
-| 8 | Is In-Context Learning Learning? | 39 | `0.109` | arXiv Verified |
-| 9 | Learning to Adapt: In-Context Learning Beyond Stationarity | 25 | `0.146` | arXiv Verified |
-| 10 | LongRLVR: Long-Context Reinforcement Learning Requires Verifiable Context Rewards | 17 | `0.137` | arXiv Verified |
+| # | Prior-Year Accepted Peer | Tier | Blind Rank | Pages | Topic Sim | Source |
+| :---: | :--- | :---: | :---: | :---: | :---: | :--- |
+| 1 | Context and Diversity Matter: The Emergence of In-Context Learning in World Models | — | `#6.0` | 24 | `0.159` | arXiv Verified |
+| 2 | SPELL: Self-Play Reinforcement Learning for Evolving Long-Context Language Models | — | `#3.0` | 33 | `0.144` | arXiv Verified |
+| 3 | In-Context Algebra | — | `#2.0` | 35 | `0.153` | arXiv Verified |
+| 4 | Scalable In-Context Q-Learning | — | `#4.0` | 21 | `0.186` | arXiv Verified |
+| 5 | InftyThink: Breaking the Length Limits of Long-Context Reasoning in Large Language Models | — | `#8.3` | 40 | `0.127` | arXiv Verified |
+| 6 | Mechanism of Task-oriented Information Removal in In-context Learning | — | `#5.0` | 87 | `0.139` | arXiv Verified |
+| 7 | In-Context Compositional Q-Learning for Offline Reinforcement Learning | — | `#10.0` | 30 | `0.108` | arXiv Verified |
+| 8 | Is In-Context Learning Learning? | — | `#11.0` | 39 | `0.109` | arXiv Verified |
+| 9 | Learning to Adapt: In-Context Learning Beyond Stationarity | — | `#8.7` | 25 | `0.146` | arXiv Verified |
+| 10 | LongRLVR: Long-Context Reinforcement Learning Requires Verifiable Context Rewards | — | `#7.0` | 17 | `0.137` | arXiv Verified |
 
 ---
 

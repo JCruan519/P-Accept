@@ -16,7 +16,7 @@
 | :--- | :--- | :--- |
 | **$P(\text{Accept})$ (Oracle Consensus Merit)** | **91.3%** *(90% CI: 80.3%–97.4%)* | **2.88×** the ICLR base rate (31.7%) — de-noised probability of clearing the consensus bar ($s^* > \tau^*$, removing committee lottery noise $v_v/m_v$) |
 | **Single-Shot Committee Lottery ($P_{\text{1-shot}}$)** | **74.0%** *(90% CI: 63.6%–83.8%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |
-| **Positioning Tier** | **Strong Accept** (`+3.11` log-odds lift) | Cutoffs at ICLR: Rej `<16%` · B-Rej `<36%` · B-Acc `<66%` · Acc `<82%` · Strong `≥82%` & Stage 2 `>50%` |
+| **Positioning Tier** | **Strong Accept** (`+3.11` log-odds lift) | Cutoffs at ICLR: Rej `<15.5%` · B-Rej `<36.5%` · B-Acc `<65.5%` · Acc `<82.4%` · Strong `≥82.4%` & Stage 2 `>50%` |
 | **Target Venue** | **ICLR** ($\pi_v = 31.7\%$ · review noise $v=3.15, m=3.7$ ($\gamma_v=0.959$)) | Benchmarked against $K = 10$ prior-year accepted peers ($M = 3$ permutations) |
 | **Offline Evaluator** | `codex-cli:gpt-6.3-astra` | Strictly blind & offline (zero web search, automated leak audit passed) |
 | **Signal Breakdown** | Listwise `94.1%` · Direct Pairwise `83.0%` | Fused with pairwise weight $\alpha_{pw} = 0.35$ |
@@ -102,18 +102,18 @@
 
 ## Reference Pool & Protocol Receipt
 
-| # | Prior-Year Accepted Peer | Pages | Topic Sim | Source |
-| :---: | :--- | :---: | :---: | :--- |
-| 1 | Inverse Attention Agents for Multi-Agent Systems | 18 | `0.181` | arXiv Verified |
-| 2 | Prioritized Generative Replay | 19 | `0.158` | arXiv Verified |
-| 3 | BlendRL: A Framework for Merging Symbolic and Neural Policy Learning | 21 | `0.193` | arXiv Verified |
-| 4 | Efficient Residual Learning with Mixture-of-Experts for Universal Dexterous Grasping | 15 | `0.183` | arXiv Verified |
-| 5 | Horizon Generalization in Reinforcement Learning | 28 | `0.087` | arXiv Verified |
-| 6 | Adversarial Policy Optimization for Offline Preference-based Reinforcement Learning | 35 | `0.212` | arXiv Verified |
-| 7 | The Hyperfitting Phenomenon: Sharpening and Stabilizing LLMs for Open-Ended Text Generation | 26 | `0.128` | arXiv Verified |
-| 8 | Cross-Embodiment Dexterous Grasping with Reinforcement Learning | 18 | `0.147` | arXiv Verified |
-| 9 | Pyramidal Flow Matching for Efficient Video Generative Modeling | 23 | `0.161` | arXiv Verified |
-| 10 | Mix-CPT: A Domain Adaptation Framework via Decoupling Knowledge Learning and Format Alignment | 17 | `0.107` | arXiv Verified |
+| # | Prior-Year Accepted Peer | Tier | Blind Rank | Pages | Topic Sim | Source |
+| :---: | :--- | :---: | :---: | :---: | :---: | :--- |
+| 1 | Inverse Attention Agents for Multi-Agent Systems | — | `#9.0` | 18 | `0.181` | arXiv Verified |
+| 2 | Prioritized Generative Replay | — | `#5.0` | 19 | `0.158` | arXiv Verified |
+| 3 | BlendRL: A Framework for Merging Symbolic and Neural Policy Learning | — | `#7.3` | 21 | `0.193` | arXiv Verified |
+| 4 | Efficient Residual Learning with Mixture-of-Experts for Universal Dexterous Grasping | — | `#7.0` | 15 | `0.183` | arXiv Verified |
+| 5 | Horizon Generalization in Reinforcement Learning | — | `#11.0` | 28 | `0.087` | arXiv Verified |
+| 6 | Adversarial Policy Optimization for Offline Preference-based Reinforcement Learning | — | `#5.7` | 35 | `0.212` | arXiv Verified |
+| 7 | The Hyperfitting Phenomenon: Sharpening and Stabilizing LLMs for Open-Ended Text Generation | — | `#3.0` | 26 | `0.128` | arXiv Verified |
+| 8 | Cross-Embodiment Dexterous Grasping with Reinforcement Learning | — | `#5.0` | 18 | `0.147` | arXiv Verified |
+| 9 | Pyramidal Flow Matching for Efficient Video Generative Modeling | — | `#1.0` | 23 | `0.161` | arXiv Verified |
+| 10 | Mix-CPT: A Domain Adaptation Framework via Decoupling Knowledge Learning and Format Alignment | — | `#10.0` | 17 | `0.107` | arXiv Verified |
 
 ---
 

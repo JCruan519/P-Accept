@@ -16,7 +16,7 @@
 | :--- | :--- | :--- |
 | **$P(\text{Accept})$ (Oracle Consensus Merit)** | **95.5%** *(90% CI: 84.4%–99.1%)* | **3.41×** the ICLR base rate (28.0%) — de-noised probability of clearing the consensus bar ($s^* > \tau^*$, removing committee lottery noise $v_v/m_v$) |
 | **Single-Shot Committee Lottery ($P_{\text{1-shot}}$)** | **72.8%** *(90% CI: 60.6%–82.6%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |
-| **Positioning Tier** | **Strong Accept** (`+3.99` log-odds lift) | Cutoffs at ICLR: Rej `<11%` · B-Rej `<32%` · B-Acc `<66%` · Acc `<85%` · Strong `≥85%` & Stage 2 `>50%` |
+| **Positioning Tier** | **Strong Accept** (`+3.99` log-odds lift) | Cutoffs at ICLR: Rej `<10.8%` · B-Rej `<32.2%` · B-Acc `<66.0%` · Acc `<85.2%` · Strong `≥85.2%` & Stage 2 `>50%` |
 | **Target Venue** | **ICLR** ($\pi_v = 28.0\%$ · review noise $v=4.21, m=3.1$ ($\gamma_v=0.838$)) | Benchmarked against $K = 10$ prior-year accepted peers ($M = 3$ permutations) |
 | **Offline Evaluator** | `codex-cli:gpt-6.3-astra` | Strictly blind & offline (zero web search, automated leak audit passed) |
 | **Signal Breakdown** | Listwise `99.0%` · Direct Pairwise `67.3%` | Fused with pairwise weight $\alpha_{pw} = 0.35$ |
@@ -102,18 +102,18 @@
 
 ## Reference Pool & Protocol Receipt
 
-| # | Prior-Year Accepted Peer | Pages | Topic Sim | Source |
-| :---: | :--- | :---: | :---: | :--- |
-| 1 | RL GROKKING RECIPE: HOW DOES RL UNLOCK AND TRANSFER NEW ALGORITHMS IN LLMS? | 31 | `0.087` | Local PDF |
-| 2 | Value Matching: Scalable and Gradient-Free Reward-Guided Flow Adaptation | 33 | `0.074` | Official PDF |
-| 3 | Large Scale Diffusion Distillation via Score-Regularized Continuous-Time Consistency | 22 | `0.061` | arXiv Verified |
-| 4 | Minimax-Optimal Aggregation for Density Ratio Estimation | 39 | `0.075` | Official PDF |
-| 5 | Scaling Laws Revisited: Modeling the Role of Data Quality in Language Model Pretraining | 21 | `0.050` | Local PDF |
-| 6 | CAUKER: CLASSIFICATION TIME SERIES FOUNDATION MODELS CAN BE PRETRAINED ON SYNTHETIC DATA | 29 | `0.062` | Local PDF |
-| 7 | MESANET: SEQUENCE MODELING BY LOCALLY OPTIMAL TEST-TIME TRAINING | 51 | `0.051` | Local PDF |
-| 8 | Revisiting the Scaling Properties of Downstream Metrics in Large Language Model Training | 41 | `0.042` | Local PDF |
-| 9 | How hard is learning to cut? Trade-offs and sample complexity | 14 | `0.058` | arXiv Preprint |
-| 10 | In-Context Compositional Q-Learning for Offline Reinforcement Learning | 30 | `0.058` | arXiv Verified |
+| # | Prior-Year Accepted Peer | Tier | Blind Rank | Pages | Topic Sim | Source |
+| :---: | :--- | :---: | :---: | :---: | :---: | :--- |
+| 1 | RL GROKKING RECIPE: HOW DOES RL UNLOCK AND TRANSFER NEW ALGORITHMS IN LLMS? | — | `#4.3` | 31 | `0.087` | Local PDF |
+| 2 | Value Matching: Scalable and Gradient-Free Reward-Guided Flow Adaptation | — | `#5.3` | 33 | `0.074` | Official PDF |
+| 3 | Large Scale Diffusion Distillation via Score-Regularized Continuous-Time Consistency | — | `#3.0` | 22 | `0.061` | arXiv Verified |
+| 4 | Minimax-Optimal Aggregation for Density Ratio Estimation | — | `#9.7` | 39 | `0.075` | Official PDF |
+| 5 | Scaling Laws Revisited: Modeling the Role of Data Quality in Language Model Pretraining | — | `#9.3` | 21 | `0.050` | Local PDF |
+| 6 | CAUKER: CLASSIFICATION TIME SERIES FOUNDATION MODELS CAN BE PRETRAINED ON SYNTHETIC DATA | — | `#5.3` | 29 | `0.062` | Local PDF |
+| 7 | MESANET: SEQUENCE MODELING BY LOCALLY OPTIMAL TEST-TIME TRAINING | — | `#2.0` | 51 | `0.051` | Local PDF |
+| 8 | Revisiting the Scaling Properties of Downstream Metrics in Large Language Model Training | — | `#7.3` | 41 | `0.042` | Local PDF |
+| 9 | How hard is learning to cut? Trade-offs and sample complexity | — | `#11.0` | 14 | `0.058` | arXiv Preprint |
+| 10 | In-Context Compositional Q-Learning for Offline Reinforcement Learning | — | `#7.7` | 30 | `0.058` | arXiv Verified |
 
 ---
 
