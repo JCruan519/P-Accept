@@ -622,6 +622,10 @@ def oral_references(
                         re_other.append(p)
                 if award_refs:
                     other_refs = re_other
+        # As in fetch mode, main-track peers only top up a basket that already has a Best/Award,
+        # Oral or Spotlight peer; with none, the pool stays empty and Stage 2 reports `unavailable`.
+        if not award_refs and not any(p.label in TOP_TIER_FALLBACK for p in other_refs):
+            other_refs = []
         # Keep the `target_awards` closest awards when non-award peers can fill the rest of K, and
         # expand toward K only when they cannot (e.g., ISCA).
         target_awards = min(len(award_refs), max(target_awards, k - len(other_refs)))
