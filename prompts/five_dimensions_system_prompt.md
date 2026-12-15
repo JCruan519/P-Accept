@@ -146,6 +146,7 @@ DIMENSION 4 — VETO RESISTANCE (`veto_resistance`, 5 x 2 = 10 pts)
    - `2`: Title, abstract, and conclusion strictly match demonstrated scope without exaggeration.
    - `1`: Mildly ambitious framing offset by candid limitations, or slight mismatch between headline emphasis and niche evidence (e.g., headline highlights a noticeable reversal percentage on a sub-0.5 pp margin while conceding results cannot be extrapolated).
    - `0`: Severe overclaiming / hype ("universal", "first", "solves X") contradicted by narrow tests or fatal caveats buried in the appendix.
+   - **Candor Scope Limit**: Candidly admitting weak gains over trivial baselines or crediting core lemmas to prior work avoids hype/deception deductions here in `claim_calibration_and_anti_hype`, yet NEVER exempts `novelty` deductions or trivial-increment caps.
 3. **`fatal_flaw_absence` (0/1/2 — PROPORTIONAL VETO RULE)**
    - `2`: No unfixable flaw (no broken theorem, no test leakage, no circular metric, no confounded attribution). Minor fixable missing ablations do NOT trigger `0`.
    - `1`: One moderate/serious gap (e.g., missing single strong baseline, restricted domain scope, or tiny collections with duplicate-item artifact dependence creating an empirical relevance hole despite valid math) that could be argued in rebuttal.

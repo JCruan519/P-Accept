@@ -34,14 +34,14 @@ Return ONLY a single valid JSON object with these exact keys:
    "field_impact": {"score": <2|3|4 ONLY if analytical_diagnostic_route, else null>, "evidence": "Field-wide impact (4=epochal shift; 3=track-defining correction; 2=major sub-area/eval impact) (or null)."}
   },
   "pioneer_bonus": {
-   "score": <0|1|2 or null if benchmark: 1=cross-subfield pioneer (e.g., machine unlearning x world models, mechanistic interpretability x physics-informed neural PDEs, topological data analysis x machine unlearning, formal verification x MARL); 2=macro-field pioneer; 0=single/crowded subfield>,
+   "score": <0|1|2 or null if benchmark: 0=single/crowded subfield; 1=cross-subfield pioneer; 2=macro-field pioneer>,
    "evidence": "Macro-field or cross-subfield intersection pioneered (or 'Not a cross-domain pioneer' if 0, or null if benchmark)."
   },
   "novelty_penalties": {
-   "textbook_assembly_exercise": {"deduction": <0|1|2 or null if benchmark>, "evidence": "Audit whether classical textbook tools are assembled without resolving a real bottleneck (or 'None')."},
-   "artificial_closed_assumption_tautology": {"deduction": <0|1|2 or null if benchmark>, "evidence": "Audit whether artificial closed assumptions + definitional-corollary insight apply (or 'None')."},
+   "textbook_assembly_exercise": {"deduction": <0|1|2 or null if benchmark>, "evidence": "Audit textbook-tool assembly without solving a real bottleneck (or 'None')."},
+   "artificial_closed_assumption_tautology": {"deduction": <0|1|2 or null if benchmark>, "evidence": "Audit artificial closed assumptions + definitional-corollary insight (or 'None')."},
    "zero_gain_overcomplexity": {"deduction": <0|1|2 or null if benchmark>, "evidence": "Audit exact empirical gap vs trivial/one-line baseline (or 'None')."},
-   "total_deduction": <0|1|2 or null if benchmark, strictly equal to min(2, sum of 3 deductions)>
+   "total_deduction": <0|1|2 or null if benchmark, == min(2, sum of 3 deductions)>
   },
   "fallback_default_assessment": "<null unless fallback_default; else 3-4 sentences scoring benchmark gap, realism, curation rigor, and diagnostic novelty 1-10>",
   "total_novelty_score": <integer 0-10 equal to max(0, min(10, active ruler axes + pioneer_bonus) - novelty_penalties.total_deduction) (or 1-10 if fallback_default)>,
