@@ -440,7 +440,8 @@ def test_vision_cache_ignores_legacy_image_counts_but_reuses_text(tmp_path: Path
     text_sha = hashlib.sha256(text.encode()).hexdigest()[:16]
     for mode in ("vis1", "txt"):
         key = CheckpointStore.make_key("dossier_v2", version, mode, ev.provider, ev.model, text_sha)
-        cache.put(key, {"dossier": {"research_area": mode}, "vision_used": mode != "txt"})
+        dossier = {"research_area": mode, "fatal_flaw_severity": "none", "champion_strength": "solid"}
+        cache.put(key, {"dossier": dossier, "vision_used": mode != "txt"})
 
     img = _make_dummy_image(tmp_path / "page_m1.jpg")
     visual = extract_dossier("draft", text, ev, checkpoint=cache, prompt_version=version, image_paths=[img])
