@@ -114,7 +114,7 @@ p-accept evaluate \
 
 **If `p-accept evaluate` runs in `host-subagent` mode (exit code `3`):**
 1. Never evaluate directly inside the main chat session, and **never** expose candidate filenames, `refs_dir` paths, reference titles, or `sealed_manifest.json` to any subagent.
-2. Read the exported `<subagent_dir>/tasks.json` and spawn **one fresh, isolated subagent per task** (passing ONLY that task's `system_prompt`, `user_prompt`, and staged masked `image_paths`, instructing zero web search and zero workspace file reads outside those masked images).
+2. Read the exported `<subagent_dir>/tasks.json` and spawn **one fresh, isolated subagent per task** (passing ONLY that task's `system_prompt`, `user_prompt`, and staged masked `image_paths`, instructing zero web search and zero workspace file reads outside those masked images). Instruct each subagent to return **pretty-printed multi-line JSON** directly (avoid forcing large 15KB rubric outputs through minified single-line escaped tool-call string arguments such as `finish(result="...")`, which frequently drops nested `sub_scores` closing braces).
 3. Save JSON outputs keyed by `cache_key` (or `task_id`) to `<subagent_dir>/responses.json`, run `p-accept submit-subagent-results --tasks <subagent_dir>/tasks.json --responses <subagent_dir>/responses.json`, and re-run `p-accept evaluate` until exit code `0` (covering Stage 1 and Stage 2 waves).
 
 **What P-Accept enforces automatically:**

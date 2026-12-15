@@ -29,7 +29,7 @@ Return ONLY a single valid JSON object with these exact keys:
       },
       "mechanism_parsimony": {
         "score": <integer 0, 1, or 2>,
-        "evidence": "Are all modules strictly necessary, or is it bloated stacking / formal overkill?"
+        "evidence": "Are core components causally indispensable, or bloated stacking / inactive modules (concise valid designs not penalized)?"
       },
       "boundary_and_failure_handling": {
         "score": <integer 0, 1, or 2>,
@@ -47,7 +47,7 @@ Return ONLY a single valid JSON object with these exact keys:
       },
       "baseline_and_tightness_fairness": {
         "score": <integer 0, 1, or 2>,
-        "evidence": "Fair current SOTA baselines under matched budgets on the MAIN experiment (do NOT penalize auxiliary extensions; proactively repairing structurally broken native baselines fairly supports rounding borderline 1->2 up by +1) — or matching/tighter bounds for pure theory."
+        "evidence": "Fair current SOTA baselines under matched budgets on the MAIN experiment (do NOT penalize auxiliary extensions) — or matching/tighter bounds for pure theory."
       },
       "ablation_and_constructive_rigor": {
         "score": <integer 0, 1, or 2>,
@@ -55,7 +55,7 @@ Return ONLY a single valid JSON object with these exact keys:
       },
       "scale_and_realism": {
         "score": <integer 0, 1, or 2>,
-        "evidence": "Benchmark diversity, sample/model scale, and real-world representativeness (single representative frozen large backbone under heavy_compute tested across multiple real tasks + transfer checks is NOT a thin toy setup)."
+        "evidence": "Realistic diversity and stress-tested failure boundaries (Q4); passive static-archive counting alone != 2 (single representative frozen large backbone under heavy_compute tested across multiple real tasks + transfer checks is NOT a thin toy setup)."
       },
       "statistical_rigor_and_honesty": {
         "score": <integer 0, 1, or 2>,
@@ -63,7 +63,7 @@ Return ONLY a single valid JSON object with these exact keys:
       }
     },
     "generalization_bonus": {
-      "cross_arch_or_scale_bonus": <integer 0 or 1 (max +1 total): +1 if paper demonstrates generalization across distinct architectures (e.g., A -> B / Dreamer) or scales>,
+      "cross_arch_or_scale_bonus": <integer 0 or 1 (max +1 total): +1 if paper demonstrates generalization across distinct architectures or scales>,
       "cross_domain_dataset_bonus": <integer 0 or 1 (max +1 total): +1 if paper demonstrates generalization across distinct domain datasets>,
       "evidence": "Concrete cross-architecture, cross-scale, or cross-domain generalization evidence (or 'None' if 0)."
     },

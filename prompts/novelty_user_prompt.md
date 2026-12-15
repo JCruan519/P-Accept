@@ -1,4 +1,4 @@
-Evaluate the **Novelty & Intellectual Insight** of the anonymized manuscript below following the mandatory 3-way routing, anti-auto-slop forensic audit, and 0-10 Innovation Ruler.
+Evaluate the **Novelty & Intellectual Insight** of the anonymized manuscript below following 3-way routing, the 4 epistemic & causal questions (exogenous necessity, causal mechanism, structural coupling, stress-tested frontier), novelty penalties, and the 0-10 Innovation Ruler.
 
 Return ONLY a single valid JSON object with these exact keys:
 
@@ -6,18 +6,18 @@ Return ONLY a single valid JSON object with these exact keys:
   "is_benchmark_paper": <boolean: true ONLY if primary core contribution is creating a new benchmark/dataset/evaluation suite; false for method/theory/analysis papers even if they test on public benchmarks, optimize benchmark subsampling, or only standardize a software engineering API>,
   "paper_core_claim": "1-2 blunt sentences stating what the paper ACTUALLY does stripped of marketing language.",
   "slop_and_polish_trap_check": {
-    "surface_rigor_vs_real_delta": "Does the paper use heavy math, 20-page length, dense tables, or clean writing to mask a small/routine incremental delta? Explain bluntly.",
+    "surface_rigor_vs_real_delta": "Answer Q1-Q2: Does formalism, length, dense tables, or smooth prose mask passive accounting, an artificial puzzle, or an incremental delta? Explain bluntly.",
     "is_mechanical_ab_or_patchwork": <boolean>,
     "hype_claims_debunked": "List any 'first/novel/surprising' claims by the authors that do NOT survive scrutiny (or 'None' if claims hold up)."
   },
   "core_axes_preliminary": {
     "new_problem": {
       "score": <integer 0, 1, or 2 (null if is_benchmark_paper is true)>,
-      "evidence": "Concrete bottleneck, false consensus, or failure mode identified/solved vs prior art."
+      "evidence": "Externally imposed bottleneck or false consensus (Q1) vs artificial closed puzzle or known issue."
     },
     "new_paradigm": {
       "score": <integer 0, 1, or 2 (null if is_benchmark_paper is true)>,
-      "evidence": "Where does it intervene or reframe structurally compared to field orthodoxy?"
+      "evidence": "Structural reframing or irreducible coupling (Q3) vs conventional template / crowded-lineage add-on."
     },
     "insight": {
       "score": <integer 0, 1, or 2 (null if is_benchmark_paper is true)>,
@@ -36,20 +36,20 @@ Return ONLY a single valid JSON object with these exact keys:
   "route_specific_axes": {
     "new_scenario": {
       "score": <integer 0, 1, or 2 ONLY if routing_mode == 'strict_novelty_ruler', else null>,
-      "evidence": "Concrete justification comparing against prior settings (or null)."
+      "evidence": "Genuinely new structural/operational constraints vs well-trodden task (or null)."
     },
     "new_algorithm": {
       "score": <integer 0, 1, or 2 ONLY if routing_mode == 'strict_novelty_ruler', else null>,
-      "evidence": "Is there a genuinely new mechanism, or reuse/minor tweak? (or null)."
+      "evidence": "Purpose-built causal mechanism/solver (Q2-Q3) vs passive accounting, reuse, or A+B (or null)."
     },
     "field_impact": {
       "score": <integer 2, 3, or 4 ONLY if routing_mode == 'analytical_diagnostic_route', else null (if impact < 2, Gate B failed—do not open this route)>,
-      "evidence": "Field-wide impact justification (4=epochal discipline shift like Attention Is All You Need; 3=track-defining course correction; 2=major sub-area/eval ecosystem impact) (or null)."
+      "evidence": "Field-wide/area impact justification (4=discipline-wide shift; 3=track-orthodoxy reversal; 2=major primary-area structural impact) (or null)."
     }
   },
   "pioneer_bonus": {
-    "score": <integer 0, 1, or 2 (null if is_benchmark_paper is true): 1=cross-subfield pioneer bridging two distinct specialized subfields (e.g., machine unlearning x world models, mechanistic interpretability x physics-informed neural PDEs, topological data analysis x machine unlearning, formal verification x MARL); 2=macro-field pioneer opening a new macro-scale direction or top-level cross-pillar fusion; 0=single established subfield or crowded intersection>,
-    "evidence": "Macro-field or cross-subfield intersection pioneered (or 'Not a cross-domain pioneer' if 0, or null if benchmark)."
+    "score": <integer 0, 1, or 2 (null if is_benchmark_paper is true): 1=early cross-subfield synthesis coupling independent toolkits to break a deadlock; 2=macro-field pioneer opening a new cross-pillar paradigm; 0=single established subfield, crowded intersection, or applying standard tools to a new dataset>,
+    "evidence": "Macro-field or cross-subfield synthesis pioneered (or 'Not a cross-domain pioneer' if 0, or null if benchmark)."
   },
   "novelty_penalties": {
     "textbook_assembly_exercise": {
@@ -69,7 +69,7 @@ Return ONLY a single valid JSON object with these exact keys:
   "benchmark_axes": {
     "task_normativity": {
       "score": <integer 0, 1, or 2 ONLY if routing_mode == 'fallback_default' (or set entire benchmark_axes to null if !is_benchmark_paper)>,
-      "evidence": "Genuine multi-task eval (>=5=2, 3-4=1, <3 or single-env/single-task hypothesis script=0)."
+      "evidence": "Diverse real multi-task testbed vs narrow or single-task hypothesis script."
     },
     "metric_discriminability": {
       "score": <integer 0-3 ONLY if routing_mode == 'fallback_default'>,
@@ -77,7 +77,7 @@ Return ONLY a single valid JSON object with these exact keys:
     },
     "statistical_rigor": {
       "score": <integer 0-2 ONLY if routing_mode == 'fallback_default'>,
-      "evidence": "LLM 1-seed ok; small-model >=3 seeds; sample sufficiency to prove claims; no hidden data fragility."
+      "evidence": "Compute-aware rigor (LLM 1-seed ok; small-model multi-seed); sample sufficiency; candid fragility reporting."
     },
     "baseline_symmetry": {
       "score": <integer 0 or 1 ONLY if routing_mode == 'fallback_default'>,

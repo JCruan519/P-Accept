@@ -1,4 +1,4 @@
-Evaluate the anonymized manuscript in ONE pass (`novelty` FIRST, then `five_dimensions` anchored to `novelty`) enforcing 3-way routing, anti-auto-slop/polish checks, shock-value & hot-frontier rules, pioneer bonuses, novelty penalties, orthogonality, compute/paradigm fairness, and anti-clarity-tax.
+Evaluate the anonymized manuscript in ONE pass (`novelty` FIRST, then `five_dimensions` anchored to `novelty`) enforcing 3-way routing, the 4 epistemic & causal questions (exogenous necessity, causal mechanism, structural coupling, stress-tested frontier), novelty penalties, orthogonality, compute/paradigm fairness, and anti-clarity-tax.
 
 Return ONLY a single valid JSON object with these exact keys:
 
@@ -7,13 +7,13 @@ Return ONLY a single valid JSON object with these exact keys:
   "is_benchmark_paper": <bool: true ONLY if primary core contribution is a new benchmark/dataset/eval suite>,
   "paper_core_claim": "1-2 blunt sentences: what the paper ACTUALLY does stripped of hype.",
   "slop_and_polish_trap_check": {
-   "surface_rigor_vs_real_delta": "Does heavy math, 20p length, dense tables, or clean prose mask a routine delta? Explain bluntly.",
+   "surface_rigor_vs_real_delta": "Answer Q1-Q2: Does formalism, length, dense tables, or smooth prose mask passive accounting, an artificial puzzle, or an incremental delta? Explain bluntly.",
    "is_mechanical_ab_or_patchwork": <bool>,
    "hype_claims_debunked": "List 'first/novel/surprising' claims failing scrutiny (or 'None')."
   },
   "core_axes_preliminary": {
-   "new_problem": {"score": <0|1|2 or null if benchmark>, "evidence": "Bottleneck/false consensus/failure mode vs prior art."},
-   "new_paradigm": {"score": <0|1|2 or null if benchmark>, "evidence": "Structural reframing/locus vs field orthodoxy."},
+   "new_problem": {"score": <0|1|2 or null if benchmark>, "evidence": "Externally imposed bottleneck/false consensus (Q1) vs artificial closed puzzle or known issue."},
+   "new_paradigm": {"score": <0|1|2 or null if benchmark>, "evidence": "Structural reframing or irreducible coupling (Q3) vs conventional template / crowded-lineage add-on."},
    "insight": {
     "score": <0|1|2 or null if benchmark>,
     "prior_intuition": "Expected expert intuition (required if score > 0).",
@@ -29,13 +29,13 @@ Return ONLY a single valid JSON object with these exact keys:
   },
   "routing_mode": "<'fallback_default' if is_benchmark_paper; else 'analytical_diagnostic_route' if channel_unlocked; else 'strict_novelty_ruler'>",
   "route_specific_axes": {
-   "new_scenario": {"score": <0|1|2 ONLY if strict_novelty_ruler, else null>, "evidence": "Compare vs prior settings; note +1 hot-frontier if applicable (or null)."},
-   "new_algorithm": {"score": <0|1|2 ONLY if strict_novelty_ruler, else null>, "evidence": "New mechanism / grounded simple theory vs reuse/tweak (or null)."},
-   "field_impact": {"score": <2|3|4 ONLY if analytical_diagnostic_route, else null>, "evidence": "4=epochal; 3=track-defining; 2=major sub-area/eval impact (or null)."}
+   "new_scenario": {"score": <0|1|2 ONLY if strict_novelty_ruler, else null>, "evidence": "Genuinely new structural/operational constraints vs well-trodden task (or null)."},
+   "new_algorithm": {"score": <0|1|2 ONLY if strict_novelty_ruler, else null>, "evidence": "Purpose-built causal mechanism/solver (Q2-Q3) vs passive accounting, reuse, or A+B (or null)."},
+   "field_impact": {"score": <2|3|4 ONLY if analytical_diagnostic_route, else null>, "evidence": "4=discipline-wide shift; 3=track-orthodoxy reversal; 2=major primary-area structural impact (or null)."}
   },
   "pioneer_bonus": {
-   "score": <0|1|2 or null if benchmark: 0=single/crowded subfield; 1=cross-subfield; 2=macro-field pioneer>,
-   "evidence": "Cross-subfield/macro-field intersection pioneered (or 'Not a cross-domain pioneer' if 0, or null if benchmark)."
+   "score": <0|1|2 or null if benchmark: 0=single/crowded subfield; 1=early cross-subfield synthesis breaking deadlock; 2=macro-field pioneer>,
+   "evidence": "Cross-subfield/macro-field synthesis pioneered (or 'Not a cross-domain pioneer' if 0, or null if benchmark)."
   },
   "novelty_penalties": {
    "textbook_assembly_exercise": {"deduction": <0|1|2 or null if benchmark>, "evidence": "Textbook tools without real bottleneck (or 'None')."},
@@ -43,7 +43,7 @@ Return ONLY a single valid JSON object with these exact keys:
    "zero_gain_overcomplexity": {"deduction": <0|1|2 or null if benchmark>, "evidence": "Empirical gap vs trivial/1-line baseline (or 'None')."},
    "total_deduction": <0|1|2 or null if benchmark, == min(2, sum of 3 deductions)>
   },
-  "benchmark_axes": <null unless fallback_default; else {"task_normativity": {"score": <0-2>, "evidence": ">=5 tasks=2, 3-4=1, <3/single-env script=0"}, "metric_discriminability": {"score": <0-3>, "evidence": "Spread vs clustering (-2/-1) + prior-metric comparison/advantage"}, "statistical_rigor": {"score": <0-2>, "evidence": "LLM 1-seed ok; small-model >=3 seeds; sample sufficiency/candor"}, "baseline_symmetry": {"score": <0-1>, "evidence": "Fair symmetric baselines & consistent scale"}, "conclusion_significance": {"score": <0-2>, "evidence": "Non-trivial insight, field impact, cross-domain transferability"}}>,
+  "benchmark_axes": <null unless fallback_default; else {"task_normativity": {"score": <0-2>, "evidence": "Diverse real multi-task testbed vs narrow/single-task script"}, "metric_discriminability": {"score": <0-3>, "evidence": "Spread vs clustering (-2/-1) + prior-metric comparison/advantage"}, "statistical_rigor": {"score": <0-2>, "evidence": "LLM 1-seed ok; small-model multi-seed; sample sufficiency/candor"}, "baseline_symmetry": {"score": <0-1>, "evidence": "Fair symmetric baselines & consistent scale"}, "conclusion_significance": {"score": <0-2>, "evidence": "Non-trivial insight, field impact, cross-domain transferability"}}>,
   "fallback_default_assessment": "<null unless fallback_default; else 1-2 sentences on benchmark gap & curation rigor>",
   "total_novelty_score": <int 0-10 == max(0, min(10, active ruler axes + pioneer_bonus) - novelty_penalties.total_deduction) (or exact sum of benchmark_axes if fallback_default)>,
   "novelty_tier": "<'T0_Zero_or_AutoSlop (0-1)' | 'T1_Incremental_Patch (2-4)' | 'T2_Solid_Research (5-6)' | 'T3_Strong_Breakthrough (7-8)' | 'T4_Paradigm_Leap (9-10)' | 'Benchmark_Default_Route'>",
@@ -65,7 +65,7 @@ Return ONLY a single valid JSON object with these exact keys:
     "internal_rigor": {"score": <0|1|2>, "evidence": "Proofs, definitions, notation consistency, and algorithmic closure."},
     "assumption_realism": {"score": <0|1|2>, "evidence": "Do core assumptions hold realistically or omit dominant variance sources?"},
     "overhead_honesty": {"score": <0|1|2>, "evidence": "Compute/memory/latency accounting and proportionality to gains."},
-    "mechanism_parsimony": {"score": <0|1|2>, "evidence": "Strictly necessary components vs bloated stacking / formal overkill."},
+    "mechanism_parsimony": {"score": <0|1|2>, "evidence": "Causally indispensable components vs bloated/inactive stacking (brevity not penalized, no free closed-form bonus)."},
     "boundary_and_failure_handling": {"score": <0|1|2>, "evidence": "Hard invariants, feasibility guarantees, or degenerate/truncation safeguards."}
    },
    "total_score": <integer 0-10 exact sum>,
@@ -76,7 +76,7 @@ Return ONLY a single valid JSON object with these exact keys:
     "claim_evidence_alignment": {"score": <0|1|2>, "evidence": "Experiments/proofs verify headline claims?"},
     "baseline_and_tightness_fairness": {"score": <0|1|2>, "evidence": "Legal SOTA baselines under matched budgets on MAIN exp (or matching/tighter bounds for pure theory)."},
     "ablation_and_constructive_rigor": {"score": <0|1|2>, "evidence": "Controlled w/o ablations on MAIN exp (or tight extremal constructions for pure theory)."},
-    "scale_and_realism": {"score": <0|1|2>, "evidence": "Benchmark diversity, sample/model scale, and realism."},
+    "scale_and_realism": {"score": <0|1|2>, "evidence": "Realistic diversity + stress-tested frontier (Q4); passive static-archive counting alone != 2."},
     "statistical_rigor_and_honesty": {"score": <0|1|2>, "evidence": "UQ on MAIN exp (heavy_compute 1-seed ok), runtime, negative disclosures."}
    },
    "generalization_bonus": {

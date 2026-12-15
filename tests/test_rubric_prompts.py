@@ -299,15 +299,16 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     )
     uni_sys, uni_usr = render_unified_rubric_prompts(latex_body, use_vision=True)
     assert "Unified Calibrated Forensic Evaluation" in uni_sys
+    assert "Exogenous Necessity vs. Endogenous Toy Puzzle" in uni_sys
+    assert "Causal / Generative Mechanism vs. Retrospective Accounting" in uni_sys
+    assert "Anti-Decomposition Bias" in uni_sys
+    assert "Honest-Boundary Protection" in uni_sys
     assert "Cross-Subfield Pioneer" in uni_sys
     assert "Macro-Field Pioneer" in uni_sys
     assert "Benchmark Novelty Ruler" in uni_sys
     assert "Anti-Simplicity-Bias" in uni_sys
-    assert "POSITIVE SHIELD" in uni_sys
     assert "Default Baseline = 0" in uni_sys
     assert "Single-Locus" in uni_sys
-    assert "7–9 Positive Structural Archetypes" in uni_sys
-    assert "Clean Minimalist Breakthrough" in uni_sys
     assert "novelty_penalties" in uni_usr
     assert "benchmark_axes" in uni_usr
     assert "ATTACHED VISUAL PAGES:" in uni_usr
@@ -317,15 +318,16 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     nov_sys, nov_usr = render_novelty_prompts(latex_body, use_vision=True)
     assert "0-10 Innovation Ruler" in nov_sys
     assert "Benchmark Novelty Ruler" in nov_sys
+    assert "Exogenous Necessity vs. Endogenous Toy Puzzle" in nov_sys
+    assert "Anti-Decomposition Bias" in nov_sys
+    assert "Honest-Boundary Protection" in nov_sys
     assert "Shock Value" in nov_sys
     assert "Cross-Subfield Pioneer" in nov_sys
     assert "Macro-Field Pioneer" in nov_sys
     assert "DISCRETIONARY NOVELTY PENALTIES" in nov_sys
     assert "Anti-Simplicity-Bias" in nov_sys
-    assert "POSITIVE SHIELD" in nov_sys
     assert "Default Baseline = 0" in nov_sys
     assert "Single-Locus Penalty" in nov_sys
-    assert "7–9 Positive Structural Archetypes" in nov_sys
     assert "novelty_penalties" in nov_usr
     assert "benchmark_axes" in nov_usr
     assert "ATTACHED VISUAL PAGES:" in nov_usr
@@ -336,12 +338,29 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
         latex_body, novelty_context={"total_novelty_score": 10}, use_vision=False
     )
     assert "5 Orthogonal Non-Novelty Dimensions" in five_sys
-    assert "POSITIVE SHIELD" in five_sys
+    assert "Static-Archive Guard" in five_sys
     assert "Single-Locus Rule" in five_sys
-    assert "Clean Minimalist Breakthrough" in five_sys
+    assert "Honest-Boundary Protection" in five_sys
     assert "ATTACHED VISUAL PAGES:" not in five_usr
     assert '"total_novelty_score": 10' in five_usr
     assert "\\frac{\\gamma}{2}" in five_usr
+
+    overfit_ban = (
+        "POSITIVE SHIELD",
+        "7–9 Positive Structural Archetypes",
+        "Clean Minimalist Breakthrough",
+        "Controlled Falsification",
+        "Discretionary Tie-Breaker",
+        "Proactive Fair Repair",
+        "Auditing f-DP",
+        "TransNAR",
+        "machine unlearning",
+        "Dreamer",
+    )
+    for key in PROMPT_FILENAMES:
+        txt = load_prompt_text(key)
+        for banned in overfit_ban:
+            assert banned not in txt, f"Overfit rule/anchor {banned!r} still present in {key}"
 
 
 def test_novelty_validator_routes_gates_and_rejects_inconsistencies() -> None:
@@ -1110,3 +1129,41 @@ def test_rubric_vision_fallback_and_no_blind_markdown(tmp_path: Path, monkeypatc
     payload = json.loads(capsys.readouterr().out)
     assert payload["scores"]["novelty"] == 10
     assert payload["scores"]["mean_6dim"] == pytest.approx(9.833, abs=1e-3)
+
+
+def test_extract_json_object_repairs_subscores_and_eof_brace_slips() -> None:
+    from p_accept.evaluators.base import extract_json_object
+
+    base_obj = {
+        "novelty": _novelty_payload(),
+        "five_dimensions": _five_dims_payload(
+            {
+                "methodology": [2, 2, 2, 2, 2],
+                "experiments": [2, 2, 2, 2, 2],
+                "clarity": [2, 2, 2, 2, 2],
+                "veto_resistance": [2, 2, 2, 2, 2],
+                "overall": [2, 2, 2, 2, 2],
+            }
+        ),
+    }
+    raw = json.dumps(base_obj, separators=(",", ":"))
+
+    # 1. Missing closing brace at EOF (depth=1)
+    assert validate_unified_rubric_payload(extract_json_object(raw[:-1])) == validate_unified_rubric_payload(base_obj)
+
+    # 2. Missing closing brace after sub_scores across all 5 dimensions (t16/t39 pattern)
+    broken_subscores = raw
+    for key in ('"total_score"', '"generalization_bonus"'):
+        broken_subscores = broken_subscores.replace("}," + key, "," + key)
+    assert broken_subscores.count("{") - broken_subscores.count("}") == 5
+    repaired = extract_json_object(broken_subscores)
+    assert validate_unified_rubric_payload(repaired) == validate_unified_rubric_payload(base_obj)
+
+    # 3. Stray object wrapper inside sub_scores (t50 pattern: },{"specification_completeness":)
+    stray_obj = raw.replace(',"specification_completeness":', ',{"specification_completeness":')
+    repaired_stray = extract_json_object(stray_obj)
+    assert validate_unified_rubric_payload(repaired_stray) == validate_unified_rubric_payload(base_obj)
+
+    # 4. Genuinely corrupt non-brace syntax still fails cleanly with ValueError
+    with pytest.raises(ValueError, match="Invalid JSON object"):
+        extract_json_object('{"a": 1, "b": bad_token}')

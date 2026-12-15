@@ -186,7 +186,7 @@ def export_subagent_tasks(
             "Spawn ONE fresh, isolated subagent per task (no shared history across tasks).",
             "Do NOT pass candidate filenames, reference titles, refs_dir paths, or sealed manifests to subagents.",
             "Subagents MUST NOT use web search, browsing, or read any workspace files other than the task's listed masked image_paths.",
-            "Each subagent must return ONLY a single valid JSON object matching the task's user_prompt schema.",
+            "Each subagent must return ONLY a single valid, pretty-printed multi-line JSON object matching the task's user_prompt schema (avoid minified single-line JSON; ensure nested objects like sub_scores close with '}}' before total_score).",
         ],
         "tasks": exported,
     }
