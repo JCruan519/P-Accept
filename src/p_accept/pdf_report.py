@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from p_accept.calibration import (
     POSITIONING_TIERS,
@@ -2014,6 +2014,45 @@ def _render_via_chrome(html_str: str, out_pdf: Path, chrome_bin: str) -> None:
         shutil.copyfile(generated, out_pdf)
 
 
+_CJK_RE = re.compile(r"[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
+
+
+def _cjk_font_properties() -> Any:
+    """FontProperties for the first installed CJK font the Matplotlib fallback knows, or None."""
+    from matplotlib.font_manager import FontProperties, findfont
+
+    for name in ("Noto Sans CJK SC", "Arial Unicode MS", "STHeiti", "PingFang SC"):
+        try:
+            return FontProperties(fname=findfont(name, fallback_to_default=False))
+        except ValueError:
+            continue
+    return None
+
+
+def _wrap_to_width(text: str, fits: Callable[[str], bool], max_lines: int = 2) -> list[str]:
+    """Wrap text so fits(line) holds for each line, ending the last line with an ellipsis when text is cut.
+
+    Lines break at the last space that fits, or between any two characters when there is none (CJK text).
+    """
+    lines: list[str] = []
+    rest = " ".join(text.split())
+    while rest and len(lines) < max_lines:
+        n = 1
+        while n < len(rest) and fits(rest[: n + 1]):
+            n += 1
+        cut = rest.rfind(" ", 0, n + 1) if n < len(rest) else -1
+        if cut > 0:
+            n = cut
+        lines.append(rest[:n].rstrip())
+        rest = rest[n:].lstrip()
+    if rest and lines:
+        last = lines[-1]
+        while last and not fits(last + "…"):
+            last = last[:-1].rstrip()
+        lines[-1] = last + "…"
+    return lines
+
+
 def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str = "en") -> None:
     """Pure-Python Matplotlib PdfPages fallback (2-part editorial layout, no Chromium required)."""
     import textwrap
@@ -2022,8 +2061,9 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
-    from matplotlib.font_manager import FontProperties, findfont
+    from matplotlib.font_manager import FontProperties
     from matplotlib.patches import Circle, FancyBboxPatch
+    from matplotlib.textpath import TextToPath
 
     vm = _extract_normalized_metrics(payload)
     pos = vm["pos"]
@@ -2043,8 +2083,16 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax.text(0.68, 10.12, "PART I  ·  REVIEW CARD", fontsize=8.5, fontweight="bold", color=INK["muted"])
         ax.text(7.82, 10.12, f"{vm['venue_label']}  ·  {vm['k_refs']} accepted peers", fontsize=9, fontweight="bold", color=INK["black"], ha="right")
 
-        title_wrapped = "\n".join(textwrap.wrap(vm["title"], width=54)[:2])
-        ax.text(0.68, 9.75, title_wrapped, fontsize=16, fontweight="bold", family="serif", color=INK["black"], va="top")
+        font_cjk = _cjk_font_properties()
+        title_font = font_cjk.copy() if (font_cjk is not None and _CJK_RE.search(vm["title"])) else FontProperties(family="serif")
+        title_font.set_size(16)
+        title_font.set_weight("bold")
+        text_to_path = TextToPath()
+        title_lines = _wrap_to_width(
+            vm["title"],
+            lambda s: text_to_path.get_text_width_height_descent(s, title_font, ismath=False)[0] <= (7.82 - 0.68) * 72,
+        )
+        ax.text(0.68, 9.75, "\n".join(title_lines), fontproperties=title_font, color=INK["black"], va="top")
 
         # Subtle rounded Review Card frame
         ax.add_patch(FancyBboxPatch((0.68, 6.25), 7.14, 2.75, boxstyle="round,pad=0.02,rounding_size=0.08", facecolor=INK["tint"], edgecolor=INK["rule"], linewidth=0.9))
@@ -2092,14 +2140,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
 
         audit = payload.get("protocol_audit") or {}
         sources = format_peer_provenance(audit.get("provenance_counts") or {}, lang=lang)
-        font_foot = None
-        if lang == "zh":
-            for _fname in ("Noto Sans CJK SC", "Arial Unicode MS", "STHeiti", "PingFang SC"):
-                try:
-                    font_foot = FontProperties(fname=findfont(_fname, fallback_to_default=False))
-                    break
-                except ValueError:
-                    continue
+        font_foot = font_cjk if lang == "zh" else None
         if sources:
             label = "参考论文来源" if lang == "zh" else "Reference Pool Sources"
             ax.text(0.68, 1.48, f"{label} · {sources}", fontproperties=font_foot, fontsize=8.5, color=INK["muted"])
