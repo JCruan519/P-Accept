@@ -118,7 +118,7 @@ DEFAULT_WEIGHTS_JSON = DEFAULT_WEIGHTS_V2_JSON if DEFAULT_WEIGHTS_V2_JSON.exists
 
 
 def lookup_venue_params(
-    venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML
+    venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML, *, warn: bool = False
 ) -> tuple[float, float | None, float | None]:
     """Resolve (accept_rate pi_v, noise_ratio_v, n_reviewers) from configs/venues.yaml."""
     if not venues_yaml.exists():
@@ -126,8 +126,14 @@ def lookup_venue_params(
     cfg = yaml.safe_load(venues_yaml.read_text(encoding="utf-8")) or {}
     venues = cfg.get("venues") or {}
     key_map = {k.lower(): k for k in venues}
-    canon = key_map.get(venue.strip().lower())
+    canon = key_map.get(normalize_venue_name(venue).lower())
     if not canon:
+        if warn:
+            print(
+                f"WARNING: {venue.strip()} has no entry in {venues_yaml.name}, so P(Accept) uses acceptance rate 0.25 "
+                "without venue noise scaling. Pass --accept-rate to set the rate.",
+                file=sys.stderr,
+            )
         return 0.25, None, None
     vinfo = venues[canon]
     pi_v = float(vinfo.get("default_accept_rate", 0.25))
@@ -1116,7 +1122,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         print(f"Pairwise calibration weights not found at {args.pairwise_weights}.", file=sys.stderr)
         return 1
     cal = PriorAdjustedCalibrator.load(weights_path)
-    yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year)
+    yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year, warn=args.accept_rate is None)
     pi_v = float(args.accept_rate) if args.accept_rate is not None else yaml_pi
     if getattr(args, "no_noise_scaling", False):
         noise_v, n_rev = None, None
