@@ -1439,7 +1439,16 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
             return float(row["features_v2"][col])
         raise KeyError(f"Missing feature {col!r} in calibration row")
 
-    X = np.array([[_get(r, c) for c in cols] for r in rows], dtype=float)
+    def _features(row: dict[str, Any]) -> list[float]:
+        feats = {c: _get(row, c) for c in cols}
+        if "r_min_core" in feats:
+            # Fit the damped r_min_core that ComparativeRankResult.feature_dict_v2 serves.
+            # Stored feature rows (e.g. results/v26) hold the strict min.
+            low, second, _ = sorted(_get(row, k) for k in ("r_novelty", "r_methodology", "r_experiments"))
+            feats["r_min_core"] = 0.5 * low + 0.5 * second
+        return [feats[c] for c in cols]
+
+    X = np.array([_features(r) for r in rows], dtype=float)
     y = np.array([int(r["y_accept"]) for r in rows], dtype=int)
     cal = PriorAdjustedCalibrator.fit(X, y, cols, metadata={"source": args.features_json})
     cal.save(args.out)
