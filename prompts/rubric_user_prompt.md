@@ -120,7 +120,7 @@ Return ONLY a single valid JSON object with these exact keys:
    },
    "total_score": <int 0-10 exact sum>,
    "positioning_verdict": "<'Reject' | 'Borderline_Reject' | 'Borderline_Accept' | 'Accept' | 'Strong_Accept'>",
-   "human_pc_chair_summary": "2 blunt sentences on why strict PC Chair champions or rejects."
+   "human_pc_chair_summary": "2 blunt sentences on why balanced PC Chair champions or rejects."
   }
  }
 }

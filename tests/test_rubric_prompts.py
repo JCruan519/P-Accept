@@ -302,6 +302,12 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     assert "Cross-Subfield Pioneer" in uni_sys
     assert "Macro-Field Pioneer" in uni_sys
     assert "Benchmark Novelty Ruler" in uni_sys
+    assert "Anti-Simplicity-Bias" in uni_sys
+    assert "POSITIVE SHIELD" in uni_sys
+    assert "Default Baseline = 0" in uni_sys
+    assert "Single-Locus" in uni_sys
+    assert "7–9 Positive Structural Archetypes" in uni_sys
+    assert "Clean Minimalist Breakthrough" in uni_sys
     assert "novelty_penalties" in uni_usr
     assert "benchmark_axes" in uni_usr
     assert "ATTACHED VISUAL PAGES:" in uni_usr
@@ -315,6 +321,11 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     assert "Cross-Subfield Pioneer" in nov_sys
     assert "Macro-Field Pioneer" in nov_sys
     assert "DISCRETIONARY NOVELTY PENALTIES" in nov_sys
+    assert "Anti-Simplicity-Bias" in nov_sys
+    assert "POSITIVE SHIELD" in nov_sys
+    assert "Default Baseline = 0" in nov_sys
+    assert "Single-Locus Penalty" in nov_sys
+    assert "7–9 Positive Structural Archetypes" in nov_sys
     assert "novelty_penalties" in nov_usr
     assert "benchmark_axes" in nov_usr
     assert "ATTACHED VISUAL PAGES:" in nov_usr
@@ -325,6 +336,9 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
         latex_body, novelty_context={"total_novelty_score": 10}, use_vision=False
     )
     assert "5 Orthogonal Non-Novelty Dimensions" in five_sys
+    assert "POSITIVE SHIELD" in five_sys
+    assert "Single-Locus Rule" in five_sys
+    assert "Clean Minimalist Breakthrough" in five_sys
     assert "ATTACHED VISUAL PAGES:" not in five_usr
     assert '"total_novelty_score": 10' in five_usr
     assert "\\frac{\\gamma}{2}" in five_usr

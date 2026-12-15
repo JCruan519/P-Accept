@@ -148,7 +148,7 @@ Return ONLY a single valid JSON object with these exact keys:
     },
     "total_score": <integer 0-10 exact sum of the 5 overall sub_scores>,
     "positioning_verdict": "<'Reject' | 'Borderline_Reject' | 'Borderline_Accept' | 'Accept' | 'Strong_Accept'>",
-    "human_pc_chair_summary": "2 blunt sentences summarizing why a strict human PC Chair would champion or reject this paper."
+    "human_pc_chair_summary": "2 blunt sentences summarizing why a balanced human PC Chair would champion or reject this paper."
   }
 }
 
