@@ -55,7 +55,13 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
     "award_or_decision": re.compile(
         r"(?i)\b(?:"
         r"(?:best\s+paper(?:\s+award|\s+nominee|\s+finalist)?|"
+        r"outstanding\s+paper|"
+        r"best\s+student\s+paper|"
+        r"best\s+resource\s+paper|"
+        r"best\s+social\s+impact|"
+        r"young\s+scientist\s+award|"
         r"distinguished\s+paper|"
+        r"distinguished\s+artifact\s+award|"
         r"honorable\s+mention|"
         r"oral\s+presentation|"
         r"spotlight\s+presentation|"
@@ -90,7 +96,7 @@ _LINE_DROP_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^\s*arXiv\s*:\s*\d{4}\.\d{4,5}.*$"),
     re.compile(r"(?i)^\s*Manuscript\s+submitted\s+to\s+ACM.*$"),
     re.compile(r"(?i)^\s*This\s+work\s+is\s+licensed\s+under\s+a\s+Creative\s+Commons.*$"),
-    re.compile(r"(?i)^\s*(?:Best\s+Paper|Distinguished\s+Paper|Honorable\s+Mention|Artifacts?\s+(?:Evaluated|Available|Functional|Reusable)).*$"),
+    re.compile(r"(?i)^\s*(?:Best\s+Paper|Outstanding\s+Paper|Best\s+Student\s+Paper|Best\s+Resource\s+Paper|Best\s+Social\s+Impact|Young\s+Scientist\s+Award|Distinguished\s+Paper|Distinguished\s+Artifact\s+Award|Honorable\s+Mention|Artifacts?\s+(?:Evaluated|Available|Functional|Reusable)).*$"),
     re.compile(r"(?i)^.*\bsubmission\s*#?\d+.*(?:confidential|do\s+not\s+distribute).*$"),
     re.compile(r"(?i)^\s*[\*∗†‡§¶]?\s*(?:the\s+)?authors?\s+contributed\s+equally.*$"),
     _BARE_YEAR_LINE_RE,  # orphan bare year lines (e.g. "2027.")
