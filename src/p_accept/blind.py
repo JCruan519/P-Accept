@@ -262,6 +262,13 @@ def _margin_number_lines(page: pymupdf.Page) -> dict[tuple[int, int], pymupdf.Re
     }
 
 
+# Page-1 author footnote line: a footnote marker, then "Work done during an internship at X", "Now at Y", ...
+_AFFILIATION_FOOTNOTE_RE = re.compile(
+    r"(?im)^[^\S\n]*[\*∗†‡§¶‖⋆]+[^\S\n]*"
+    r"(?:(?:part\s+of\s+)?(?:this\s+)?work\s+(?:was\s+)?(?:done|performed|conducted|completed)\b|(?:now|currently)\s+(?:at|with)\b)"
+)
+
+
 def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -> tuple[str, list[str], str]:
     """Extract PDF text using PyMuPDF block geometry, stripping running headers/footers.
 
@@ -323,6 +330,9 @@ def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -
                     continue
                 # ACM copyright box often sits bottom-left of page 1 (x1 < 0.55*w and y0 > 0.70*h)
                 if y0 > 0.65 * h and _looks_like_copyright_or_footer(txt_clean):
+                    continue
+                # Author footnotes ("∗Work done during an internship at ...", "†Now at ...") name affiliations
+                if y0 > 0.65 * h and _AFFILIATION_FOOTNOTE_RE.search(txt_clean):
                     continue
             else:
                 if y1 < 0.088 * h:
