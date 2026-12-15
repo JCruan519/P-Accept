@@ -411,10 +411,19 @@ def _looks_like_banner_or_venue(text: str) -> bool:
     )
 
 
+# Copyright and license notices ("Copyright 2025 by the author(s).", "licensed under a Creative Commons ..."),
+# as opposed to prose that mentions copyright ("copyrighted books", "Copyright takedown methods").
+_COPYRIGHT_NOTICE = (
+    r"\bCopyright\s*:?\s*(?:©|\(c\)|\d{4}|held\b|by\b)|\bCopyrights\s+for\b|"
+    r"(?:licensed|distributed)\s+under\s+(?:the\s+terms\s+(?:and\s+conditions\s+)?of\s+)?(?:a|the)\s+Creative\s+Commons"
+)
+
+
 def _looks_like_copyright_or_footer(text: str) -> bool:
+    # "@" counts only in an email address (not "pass@1"), "IEEE" not in "IEEE 754", and "DOI" only as a word.
     return bool(
         re.search(
-            r"(?i)(?:Permission to make digital|ACM Reference Format|ISBN|DOI|10\.1145|10\.1109|Copyright|©|Authorized licensed use|Creative Commons|Corresponding author|equal contribution|@|\bIEEE\b)",
+            rf"(?i)(?:Permission to make digital|ACM Reference Format|\bISBN\b|\bDOI\b|10\.1145|10\.1109|{_COPYRIGHT_NOTICE}|©|Authorized licensed use|Corresponding author|equal contribution|@[A-Za-z0-9-]+\.[A-Za-z]|\bIEEE\b(?!\s*-?\s*(?:754|802)))",
             text,
         )
     )
@@ -577,7 +586,7 @@ def _sanitize_text_block(
         # Drop lines that are predominantly emails or copyright notices
         if _looks_like_copyright_or_footer(s) and len(s) < 260:
             if re.search(
-                r"(?i)(?:Permission to make|ACM ISBN|10\.1145|10\.1109|Authorized licensed|Copyright|©|Creative Commons|Reference Format|Corresponding author)",
+                rf"(?i)(?:Permission to make|ACM ISBN|10\.1145|10\.1109|Authorized licensed|{_COPYRIGHT_NOTICE}|©|Reference Format|Corresponding author)",
                 s,
             ):
                 continue
