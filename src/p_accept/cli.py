@@ -1479,7 +1479,7 @@ def _format_rubric_markdown(res: dict[str, Any]) -> str:
 
 
 def cmd_rubric(args: argparse.Namespace) -> int:
-    """Run the standalone calibrated rubric diagnostic scorer (single-call default; optional --two-step)."""
+    """Run the standalone calibrated rubric diagnostic scorer (single-call unified engine)."""
     primary_spec, primary_reason = resolve_evaluator_spec(getattr(args, "model", "auto"))
     weak_override = (getattr(args, "allow_weak_model", None) or "").strip()
     model_devs = validate_model_gate([primary_spec])
@@ -1548,7 +1548,6 @@ def cmd_rubric(args: argparse.Namespace) -> int:
             ev,
             checkpoint=ckpt,
             image_paths=imgs,
-            two_step=bool(getattr(args, "two_step", False)),
         )
 
     if res is None:
@@ -1819,7 +1818,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rub = sub.add_parser(
         "rubric",
-        help="Run standalone uncalibrated diagnostic rubric evaluation (single-call default; use 'evaluate' for peer-anchored P(Accept))",
+        help="Run standalone uncalibrated diagnostic rubric evaluation (use 'evaluate' for peer-anchored P(Accept))",
     )
     p_rub.add_argument("--candidate", required=True, help="Path to candidate PDF, Markdown, or text file")
     p_rub.add_argument(
@@ -1835,7 +1834,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_rub.add_argument("--max-chars", type=int, default=70000, help="Max body characters (default: 70000)")
     p_rub.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images")
     p_rub.add_argument("--no-blind", action="store_true", help="Evaluate already-sanitized text without running blind_paper()")
-    p_rub.add_argument("--two-step", action="store_true", help="Split Novelty and Five-Dimensions into 2 separate calls instead of 1 unified call")
     p_rub.add_argument("--subagent-dir", default=None, help="Directory for isolated host-subagent tasks/assets")
     p_rub.add_argument("--checkpoint", default=None, help="Optional JSONL cache file")
     p_rub.add_argument("--no-cache", action="store_true", help="Disable persistent content-hashed rubric cache")

@@ -144,7 +144,8 @@ class TechnicalDossier:
                     f"Veto Resistance {sc.get('veto_resistance', 'N/A')}/10 · "
                     f"Overall {sc.get('overall', 'N/A')}/10 "
                     f"(Paradigm={rt.get('evidence_paradigm', 'N/A')}, "
-                    f"Compute={rt.get('compute_regime', 'N/A')})\n"
+                    f"Compute={rt.get('compute_regime', 'N/A')}, "
+                    f"Verdict={vd.get('positioning_verdict', 'N/A')})\n"
                 )
             return (
                 f"### [{anon_id}]\n"

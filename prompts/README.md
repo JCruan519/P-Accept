@@ -4,12 +4,12 @@ This directory stores the canonical prompt templates powering P-Accept's **calib
 
 | File | Role |
 | :--- | :--- |
-| [`rubric_system_prompt.md`](rubric_system_prompt.md) | **Default unified single-call Stage A system spec:** sequentially enforces `novelty` (3-way routing, shock-value insight, hot-frontier scenario, two-tier pioneer bonus, max-2 penalties) followed by the 5 orthogonal non-novelty dimensions (`methodology`, `experiments`, `clarity`, `veto_resistance`, `overall`) with pure-theory/systems-simulator/heavy-compute fairness and conference-Accept calibration. |
+| [`rubric_system_prompt.md`](rubric_system_prompt.md) | **Default unified single-call Stage A system spec:** sequentially enforces `novelty` (3-way routing, shock-value insight, hot-frontier scenario, two-tier pioneer bonus, max-2 penalties) followed by the 5 orthogonal non-novelty dimensions (`methodology`, `experiments`, `clarity`, `veto_resistance`, `overall`) with pure-theory/heavy-compute fairness and anti-clarity-tax calibration. |
 | [`rubric_user_prompt.md`](rubric_user_prompt.md) | **Default unified single-call Stage A JSON schema** and single `{paper_text}` template. |
-| [`novelty_system_prompt.md`](novelty_system_prompt.md) | Optional `--two-step` Step-1 system specification (`novelty`). |
-| [`novelty_user_prompt.md`](novelty_user_prompt.md) | Optional `--two-step` Step-1 JSON output schema (`novelty`). |
-| [`five_dimensions_system_prompt.md`](five_dimensions_system_prompt.md) | Optional `--two-step` Step-2 system specification (`five_dimensions`). |
-| [`five_dimensions_user_prompt.md`](five_dimensions_user_prompt.md) | Optional `--two-step` Step-2 JSON output schema receiving `{novelty_context}` and `{paper_text}`. |
+| [`novelty_system_prompt.md`](novelty_system_prompt.md) | Full standalone Step-1 reference specification (`novelty` with detailed tier specimens). |
+| [`novelty_user_prompt.md`](novelty_user_prompt.md) | Standalone Step-1 JSON output schema (`novelty`). |
+| [`five_dimensions_system_prompt.md`](five_dimensions_system_prompt.md) | Full standalone Step-2 reference specification (`five_dimensions`). |
+| [`five_dimensions_user_prompt.md`](five_dimensions_user_prompt.md) | Standalone Step-2 JSON output schema receiving `{novelty_context}` and `{paper_text}`. |
 
 ## Why This Matters (and Auto-Pipeline Readiness)
 

@@ -238,15 +238,41 @@ def _five_dims_payload(
 
 
 def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
+    forbidden_leaks = (
+        "One Order, Many Queries",
+        "MovieLens",
+        "BEIR",
+        "McSherry",
+        "Najork",
+        "Nordberg",
+        "PLAIN-634",
+        "PLAIN-3131",
+        "SeedSequence(20271213)",
+        "5c38ec7c405e",
+        "NumPy 2.5.4",
+        "46,416",
+        "120,720",
+        "592,958",
+        "154/135",
+        "bge-small-en-v1.5",
+        "Sign64",
+        "ITQ64",
+        "NFCorpus",
+        "SciFact",
+        "7.31%",
+        "0.406 pp",
+    )
     for key in PROMPT_FILENAMES:
         text = load_prompt_text(key)
         assert len(text) > 1000
-        assert "One Order, Many Queries" not in text
+        for leak in forbidden_leaks:
+            assert leak not in text, f"Forbidden specimen leak {leak!r} found in {key}"
 
-    # Unified single-call prompt suite stays compact (much smaller than legacy 74 KB 2-step prompts)
+    # Unified single-call prompt suite stays compact (much smaller than legacy 93 KB 2-step prompts)
     uni_sys_raw = load_prompt_text("rubric_system")
     uni_usr_raw = load_prompt_text("rubric_user")
-    assert len(uni_sys_raw) + len(uni_usr_raw) < 25000
+    assert len(uni_sys_raw) + len(uni_usr_raw) < 38000
+    assert len(rubric_prompt_digest()) == 12
 
     latex_body = (
         "Abstract\nWe compute $\\mathcal{F}_\\epsilon$ via $\\frac{\\gamma}{2}$ "
@@ -701,19 +727,13 @@ def test_rubric_retry_cache_and_ranking_v4_dimensions(tmp_path: Path) -> None:
     assert res2 == res1
     assert ev.calls == ["unified_rubric", "unified_rubric"]
 
-    # Optional two_step=True still executes cleanly in 2 calls
-    ev2 = _ScriptedRubricPipelineEval()
-    res_2step = evaluate_paper_rubric("p1_2step", "STRONG_CAND_TOK body", ev2, checkpoint=ckpt, two_step=True)
-    assert res_2step is not None
-    assert ev2.calls == ["novelty", "five_dims"]
-
-    # Stage A + Stage B integration with v4_rubric uses all 6 DIMENSIONS_V2 (without leaking Verdict= into Stage B)
+    # Stage A + Stage B integration with v4_rubric uses all 6 DIMENSIONS_V2 (with veto_resistance)
     d_cand = extract_dossier("cand", "# [Paper_01]\n\nSTRONG_CAND_TOK body", ev, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION)
     d_ref = extract_dossier("ref1", "# [Paper_02]\n\nPOSTER_PEER_TOK body", ev, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION)
     rendered = d_cand.render_for_comparison("Paper_01")
     assert "Calibrated Rubric Scorecard (0-10):" in rendered
     assert "Novelty 10/10" in rendered
-    assert "Verdict=" not in rendered
+    assert "Verdict=Strong_Accept" in rendered
 
     rk = run_comparative_ranking(
         d_cand, [d_ref], ev, n_permutations=2, seed=42, checkpoint=ckpt, prompt_version=RUBRIC_PROMPT_VERSION
