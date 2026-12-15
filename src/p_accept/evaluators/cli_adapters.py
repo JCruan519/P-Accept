@@ -171,6 +171,7 @@ class ClaudeCLIOfflineEvaluator(BaseOfflineEvaluator):
                     proc = subprocess.run(
                         cmd,
                         cwd=tmpdir,
+                        stdin=subprocess.DEVNULL,
                         capture_output=True,
                         text=True,
                         timeout=self.timeout,
