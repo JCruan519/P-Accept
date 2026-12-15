@@ -49,8 +49,8 @@ _VENUE_NAMES = {
     "ICCV": "international conference on computer vision",
     "ECCV": "european conference on computer vision",
     "COLM": "conference on language modeling",
-    "AAAI": "conference on artificial intelligence",
-    "KDD": "knowledge discovery and data mining",
+    "AAAI": "aaai conference on artificial intelligence",
+    "KDD": "sigkdd conference on knowledge discovery and data mining",
     "OSDI": "operating systems design and implementation",
     "SOSP": "symposium on operating systems principles",
     "SIGMOD": "international conference on management of data",
@@ -59,7 +59,7 @@ _VENUE_NAMES = {
     "MICCAI": "medical image computing and computer assisted intervention",
 }
 _STUB = re.compile(
-    r"\b(?:workshops?|extended abstract|short paper|demo paper|poster abstract|tiny paper|[234] pages?)\b"
+    r"\b(?:workshops?|findings|extended abstract|short paper|demo paper|poster abstract|tiny paper|[234] pages?)\b"
 )
 _ACCEPTANCE = re.compile(r"\b(?:camera ready|accepted (?:at|to|for|in)|to appear in|main track)\b")
 _NAMED_ACCEPTANCE = re.compile(r"\b(?:accepted (?:at|to|for|in)|to appear in|camera ready (?:for|at)) [a-z]")
@@ -227,7 +227,14 @@ def _mentions_venue(text: str, venue: str) -> bool:
     names = [venue, _VENUE_NAMES.get(venue, "")]
     if venue == "NeurIPS":
         names.append("NIPS")
-    return any(f" {_normalized_words(name)} " in f" {text} " for name in names if name)
+    names = [_normalized_words(name) for name in names if name]
+    # A known venue whose acronym or full name ends in this one (ASP-DAC for DAC) is not a mention of it.
+    text = f" {text} "
+    for other in [*_VENUES.values(), *_VENUE_NAMES.values()]:
+        longer = _normalized_words(other)
+        if any(longer.endswith(f" {name}") for name in names):
+            text = text.replace(f" {longer} ", " ")
+    return any(f" {name} " in text for name in names)
 
 
 def _arxiv_venue_confirmation(comment: str, journal_ref: str, venue: str) -> bool | None:
