@@ -66,8 +66,30 @@ Return ONLY a single valid JSON object with these exact keys:
     },
     "total_deduction": <integer 0, 1, or 2 (null if is_benchmark_paper is true), strictly equal to min(2, textbook_assembly_exercise.deduction + artificial_closed_assumption_tautology.deduction + zero_gain_overcomplexity.deduction)>
   },
-  "fallback_default_assessment": "<null unless routing_mode == 'fallback_default'; otherwise 3-4 sentences evaluating benchmark gap, task realism, curation rigor, and diagnostic novelty on a 1-10 default scale>",
-  "total_novelty_score": <integer 0-10 equal to max(0, min(10, active ruler axes + pioneer_bonus) - novelty_penalties.total_deduction) (or 1-10 default score if fallback_default)>,
+  "benchmark_axes": {
+    "task_normativity": {
+      "score": <integer 0, 1, or 2 ONLY if routing_mode == 'fallback_default' (or set entire benchmark_axes to null if !is_benchmark_paper)>,
+      "evidence": "Genuine multi-task eval (>=5=2, 3-4=1, <3 or single-env/single-task hypothesis script=0)."
+    },
+    "metric_discriminability": {
+      "score": <integer 0-3 ONLY if routing_mode == 'fallback_default'>,
+      "evidence": "Result spread vs clustering (-2 severe / -1 moderate) + benchmarks prior metrics and resolves their flaws."
+    },
+    "statistical_rigor": {
+      "score": <integer 0-2 ONLY if routing_mode == 'fallback_default'>,
+      "evidence": "LLM 1-seed ok; small-model >=3 seeds; sample sufficiency to prove claims; no hidden data fragility."
+    },
+    "baseline_symmetry": {
+      "score": <integer 0 or 1 ONLY if routing_mode == 'fallback_default'>,
+      "evidence": "Fair baselines, symmetric evaluation conditions, and consistent comparison scales."
+    },
+    "conclusion_significance": {
+      "score": <integer 0-2 ONLY if routing_mode == 'fallback_default'>,
+      "evidence": "Non-trivial insights, major field impact, and cross-domain transferability of the metric/construction method."
+    }
+  },
+  "fallback_default_assessment": "<null unless routing_mode == 'fallback_default'; otherwise 1-2 sentences synthesizing benchmark gap and curation rigor>",
+  "total_novelty_score": <integer 0-10 equal to max(0, min(10, active ruler axes + pioneer_bonus) - novelty_penalties.total_deduction) (or exact sum of the 5 benchmark_axes if fallback_default)>,
   "novelty_tier": "<'T0_Zero_or_AutoSlop (0-1)' | 'T1_Incremental_Patch (2-4)' | 'T2_Solid_Research (5-6)' | 'T3_Strong_Breakthrough (7-8)' | 'T4_Paradigm_Leap (9-10)' | 'Benchmark_Default_Route'>",
   "human_reviewer_verdict": "2 blunt sentences summarizing whether a picky human researcher would find this genuinely refreshing/inspiring or dismiss it as polished routine/auto-slop."
 }

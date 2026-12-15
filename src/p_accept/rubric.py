@@ -35,6 +35,13 @@ PROMPT_FILENAMES: dict[str, str] = {
 NOVELTY_ROUTING_MODES: frozenset[str] = frozenset(
     {"fallback_default", "analytical_diagnostic_route", "strict_novelty_ruler"}
 )
+BENCHMARK_NOVELTY_AXIS_MAX: dict[str, int] = {
+    "task_normativity": 2,
+    "metric_discriminability": 3,
+    "statistical_rigor": 2,
+    "baseline_symmetry": 1,
+    "conclusion_significance": 2,
+}
 NOVELTY_PENALTY_KEYS: tuple[str, ...] = (
     "textbook_assembly_exercise",
     "artificial_closed_assumption_tautology",
@@ -366,6 +373,20 @@ def _validate_non_benchmark_novelty(out: dict[str, Any], routing: str) -> int:
     return total
 
 
+def _validate_benchmark_novelty(out: dict[str, Any]) -> int:
+    _require_str(out.get("fallback_default_assessment"), "fallback_default_assessment")
+    bench_axes = _require_dict(out.get("benchmark_axes"), "benchmark_axes")
+    bench_sum = 0
+    for axis, max_score in BENCHMARK_NOVELTY_AXIS_MAX.items():
+        entry = _require_dict(bench_axes.get(axis), f"benchmark_axes.{axis}")
+        bench_sum += _require_int(entry.get("score"), 0, max_score, f"benchmark_axes.{axis}.score")
+        _require_str(entry.get("evidence"), f"benchmark_axes.{axis}.evidence")
+    total = _require_int(out.get("total_novelty_score"), 0, 10, "total_novelty_score")
+    if total != bench_sum:
+        raise ValueError(f"Benchmark total_novelty_score ({total}) does not match benchmark_axes sum ({bench_sum})")
+    return total
+
+
 def validate_novelty_payload(parsed: Any) -> dict[str, Any]:
     """Validate and normalize a Novelty rubric JSON payload."""
     out = copy.deepcopy(_require_dict(parsed, "Novelty response"))
@@ -388,8 +409,7 @@ def validate_novelty_payload(parsed: Any) -> dict[str, Any]:
         _require_dict(out.get("core_axes_preliminary"), "core_axes_preliminary")
         _require_dict(out.get("analytical_channel_gate_check"), "analytical_channel_gate_check")
         _require_dict(out.get("route_specific_axes"), "route_specific_axes")
-        _require_str(out.get("fallback_default_assessment"), "fallback_default_assessment")
-        total = _require_int(out.get("total_novelty_score"), 1, 10, "total_novelty_score")
+        total = _validate_benchmark_novelty(out)
     else:
         total = _validate_non_benchmark_novelty(out, routing)
 
@@ -616,6 +636,18 @@ def build_rubric_scores(novelty: dict[str, Any], five_dims: dict[str, Any]) -> d
     }
 
 
+def _format_benchmark_axes(novelty: dict[str, Any]) -> str:
+    bench_axes = novelty.get("benchmark_axes")
+    if novelty.get("routing_mode") != "fallback_default" or not isinstance(bench_axes, dict):
+        return ""
+    parts = [
+        f"{axis}={bench_axes[axis]['score']}/{max_sc}"
+        for axis, max_sc in BENCHMARK_NOVELTY_AXIS_MAX.items()
+        if isinstance(bench_axes.get(axis), dict) and "score" in bench_axes[axis]
+    ]
+    return f" Benchmark axes: [{', '.join(parts)}]." if parts else ""
+
+
 def _build_novelty_audit(novelty: dict[str, Any]) -> str:
     traps = novelty["slop_and_polish_trap_check"]
     trap_note = " Flagged as mechanical A+B / incremental patchwork." if traps["is_mechanical_ab_or_patchwork"] else ""
@@ -625,7 +657,7 @@ def _build_novelty_audit(novelty: dict[str, Any]) -> str:
     return (
         f"[Novelty: {novelty['total_novelty_score']}/10 | {novelty['novelty_tier']} | "
         f"route={novelty['routing_mode']}] {novelty['paper_core_claim']} "
-        f"{novelty['human_reviewer_verdict']}{trap_note} "
+        f"{novelty['human_reviewer_verdict']}{trap_note}{_format_benchmark_axes(novelty)} "
         f"Surface-rigor check: {traps['surface_rigor_vs_real_delta']}"
     )
 

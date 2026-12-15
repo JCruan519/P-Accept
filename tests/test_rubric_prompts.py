@@ -17,6 +17,7 @@ from p_accept.evaluators import EXIT_SUBAGENT_PENDING
 from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore, EvalResponse
 from p_accept.ranking import DIMENSIONS_V2, run_comparative_ranking
 from p_accept.rubric import (
+    BENCHMARK_NOVELTY_AXIS_MAX,
     FIVE_DIM_SUBAXES,
     PROMPT_FILENAMES,
     RUBRIC_PROMPT_VERSION,
@@ -27,6 +28,7 @@ from p_accept.rubric import (
     render_novelty_prompts,
     render_unified_rubric_prompts,
     rubric_prompt_digest,
+    rubric_to_dossier,
     validate_five_dimensions_payload,
     validate_novelty_payload,
     validate_unified_rubric_payload,
@@ -64,6 +66,7 @@ def _novelty_payload(
     penalty_artificial: int = 0,
     penalty_zero_gain: int = 0,
     penalty_total: int | None = None,
+    benchmark_scores: tuple[int, int, int, int, int] | None = None,
     total_score: int = 10,
     novelty_tier: str = "T4_Paradigm_Leap (9-10)",
     mechanical_ab: bool = False,
@@ -71,6 +74,20 @@ def _novelty_payload(
     verdict: str = "Strong framing with clear structural insight.",
 ) -> dict[str, Any]:
     if is_benchmark:
+        if benchmark_scores is None:
+            rem = max(0, min(10, total_score))
+            vals: list[int] = []
+            for max_sc in BENCHMARK_NOVELTY_AXIS_MAX.values():
+                take = min(rem, max_sc)
+                vals.append(take)
+                rem -= take
+            b_vals = tuple(vals)
+        else:
+            b_vals = benchmark_scores
+        bench_block = {
+            axis: {"score": sc, "evidence": f"{axis} scored {sc}/{max_sc}."}
+            for (axis, max_sc), sc in zip(BENCHMARK_NOVELTY_AXIS_MAX.items(), b_vals)
+        }
         return {
             "is_benchmark_paper": True,
             "paper_core_claim": core_claim,
@@ -104,6 +121,7 @@ def _novelty_payload(
                 "zero_gain_overcomplexity": {"deduction": None, "evidence": None},
                 "total_deduction": None,
             },
+            "benchmark_axes": bench_block,
             "fallback_default_assessment": "Strong new curated evaluation suite filling a real diagnostic gap.",
             "total_novelty_score": total_score,
             "novelty_tier": "Benchmark_Default_Route",
@@ -175,6 +193,7 @@ def _novelty_payload(
             ),
         },
         "fallback_default_assessment": None,
+        "benchmark_axes": None,
         "total_novelty_score": total_score,
         "novelty_tier": novelty_tier,
         "human_reviewer_verdict": verdict,
@@ -282,18 +301,22 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     assert "Unified Calibrated Forensic Evaluation" in uni_sys
     assert "Cross-Subfield Pioneer" in uni_sys
     assert "Macro-Field Pioneer" in uni_sys
+    assert "Benchmark Novelty Ruler" in uni_sys
     assert "novelty_penalties" in uni_usr
+    assert "benchmark_axes" in uni_usr
     assert "ATTACHED VISUAL PAGES:" in uni_usr
     assert "\\mathcal{F}_\\epsilon" in uni_usr
     assert "literal {paper_text} and {novelty_context}" in uni_usr
 
     nov_sys, nov_usr = render_novelty_prompts(latex_body, use_vision=True)
     assert "0-10 Innovation Ruler" in nov_sys
+    assert "Benchmark Novelty Ruler" in nov_sys
     assert "Shock Value" in nov_sys
     assert "Cross-Subfield Pioneer" in nov_sys
     assert "Macro-Field Pioneer" in nov_sys
     assert "DISCRETIONARY NOVELTY PENALTIES" in nov_sys
     assert "novelty_penalties" in nov_usr
+    assert "benchmark_axes" in nov_usr
     assert "ATTACHED VISUAL PAGES:" in nov_usr
     assert "\\mathcal{F}_\\epsilon" in nov_usr
     assert "literal {paper_text} and {novelty_context}" in nov_usr
@@ -389,10 +412,33 @@ def test_novelty_validator_routes_gates_and_rejects_inconsistencies() -> None:
     )
     assert r2["routing_mode"] == "analytical_diagnostic_route"
 
-    # 4. Route 1 benchmark paper
+    # 4. Route 1 benchmark paper (0-10 Benchmark Novelty Ruler: 2+3+2+1+2=10)
     r1 = validate_novelty_payload(_novelty_payload(is_benchmark=True, total_score=8))
     assert r1["routing_mode"] == "fallback_default"
     assert r1["novelty_tier"] == "Benchmark_Default_Route"
+    r1_dossier = rubric_to_dossier(
+        r1,
+        _five_dims_payload(
+            {dim: [2, 2, 2, 1, 1] for dim in FIVE_DIM_SUBAXES},
+            positioning_verdict="Accept",
+        ),
+    )
+    assert "Benchmark axes: [task_normativity=2/2, metric_discriminability=3/3" in r1_dossier["novelty_and_delta_audit"]
+    r1_zero = validate_novelty_payload(
+        _novelty_payload(is_benchmark=True, benchmark_scores=(0, 0, 0, 0, 0), total_score=0)
+    )
+    assert r1_zero["total_novelty_score"] == 0
+    with pytest.raises(ValueError, match="does not match benchmark_axes sum"):
+        validate_novelty_payload(
+            _novelty_payload(is_benchmark=True, benchmark_scores=(2, 3, 2, 1, 2), total_score=8)
+        )
+    for bad_idx, bad_val in enumerate((3, 4, 3, 2, 3)):
+        bad_scores = [0, 0, 0, 0, 0]
+        bad_scores[bad_idx] = bad_val
+        with pytest.raises(ValueError, match="out of range"):
+            validate_novelty_payload(
+                _novelty_payload(is_benchmark=True, benchmark_scores=tuple(bad_scores), total_score=bad_val)  # type: ignore[arg-type]
+            )
 
     # 5. Reject Gate A violation in Route 2 (sum 4 < 5)
     bad_gate_a = _novelty_payload(
