@@ -56,7 +56,8 @@ def test_plackett_luce_pools_same_dimensions_in_each_permutation(
         for dim in ranking.DIMENSIONS_V2
     }
     response = SimpleNamespace(
-        parsed={"rankings": rankings}, prompt_tokens=0, completion_tokens=0, latency_s=0.0,
+        parsed={"rankings": rankings, "relative_scores": {"Paper_01": 6.0, "Paper_02": 6.0}},
+        prompt_tokens=0, completion_tokens=0, latency_s=0.0,
     )
     evaluator = SimpleNamespace(provider="test", model="test", complete_json=lambda *a, **kw: response)
 
