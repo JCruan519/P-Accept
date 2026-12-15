@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 from p_accept.calibration import (
-    POSITIONING_TIERS,
     apply_stage2_strong_accept_gate,
     classify_positioning,
     oracle_merit_probability,
@@ -112,7 +111,15 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
     noise_v = vn.get("noise_ratio_v")
     n_rev = vn.get("n_reviewers")
 
-    if "p_single_shot" in cal:
+    is_borda = cal.get("calibrator_type") == "monotone_borda"
+    if is_borda:
+        p_main = float(cal.get("p_accept", pi_v))
+        lo_main = float(cal.get("ci_low", p_main))
+        hi_main = float(cal.get("ci_high", p_main))
+        p_ss = p_main
+        ss_lo = lo_main
+        ss_hi = hi_main
+    elif "p_single_shot" in cal:
         p_main = float(cal["p_accept"])
         lo_main = float(cal["ci_low"])
         hi_main = float(cal["ci_high"])
@@ -138,13 +145,14 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
     pos = cal.get("positioning") or classify_positioning(
         p_main,
         pi_v,
-        fatal_flaw_severity=dos.get("fatal_flaw_severity"),
-        champion_strength=dos.get("champion_strength"),
-        p_single_shot=p_ss,
-        venue_noise_ratio=noise_v,
-        venue_n_reviewers=n_rev,
+        fatal_flaw_severity=None if is_borda else dos.get("fatal_flaw_severity"),
+        champion_strength=None if is_borda else dos.get("champion_strength"),
+        p_single_shot=None if is_borda else p_ss,
+        venue_noise_ratio=None if is_borda else noise_v,
+        venue_n_reviewers=None if is_borda else n_rev,
     )
-    pos = apply_stage2_strong_accept_gate(pos, oral)
+    if not is_borda:
+        pos = apply_stage2_strong_accept_gate(pos, oral)
 
     cand_raw = str(payload.get("candidate_title") or "").strip()
     if not cand_raw:
@@ -180,6 +188,8 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
         "p_ss": p_ss,
         "ss_lo": ss_lo,
         "ss_hi": ss_hi,
+        "is_borda": is_borda,
+        "borda_mean": float(cal.get("borda_mean", rk.get("borda_mean", overall_pct))),
         "pos": pos,
         "k_refs": k_refs,
         "n_perm": n_perm,
@@ -1030,6 +1040,8 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
     lo_main = vm["lo_main"] * 100.0
     hi_main = vm["hi_main"] * 100.0
     p_ss = vm["p_ss"] * 100.0
+    is_borda = bool(vm.get("is_borda", False))
+    borda_m = float(vm.get("borda_mean", 0.5))
     pi_pct = vm["pi_v"] * 100.0
     lift = float(pos["lift_vs_prior"])
     n_total = vm["k_refs"] + 1
@@ -1210,22 +1222,40 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             d_val = float(sanity_align["somers_d"])
             tied_cnt = int(sanity_align.get("tied_pairs") or 0)
             exp_c = sanity_align.get("expected_concordance")
+            p_u = sanity_align.get("p_value_upper")
+            p_l = sanity_align.get("p_value_lower")
             if is_zh:
                 pair_s = (
                     f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} 胜、{tied_cnt} 平"
                     if tied_cnt > 0
                     else f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} 对"
                 )
-                exp_s = f"，会议噪声预期 ~{float(exp_c)*100:.0f}%" if exp_c else ""
-                align_sub = f"同行层级对齐度 {conc_pct:.0f}%（D={d_val:+.2f}，{pair_s}{exp_s}）"
+                extra_s = (
+                    f"，会议噪声预期 ~{float(exp_c)*100:.0f}%"
+                    if exp_c
+                    else (
+                        f"，p_low={float(p_l):.4f}"
+                        if sanity_status == "fail" and p_l is not None
+                        else (f"，p_up={float(p_u):.4f}" if p_u is not None else "")
+                    )
+                )
+                align_sub = f"同行层级对齐度 {conc_pct:.0f}%（D={d_val:+.2f}，{pair_s}{extra_s}）"
             else:
                 pair_s = (
                     f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']}, {tied_cnt} ties"
                     if tied_cnt > 0
                     else f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} pairs"
                 )
-                exp_s = f", venue-noise expectation ~{float(exp_c)*100:.0f}%" if exp_c else ""
-                align_sub = f"Peer Alignment {conc_pct:.0f}% (D={d_val:+.2f}, {pair_s}{exp_s})"
+                extra_s = (
+                    f", venue-noise expectation ~{float(exp_c)*100:.0f}%"
+                    if exp_c
+                    else (
+                        f", perm p_lower={float(p_l):.4f}"
+                        if sanity_status == "fail" and p_l is not None
+                        else (f", perm p_upper={float(p_u):.4f}" if p_u is not None else "")
+                    )
+                )
+                align_sub = f"Peer Alignment {conc_pct:.0f}% (D={d_val:+.2f}, {pair_s}{extra_s})"
         elif sanity:
             align_sub = (
                 "同行层级对齐度：未验证（参考池层级对比不足）"
@@ -1314,7 +1344,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "verdict_eye": "综合定位",
             "prob_eye": "录用概率",
             "range_lbl": "90% 置信区间：",
-            "ss_lbl": "单次抽签：",
+            "ss_lbl": "Borda 均分：" if is_borda else "单次抽签：",
             "venue_avg_lbl": "历史录用率：",
             "profile_h2": "多维度同行站位",
             "profile_sub": f"{vm['k_refs']} 篇往年录用同行",
@@ -1343,7 +1373,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "verdict_eye": "Standing Verdict",
             "prob_eye": "Acceptance Probability",
             "range_lbl": "90% range: ",
-            "ss_lbl": "Single-shot odds: ",
+            "ss_lbl": "Borda mean: " if is_borda else "Single-shot odds: ",
             "venue_avg_lbl": "Venue avg: ",
             "profile_h2": "Peer-Anchored Profile",
             "profile_sub": f"{vm['k_refs']} accepted peers",
@@ -1885,7 +1915,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         <div class="prob-display">{p_main:.1f}%</div>
         <div class="prob-meta">
           {txt['range_lbl']}<strong>{lo_main:.1f}%–{hi_main:.1f}%</strong><br/>
-          {txt['ss_lbl']}<strong>{p_ss:.1f}%</strong> &nbsp;·&nbsp; {txt['venue_avg_lbl']}{pi_pct:.1f}%
+          {txt['ss_lbl']}<strong>{f"{borda_m:.3f}" if is_borda else f"{p_ss:.1f}%"}</strong> &nbsp;·&nbsp; {txt['venue_avg_lbl']}{pi_pct:.1f}%
         </div>
       </div>
       {stage2_card_html}
@@ -2053,7 +2083,12 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax.plot([4.55, 4.55], [7.88, 8.82], color=INK["rule"], linewidth=0.9)
         ax.text(4.82, 8.74, "ACCEPTANCE PROBABILITY", fontsize=8, fontweight="bold", color=INK["light"])
         ax.text(4.82, 8.15, f"{vm['p_main']*100:.1f}%", fontsize=30, fontweight="bold", color=INK["black"])
-        ax.text(4.82, 7.82, f"90% range: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Single-shot: {vm['p_ss']*100:.1f}%", fontsize=8.4, color=INK["muted"])
+        sub_prob_line = (
+            f"90% CI: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Borda: {vm['borda_mean']:.3f}"
+            if vm.get("is_borda")
+            else f"90% range: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Single-shot: {vm['p_ss']*100:.1f}%"
+        )
+        ax.text(4.82, 7.82, sub_prob_line, fontsize=8.4, color=INK["muted"])
         ax.plot([0.95, 7.55], [7.55, 7.55], color=INK["rule_soft"], linewidth=0.8)
 
         summary = textwrap.fill(

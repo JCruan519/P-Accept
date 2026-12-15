@@ -7,14 +7,16 @@ for controlled comparisons and Experiment 1 / Experiment 3 ablations.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
-import random
 from dataclasses import asdict, dataclass, field
-from typing import Any
+import hashlib
+import math
+import random
+from typing import Any, Sequence
 
 import numpy as np
 
 from p_accept.blind import _strip_terminal_sections
+from p_accept.calibration import MinMarginalScreener, ScreeningCertificate
 from p_accept.dossier import TechnicalDossier
 from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore
 from p_accept.evaluators.subagent import SubagentTasksPending
@@ -243,6 +245,39 @@ MY MANUSCRIPT:
 """
 
 
+@dataclass(frozen=True)
+class SymmetricBordaResult:
+    """Permutation-minimax symmetric Borda summary over D dimensions and discrete bin grid."""
+
+    mean_score: float
+    bin_num: int
+    bin_denom: int
+    dim_values: tuple[float, ...]
+
+
+def compute_symmetric_borda(
+    dim_percentiles: dict[str, float],
+    *,
+    dims: Sequence[str] = DIMENSIONS_V2,
+    k_refs: int = 10,
+    n_perms: int = 3,
+) -> SymmetricBordaResult:
+    """Compute equal-mean symmetric Borda score m = (1/D) sum r_d and exact integer bin k in [0, DKM]."""
+    active = tuple(d for d in dims if d in dim_percentiles)
+    if not active:
+        raise ValueError("dim_percentiles must contain at least one valid dimension.")
+    vals = tuple(float(dim_percentiles[d]) for d in active)
+    raw_mean = float(sum(vals) / len(vals))
+    denom = max(1, len(active) * max(1, int(k_refs)) * max(1, int(n_perms)))
+    bin_num = max(0, min(denom, int(round(raw_mean * denom))))
+    return SymmetricBordaResult(
+        mean_score=bin_num / float(denom),
+        bin_num=bin_num,
+        bin_denom=denom,
+        dim_values=vals,
+    )
+
+
 @dataclass
 class ComparativeRankResult:
     """Aggregated Stage B peer-anchored comparative ranking outputs for one candidate."""
@@ -253,13 +288,16 @@ class ComparativeRankResult:
     n_permutations: int
     dim_percentiles: dict[str, float]  # dim -> r_d in [0, 1]
     dim_mean_ranks: dict[str, float]  # dim -> 1-based mean rank in [1, K+1]
-    pl_theta_candidate: float
-    pl_margin: float  # theta_cand - mean(theta_refs)
-    rel_score_candidate: float
-    rel_score_ref_mean: float
-    rel_score_ref_std: float
-    rel_score_z: float
-    perm_std_overall: float  # std of candidate's overall percentile across M permutations
+    pl_theta_candidate: float = 0.0
+    pl_margin: float = 0.0  # theta_cand - mean(theta_refs)
+    rel_score_candidate: float = 0.0
+    rel_score_ref_mean: float = 0.0
+    rel_score_ref_std: float = 1.0
+    rel_score_z: float = 0.0
+    perm_std_overall: float = 0.0  # std of candidate's overall percentile across M permutations
+    borda_mean: float = -1.0
+    borda_bin_num: int = 0
+    borda_bin_denom: int = 180
     per_perm_overall_pct: list[float] = field(default_factory=list)
     candidate_rationales: list[str] = field(default_factory=list)
     ref_ordered_keys: list[str] = field(default_factory=list)
@@ -267,9 +305,22 @@ class ComparativeRankResult:
     ref_pl_thetas: dict[str, float] = field(default_factory=dict)
     champion_delta: float = 0.0
     veto_delta: float = 0.0
+    screening_certificate: dict[str, Any] | None = None
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     total_latency_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.borda_mean < 0.0 and self.dim_percentiles:
+            sb = compute_symmetric_borda(
+                self.dim_percentiles,
+                dims=tuple(self.dim_percentiles.keys()),
+                k_refs=self.k_refs,
+                n_perms=self.n_permutations,
+            )
+            self.borda_mean = sb.mean_score
+            self.borda_bin_num = sb.bin_num
+            self.borda_bin_denom = sb.bin_denom
 
     def feature_dict(self) -> dict[str, float]:
         return {
@@ -337,18 +388,24 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
         t_vals = [float(r.ref_pl_thetas[rk]) for r in results if getattr(r, "ref_pl_thetas", None) and rk in r.ref_pl_thetas]
         if t_vals:
             ref_pl_thetas[rk] = round(float(np.mean(t_vals)), 6)
-    if ref_mean_ranks:
-        ref_ordered_keys = sorted(ref_mean_ranks.keys(), key=lambda k: ref_mean_ranks[k])
-    elif ref_pl_thetas:
-        ref_ordered_keys = sorted(ref_pl_thetas.keys(), key=lambda k: ref_pl_thetas[k], reverse=True)
-    else:
-        ref_ordered_keys = list(results[0].ref_ordered_keys)
+    ref_ordered_keys = (
+        sorted(ref_mean_ranks.keys(), key=lambda k: (ref_mean_ranks[k], k))
+        if ref_mean_ranks
+        else (
+            sorted(ref_pl_thetas.keys(), key=lambda k: ref_pl_thetas[k], reverse=True)
+            if ref_pl_thetas
+            else list(results[0].ref_ordered_keys)
+        )
+    )
 
+    k_refs = results[0].k_refs
+    n_perms = results[0].n_permutations
+    sb = compute_symmetric_borda(dim_pcts, dims=tuple(dims), k_refs=k_refs, n_perms=n_perms)
     return ComparativeRankResult(
         candidate_key=results[0].candidate_key,
         model=" + ".join(r.model for r in results),
-        k_refs=results[0].k_refs,
-        n_permutations=results[0].n_permutations,
+        k_refs=k_refs,
+        n_permutations=n_perms,
         dim_percentiles=dim_pcts,
         dim_mean_ranks=dim_ranks,
         pl_theta_candidate=float(np.mean([r.pl_theta_candidate for r in results])),
@@ -358,6 +415,9 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
         rel_score_ref_std=float(np.mean([r.rel_score_ref_std for r in results])),
         rel_score_z=float(np.mean([r.rel_score_z for r in results])),
         perm_std_overall=float(np.mean([r.perm_std_overall for r in results])),
+        borda_mean=sb.mean_score,
+        borda_bin_num=sb.bin_num,
+        borda_bin_denom=sb.bin_denom,
         per_perm_overall_pct=[
             float(np.mean([r.per_perm_overall_pct[i] for r in results if i < len(r.per_perm_overall_pct)]))
             for i in range(max((len(r.per_perm_overall_pct) for r in results), default=0))
@@ -480,44 +540,23 @@ def _validate_stage_b_joint_payload(
     return {dim: _sanitize_ranking_list(rankings_obj.get(dim), expected_ids, strict=True) for dim in active_dims}
 
 
-def run_comparative_ranking(
-    candidate: TechnicalDossier,
-    references: list[TechnicalDossier],
-    evaluator: BaseOfflineEvaluator,
+def _build_perm_specs(
+    cohort: list[TechnicalDossier],
+    ref_keys: list[str],
     *,
-    n_permutations: int = 3,
-    seed: int = 42,
-    checkpoint: CheckpointStore | None = None,
-    prompt_version: str = "v2_forensic",
-    workers: int = 1,
-    independent_dims: bool = True,
-) -> ComparativeRankResult:
-    """Run M shuffled blind permutations of (candidate + K references) in parallel and aggregate.
-
-    When `independent_dims=True` (default), uses prefix-shared "Read -> Fork -> Ask" independent
-    aspect ranking: each permutation shares an immutable byte-identical prefix (system prompt +
-    full cohort dossiers), warms the server-side KV cache with the `overall` fork first, then
-    fans out the remaining aspect forks in parallel—preventing both cross-aspect balancing and
-    repetitive LLM prefill.
-    """
-    cohort: list[TechnicalDossier] = [candidate] + list(references)
-    n_items = len(cohort)  # index 0 is ALWAYS candidate internally; shuffled externally
-    k_refs = len(references)
-    ref_keys = [r.paper_key for r in references]
-
-    is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
-    active_dims = DIMENSIONS_V2 if is_v2_prompt else DIMENSIONS
-    sys_prompt = RANKING_V3_SYSTEM_PROMPT if is_v2_prompt else RANKING_SYSTEM_PROMPT
-    usr_template = RANKING_V3_USER_TEMPLATE if is_v2_prompt else RANKING_USER_TEMPLATE
-
-    # Pre-build deterministic permutation specifications so parallel execution is 100% order-invariant
-    perm_specs: list[dict[str, Any]] = []
+    cand_key: str,
+    n_permutations: int,
+    seed: int,
+    prompt_version: str,
+    evaluator: BaseOfflineEvaluator,
+) -> list[dict[str, Any]]:
+    n_items = len(cohort)
+    specs: list[dict[str, Any]] = []
     for perm_idx in range(n_permutations):
-        seed_material = f"{seed}:{candidate.paper_key}:{','.join(ref_keys)}:{perm_idx}"
+        seed_material = f"{seed}:{cand_key}:{','.join(ref_keys)}:{perm_idx}"
         perm_seed = int(hashlib.sha256(seed_material.encode("utf-8")).hexdigest()[:16], 16)
-        rng = random.Random(perm_seed)
         order = list(range(n_items))
-        rng.shuffle(order)
+        random.Random(perm_seed).shuffle(order)
 
         anon_to_idx: dict[str, int] = {}
         idx_to_anon: dict[int, str] = {}
@@ -544,7 +583,7 @@ def run_comparative_ranking(
             block_sha,
             perm_idx,
         )
-        perm_specs.append(
+        specs.append(
             {
                 "perm_idx": perm_idx,
                 "anon_to_idx": anon_to_idx,
@@ -556,142 +595,156 @@ def run_comparative_ranking(
                 "cache_key": cache_key,
             }
         )
+    return specs
 
-    if independent_dims:
-        # Prefix-shared "Read -> Fork -> Ask":
-        # Phase 1 (KV-cache warmup): run `overall` fork for each permutation (populates shared prefix KV cache)
-        # Phase 2 (parallel fan-out): run all remaining independent single-aspect forks against warm KV cache
-        def _run_dim_fork(task: tuple[dict[str, Any], str]) -> tuple[dict[str, Any], int, int, float]:
-            spec, dim = task
-            ck = CheckpointStore.make_key(
-                "rank_dim_fork_v1",
-                prompt_version,
-                dim,
-                *CheckpointStore.evaluator_key_parts(evaluator),
-                spec["block_sha"],
-                spec["perm_idx"],
+
+def _run_dim_fork(
+    task: tuple[dict[str, Any], str],
+    *,
+    n_items: int,
+    cand_key: str,
+    prompt_version: str,
+    evaluator: BaseOfflineEvaluator,
+    checkpoint: CheckpointStore | None,
+) -> tuple[dict[str, Any], int, int, float]:
+    spec, dim = task
+    ck = CheckpointStore.make_key(
+        "rank_dim_fork_v1",
+        prompt_version,
+        dim,
+        *CheckpointStore.evaluator_key_parts(evaluator),
+        spec["block_sha"],
+        spec["perm_idx"],
+    )
+    cached = checkpoint.get(ck) if checkpoint is not None else None
+    if cached is not None and isinstance(cached.get("parsed"), dict):
+        try:
+            _validate_stage_b_fork_payload(cached["parsed"], dim, spec["anon_ids"])
+            return (
+                cached["parsed"],
+                int(cached.get("prompt_tokens", 0)),
+                int(cached.get("completion_tokens", 0)),
+                float(cached.get("latency_s", 0.0)),
             )
-            cached = checkpoint.get(ck) if checkpoint is not None else None
-            if cached is not None and isinstance(cached.get("parsed"), dict):
-                try:
-                    _validate_stage_b_fork_payload(cached["parsed"], dim, spec["anon_ids"])
-                    return (
-                        cached["parsed"],
-                        int(cached.get("prompt_tokens", 0)),
-                        int(cached.get("completion_tokens", 0)),
-                        float(cached.get("latency_s", 0.0)),
-                    )
-                except ValueError:
-                    pass
-            if dim == "overall":
-                suffix = RANKING_FORK_OVERALL_SUFFIX.format(
-                    n_papers=n_items,
-                    rubric=DIM_RUBRICS["overall"],
-                )
-                max_tok = 1600
-            else:
-                suffix = RANKING_FORK_DIM_SUFFIX.format(
-                    n_papers=n_items,
-                    dim=dim,
-                    dim_upper=dim.upper(),
-                    rubric=DIM_RUBRICS.get(dim, dim),
-                )
-                max_tok = 400
-            user_prompt = spec["shared_prefix"] + suffix
-            if getattr(evaluator, "is_host_subagent", False):
-                evaluator.queue_task(
-                    cache_key=ck,
-                    stage="stage_b",
-                    result_field="parsed",
-                    system_prompt=RANKING_FORK_SYSTEM_PROMPT,
-                    user_prompt=user_prompt,
-                    max_tokens=max_tok,
-                    record_template={
-                        "perm_idx": spec["perm_idx"],
-                        "dim": dim,
-                        "expected_ids": list(spec["anon_ids"]),
-                        "model": f"{evaluator.provider}:{evaluator.model}",
-                    },
-                )
-                return {}, 0, 0, 0.0
-            last_val_err: Exception | None = None
-            resp = None
-            parsed_res: dict[str, Any] = {}
-            for _attempt in range(2):
-                resp = evaluator.complete_json(
-                    RANKING_FORK_SYSTEM_PROMPT,
-                    user_prompt,
-                    temperature=0.0,
-                    max_tokens=max_tok,
-                )
-                parsed_res = resp.parsed or {}
-                try:
-                    _validate_stage_b_fork_payload(parsed_res, dim, spec["anon_ids"])
-                    last_val_err = None
-                    break
-                except ValueError as exc:
-                    last_val_err = exc
-            if last_val_err is not None:
-                raise ValueError(
-                    f"Stage B '{dim}' fork failed schema validation for permutation {spec['perm_idx']}: {last_val_err}"
-                ) from last_val_err
-            assert resp is not None
-            if checkpoint is not None:
-                checkpoint.put(
-                    ck,
-                    {
-                        "candidate_key": candidate.paper_key,
-                        "perm_idx": spec["perm_idx"],
-                        "dim": dim,
-                        "candidate_anon_id": spec["idx_to_anon"][0],
-                        "model": f"{evaluator.provider}:{evaluator.model}",
-                        "parsed": parsed_res,
-                        "prompt_tokens": resp.prompt_tokens,
-                        "completion_tokens": resp.completion_tokens,
-                        "latency_s": resp.latency_s,
-                    },
-                )
-            return parsed_res, resp.prompt_tokens, resp.completion_tokens, resp.latency_s
+        except ValueError:
+            pass
 
+    if dim == "overall":
+        suffix = RANKING_FORK_OVERALL_SUFFIX.format(n_papers=n_items, rubric=DIM_RUBRICS["overall"])
+        max_tok = 1600
+    else:
+        suffix = RANKING_FORK_DIM_SUFFIX.format(
+            n_papers=n_items, dim=dim, dim_upper=dim.upper(), rubric=DIM_RUBRICS.get(dim, dim)
+        )
+        max_tok = 400
+    user_prompt = spec["shared_prefix"] + suffix
+
+    if getattr(evaluator, "is_host_subagent", False):
+        evaluator.queue_task(
+            cache_key=ck,
+            stage="stage_b",
+            result_field="parsed",
+            system_prompt=RANKING_FORK_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            max_tokens=max_tok,
+            record_template={
+                "perm_idx": spec["perm_idx"],
+                "dim": dim,
+                "expected_ids": list(spec["anon_ids"]),
+                "model": f"{evaluator.provider}:{evaluator.model}",
+            },
+        )
+        return {}, 0, 0, 0.0
+
+    last_val_err: Exception | None = None
+    resp = None
+    parsed_res: dict[str, Any] = {}
+    for _attempt in range(2):
+        resp = evaluator.complete_json(RANKING_FORK_SYSTEM_PROMPT, user_prompt, temperature=0.0, max_tokens=max_tok)
+        parsed_res = resp.parsed or {}
+        try:
+            _validate_stage_b_fork_payload(parsed_res, dim, spec["anon_ids"])
+            last_val_err = None
+            break
+        except ValueError as exc:
+            last_val_err = exc
+    if last_val_err is not None:
+        raise ValueError(
+            f"Stage B '{dim}' fork failed schema validation for permutation {spec['perm_idx']}: {last_val_err}"
+        ) from last_val_err
+    assert resp is not None
+    if checkpoint is not None:
+        checkpoint.put(
+            ck,
+            {
+                "candidate_key": cand_key,
+                "perm_idx": spec["perm_idx"],
+                "dim": dim,
+                "candidate_anon_id": spec["idx_to_anon"][0],
+                "model": f"{evaluator.provider}:{evaluator.model}",
+                "parsed": parsed_res,
+                "prompt_tokens": resp.prompt_tokens,
+                "completion_tokens": resp.completion_tokens,
+                "latency_s": resp.latency_s,
+            },
+        )
+    return parsed_res, resp.prompt_tokens, resp.completion_tokens, resp.latency_s
+
+
+def _execute_independent_dims(
+    perm_specs: list[dict[str, Any]],
+    *,
+    active_dims: tuple[str, ...],
+    n_items: int,
+    k_refs: int,
+    cand_key: str,
+    prompt_version: str,
+    evaluator: BaseOfflineEvaluator,
+    checkpoint: CheckpointStore | None,
+    workers: int,
+    screener: MinMarginalScreener | None,
+) -> tuple[list[tuple[dict[str, Any], int, int, float]], tuple[str, ...], ScreeningCertificate | None]:
+    max_w = max(1, int(workers))
+
+    def _run_batch(tasks: list[tuple[dict[str, Any], str]]) -> list[tuple[dict[str, Any], int, int, float]]:
+        def _fn(t: tuple[dict[str, Any], str]) -> tuple[dict[str, Any], int, int, float]:
+            return _run_dim_fork(
+                t,
+                n_items=n_items,
+                cand_key=cand_key,
+                prompt_version=prompt_version,
+                evaluator=evaluator,
+                checkpoint=checkpoint,
+            )
+
+        if max_w > 1 and len(tasks) > 1:
+            with ThreadPoolExecutor(max_workers=min(max_w, len(tasks))) as ex:
+                return list(ex.map(_fn, tasks))
+        return [_fn(t) for t in tasks]
+
+    other_dims = [d for d in active_dims if d != "overall"]
+    ordered_dims = ["overall", *other_dims] if "overall" in active_dims else list(active_dims)
+
+    if screener is None:
         warmup_tasks = [(s, "overall") for s in perm_specs]
-        other_dims = [d for d in active_dims if d != "overall"]
         fanout_tasks = [(s, d) for s in perm_specs for d in other_dims]
-
-        max_w = max(1, int(workers))
         if getattr(evaluator, "supports_kv_cache", True):
-            if max_w > 1 and len(warmup_tasks) > 1:
-                with ThreadPoolExecutor(max_workers=min(max_w, len(warmup_tasks))) as ex:
-                    warmup_out = list(ex.map(_run_dim_fork, warmup_tasks))
-            else:
-                warmup_out = [_run_dim_fork(t) for t in warmup_tasks]
-
-            if max_w > 1 and len(fanout_tasks) > 1:
-                with ThreadPoolExecutor(max_workers=min(max_w, len(fanout_tasks))) as ex:
-                    fanout_out = list(ex.map(_run_dim_fork, fanout_tasks))
-            else:
-                fanout_out = [_run_dim_fork(t) for t in fanout_tasks]
+            warmup_out = _run_batch(warmup_tasks)
+            fanout_out = _run_batch(fanout_tasks)
         else:
-            all_fork_tasks = warmup_tasks + fanout_tasks
-            if max_w > 1 and len(all_fork_tasks) > 1:
-                with ThreadPoolExecutor(max_workers=min(max_w, len(all_fork_tasks))) as ex:
-                    all_out = list(ex.map(_run_dim_fork, all_fork_tasks))
-            else:
-                all_out = [_run_dim_fork(t) for t in all_fork_tasks]
+            all_out = _run_batch(warmup_tasks + fanout_tasks)
             warmup_out = all_out[: len(warmup_tasks)]
             fanout_out = all_out[len(warmup_tasks) :]
 
         if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
             raise SubagentTasksPending("stage_b", evaluator.consume_pending_tasks())
 
-        # Reassemble per-permutation unified parsed dicts matching joint schema
-        fanout_map: dict[tuple[int, str], tuple[dict[str, Any], int, int, float]] = {}
-        for (sp, d), out_tuple in zip(fanout_tasks, fanout_out):
-            fanout_map[(sp["perm_idx"], d)] = out_tuple
-
-        perm_outputs: list[tuple[dict[str, Any], int, int, float]] = []
+        fanout_map = {(sp["perm_idx"], d): out for (sp, d), out in zip(fanout_tasks, fanout_out)}
+        merged_outputs: list[tuple[dict[str, Any], int, int, float]] = []
         for sp, (ov_parsed, pt, ct, lat) in zip(perm_specs, warmup_out):
-            ov_list = ov_parsed.get("ranking") or (ov_parsed.get("rankings") or {}).get("overall")
-            rankings_dict: dict[str, Any] = {"overall": ov_list}
+            rankings_dict: dict[str, Any] = {
+                "overall": ov_parsed.get("ranking") or (ov_parsed.get("rankings") or {}).get("overall")
+            }
             tot_pt, tot_ct, tot_lat = pt, ct, lat
             for d in other_dims:
                 dp, dpt, dct, dlat = fanout_map[(sp["perm_idx"], d)]
@@ -699,97 +752,234 @@ def run_comparative_ranking(
                 tot_pt += dpt
                 tot_ct += dct
                 tot_lat += dlat
-            merged = {
-                "rankings": rankings_dict,
-                "relative_scores": ov_parsed.get("relative_scores") or {},
-                "brief_rationales": ov_parsed.get("brief_rationales") or {},
-            }
-            perm_outputs.append((merged, tot_pt, tot_ct, tot_lat))
-    else:
-        def _run_one_perm(spec: dict[str, Any]) -> tuple[dict[str, Any], int, int, float]:
-            ck = spec["cache_key"]
-            cached = checkpoint.get(ck) if checkpoint is not None else None
-            if cached is not None and isinstance(cached.get("parsed"), dict):
-                try:
-                    _validate_stage_b_joint_payload(cached["parsed"], active_dims, spec["anon_ids"])
-                    return (
-                        cached["parsed"],
-                        int(cached.get("prompt_tokens", 0)),
-                        int(cached.get("completion_tokens", 0)),
-                        float(cached.get("latency_s", 0.0)),
-                    )
-                except ValueError:
-                    pass
-            user_prompt = usr_template.format(
-                n_papers=n_items,
-                id_list_str=", ".join(spec["anon_ids"]),
-                dossiers_block=spec["dossiers_block"],
-            )
-            if getattr(evaluator, "is_host_subagent", False):
-                evaluator.queue_task(
-                    cache_key=ck,
-                    stage="stage_b",
-                    result_field="parsed",
-                    system_prompt=sys_prompt,
-                    user_prompt=user_prompt,
-                    max_tokens=2400 if is_v2_prompt else 2048,
-                    record_template={
-                        "perm_idx": spec["perm_idx"],
-                        "expected_ids": list(spec["anon_ids"]),
-                        "active_dims": list(active_dims),
-                        "model": f"{evaluator.provider}:{evaluator.model}",
-                    },
-                )
-                return {}, 0, 0, 0.0
-            last_val_err: Exception | None = None
-            resp = None
-            parsed_res: dict[str, Any] = {}
-            for _attempt in range(2):
-                resp = evaluator.complete_json(
-                    sys_prompt,
-                    user_prompt,
-                    temperature=0.0,
-                    max_tokens=2400 if is_v2_prompt else 2048,
-                )
-                parsed_res = resp.parsed or {}
-                try:
-                    _validate_stage_b_joint_payload(parsed_res, active_dims, spec["anon_ids"])
-                    last_val_err = None
-                    break
-                except ValueError as exc:
-                    last_val_err = exc
-            if last_val_err is not None:
-                raise ValueError(
-                    f"Stage B joint ranking failed schema validation for permutation {spec['perm_idx']}: {last_val_err}"
-                ) from last_val_err
-            assert resp is not None
-            if checkpoint is not None:
-                checkpoint.put(
-                    ck,
+            merged_outputs.append(
+                (
                     {
-                        "candidate_key": candidate.paper_key,
-                        "perm_idx": spec["perm_idx"],
-                        "candidate_anon_id": spec["idx_to_anon"][0],
-                        "model": f"{evaluator.provider}:{evaluator.model}",
-                        "parsed": parsed_res,
-                        "prompt_tokens": resp.prompt_tokens,
-                        "completion_tokens": resp.completion_tokens,
-                        "latency_s": resp.latency_s,
+                        "rankings": rankings_dict,
+                        "relative_scores": ov_parsed.get("relative_scores") or {},
+                        "brief_rationales": ov_parsed.get("brief_rationales") or {},
                     },
+                    tot_pt,
+                    tot_ct,
+                    tot_lat,
                 )
-            return parsed_res, resp.prompt_tokens, resp.completion_tokens, resp.latency_s
+            )
+        return merged_outputs, tuple(active_dims), None
 
-        max_w = min(max(1, int(workers)), max(1, n_permutations))
-        if max_w > 1 and n_permutations > 1:
-            with ThreadPoolExecutor(max_workers=max_w) as ex:
-                perm_outputs = list(ex.map(_run_one_perm, perm_specs))
-        else:
-            perm_outputs = [_run_one_perm(s) for s in perm_specs]
+    # Anytime sequential-aspect execution with certified min-marginal early exit.
+    dim_outputs: dict[str, list[tuple[dict[str, Any], int, int, float]]] = {}
+    evaluated_dims: list[str] = []
+    observed_r: list[float] = []
+    cert: ScreeningCertificate | None = None
+    for dim in ordered_dims:
+        out_d = _run_batch([(s, dim) for s in perm_specs])
         if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
             raise SubagentTasksPending("stage_b", evaluator.consume_pending_tasks())
+        dim_outputs[dim] = out_d
+        evaluated_dims.append(dim)
+
+        ranks_cand: list[int] = []
+        for sp, (parsed_d, _, _, _) in zip(perm_specs, out_d):
+            raw_list = parsed_d.get("ranking") or (parsed_d.get("rankings") or {}).get(dim)
+            cleaned = _sanitize_ranking_list(raw_list, sp["anon_ids"], strict=True)
+            cand_aid = sp["idx_to_anon"][0]
+            ranks_cand.append(cleaned.index(cand_aid) + 1)
+        mean_r = float(np.mean(ranks_cand))
+        observed_r.append(float(1.0 - (mean_r - 1.0) / max(k_refs, 1)))
+        cert = screener.evaluate_prefix(observed_r, len(ordered_dims))
+        if cert.can_stop:
+            break
+
+    eval_tuple = tuple(d for d in active_dims if d in evaluated_dims)
+    merged_outputs = []
+    for perm_i, _sp in enumerate(perm_specs):
+        rankings_dict = {}
+        tot_pt, tot_ct, tot_lat = 0, 0, 0.0
+        ov_parsed = {}
+        for d in eval_tuple:
+            parsed_d, pt, ct, lat = dim_outputs[d][perm_i]
+            rankings_dict[d] = parsed_d.get("ranking") or (parsed_d.get("rankings") or {}).get(d)
+            tot_pt += pt
+            tot_ct += ct
+            tot_lat += lat
+            if d == "overall":
+                ov_parsed = parsed_d
+        merged_outputs.append(
+            (
+                {
+                    "rankings": rankings_dict,
+                    "relative_scores": ov_parsed.get("relative_scores") or {},
+                    "brief_rationales": ov_parsed.get("brief_rationales") or {},
+                },
+                tot_pt,
+                tot_ct,
+                tot_lat,
+            )
+        )
+    return merged_outputs, eval_tuple, cert
+
+
+def _execute_joint_dims(
+    perm_specs: list[dict[str, Any]],
+    *,
+    active_dims: tuple[str, ...],
+    n_items: int,
+    cand_key: str,
+    prompt_version: str,
+    evaluator: BaseOfflineEvaluator,
+    checkpoint: CheckpointStore | None,
+    workers: int,
+) -> list[tuple[dict[str, Any], int, int, float]]:
+    is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
+    sys_prompt = RANKING_V3_SYSTEM_PROMPT if is_v2_prompt else RANKING_SYSTEM_PROMPT
+    usr_template = RANKING_V3_USER_TEMPLATE if is_v2_prompt else RANKING_USER_TEMPLATE
+    max_tok = 2400 if is_v2_prompt else 2048
+
+    def _run_one(spec: dict[str, Any]) -> tuple[dict[str, Any], int, int, float]:
+        ck = spec["cache_key"]
+        cached = checkpoint.get(ck) if checkpoint is not None else None
+        if cached is not None and isinstance(cached.get("parsed"), dict):
+            try:
+                _validate_stage_b_joint_payload(cached["parsed"], active_dims, spec["anon_ids"])
+                return (
+                    cached["parsed"],
+                    int(cached.get("prompt_tokens", 0)),
+                    int(cached.get("completion_tokens", 0)),
+                    float(cached.get("latency_s", 0.0)),
+                )
+            except ValueError:
+                pass
+        user_prompt = usr_template.format(
+            n_papers=n_items,
+            id_list_str=", ".join(spec["anon_ids"]),
+            dossiers_block=spec["dossiers_block"],
+        )
+        if getattr(evaluator, "is_host_subagent", False):
+            evaluator.queue_task(
+                cache_key=ck,
+                stage="stage_b",
+                result_field="parsed",
+                system_prompt=sys_prompt,
+                user_prompt=user_prompt,
+                max_tokens=max_tok,
+                record_template={
+                    "perm_idx": spec["perm_idx"],
+                    "expected_ids": list(spec["anon_ids"]),
+                    "active_dims": list(active_dims),
+                    "model": f"{evaluator.provider}:{evaluator.model}",
+                },
+            )
+            return {}, 0, 0, 0.0
+
+        last_val_err: Exception | None = None
+        resp = None
+        parsed_res: dict[str, Any] = {}
+        for _attempt in range(2):
+            resp = evaluator.complete_json(sys_prompt, user_prompt, temperature=0.0, max_tokens=max_tok)
+            parsed_res = resp.parsed or {}
+            try:
+                _validate_stage_b_joint_payload(parsed_res, active_dims, spec["anon_ids"])
+                last_val_err = None
+                break
+            except ValueError as exc:
+                last_val_err = exc
+        if last_val_err is not None:
+            raise ValueError(
+                f"Stage B joint ranking failed schema validation for permutation {spec['perm_idx']}: {last_val_err}"
+            ) from last_val_err
+        assert resp is not None
+        if checkpoint is not None:
+            checkpoint.put(
+                ck,
+                {
+                    "candidate_key": cand_key,
+                    "perm_idx": spec["perm_idx"],
+                    "candidate_anon_id": spec["idx_to_anon"][0],
+                    "model": f"{evaluator.provider}:{evaluator.model}",
+                    "parsed": parsed_res,
+                    "prompt_tokens": resp.prompt_tokens,
+                    "completion_tokens": resp.completion_tokens,
+                    "latency_s": resp.latency_s,
+                },
+            )
+        return parsed_res, resp.prompt_tokens, resp.completion_tokens, resp.latency_s
+
+    max_w = min(max(1, int(workers)), max(1, len(perm_specs)))
+    if max_w > 1 and len(perm_specs) > 1:
+        with ThreadPoolExecutor(max_workers=max_w) as ex:
+            outputs = list(ex.map(_run_one, perm_specs))
+    else:
+        outputs = [_run_one(s) for s in perm_specs]
+    if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
+        raise SubagentTasksPending("stage_b", evaluator.consume_pending_tasks())
+    return outputs
+
+
+def run_comparative_ranking(
+    candidate: TechnicalDossier,
+    references: list[TechnicalDossier],
+    evaluator: BaseOfflineEvaluator,
+    *,
+    n_permutations: int = 3,
+    seed: int = 42,
+    checkpoint: CheckpointStore | None = None,
+    prompt_version: str = "v2_forensic",
+    workers: int = 1,
+    independent_dims: bool = True,
+    screener: MinMarginalScreener | None = None,
+) -> ComparativeRankResult:
+    """Run M shuffled blind permutations of (candidate + K references) in parallel and aggregate.
+
+    Computes both Plackett-Luce features (for weighted calibration) and permutation-minimax
+    symmetric Borda sufficient statistics (plus optional B-TreeWM min-marginal early stopping).
+    """
+    cohort: list[TechnicalDossier] = [candidate] + list(references)
+    n_items = len(cohort)  # index 0 is ALWAYS candidate internally; shuffled externally
+    k_refs = len(references)
+    ref_keys = [r.paper_key for r in references]
+
+    is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
+    requested_dims = DIMENSIONS_V2 if is_v2_prompt else DIMENSIONS
+
+    perm_specs = _build_perm_specs(
+        cohort,
+        ref_keys,
+        cand_key=candidate.paper_key,
+        n_permutations=n_permutations,
+        seed=seed,
+        prompt_version=prompt_version,
+        evaluator=evaluator,
+    )
+
+    cert: ScreeningCertificate | None = None
+    if independent_dims:
+        perm_outputs, eval_dims, cert = _execute_independent_dims(
+            perm_specs,
+            active_dims=requested_dims,
+            n_items=n_items,
+            k_refs=k_refs,
+            cand_key=candidate.paper_key,
+            prompt_version=prompt_version,
+            evaluator=evaluator,
+            checkpoint=checkpoint,
+            workers=workers,
+            screener=screener,
+        )
+    else:
+        perm_outputs = _execute_joint_dims(
+            perm_specs,
+            active_dims=requested_dims,
+            n_items=n_items,
+            cand_key=candidate.paper_key,
+            prompt_version=prompt_version,
+            evaluator=evaluator,
+            checkpoint=checkpoint,
+            workers=workers,
+        )
+        eval_dims = requested_dims
 
     # Store per-dimension rankings in internal item indices [0..n_items-1]
-    dim_rankings_idx: dict[str, list[list[int]]] = {d: [] for d in active_dims}
+    dim_rankings_idx: dict[str, list[list[int]]] = {d: [] for d in eval_dims}
     all_pl_rankings: list[list[int]] = []
     cand_rel_scores: list[float] = []
     ref_rel_scores_all: list[list[float]] = []
@@ -808,7 +998,7 @@ def run_comparative_ranking(
         total_lat += lat
 
         rankings_obj = parsed.get("rankings") or {}
-        for dim in active_dims:
+        for dim in eval_dims:
             cleaned_aids = _sanitize_ranking_list(rankings_obj.get(dim), anon_ids, strict=True)
             idx_rank = [anon_to_idx[a] for a in cleaned_aids]
             dim_rankings_idx[dim].append(idx_rank)
@@ -844,32 +1034,42 @@ def run_comparative_ranking(
     # Aggregate mean rank and normalized rank percentile per dimension
     dim_mean_ranks: dict[str, float] = {}
     dim_percentiles: dict[str, float] = {}
-    for dim in active_dims:
+    for dim in eval_dims:
         ranks = [r.index(0) + 1 for r in dim_rankings_idx[dim]]
         mean_r = float(np.mean(ranks))
         dim_mean_ranks[dim] = mean_r
         dim_percentiles[dim] = float(1.0 - (mean_r - 1.0) / max(k_refs, 1))
 
-    # Use the same mix of overall and core-dimension rankings for each permutation.
+    # Plackett-Luce log-strength (guarded when early stopping halted before all dims)
     pl_inputs = list(all_pl_rankings)
     fourth_dim = "veto_resistance" if is_v2_prompt else "clarity"
     for dim in ("novelty", "methodology", "experiments", fourth_dim):
-        pl_inputs.extend(dim_rankings_idx[dim])
-    theta = fit_plackett_luce(pl_inputs, n_items=n_items)
-    pl_theta_cand = float(theta[0])
-    pl_margin = float(theta[0] - np.mean(theta[1:])) if k_refs > 0 else 0.0
-    ref_order_idx = sorted(range(1, n_items), key=lambda i: float(theta[i]), reverse=True)
-    ref_ordered_keys = [references[i - 1].paper_key for i in ref_order_idx]
+        if dim in dim_rankings_idx:
+            pl_inputs.extend(dim_rankings_idx[dim])
+    if pl_inputs:
+        theta = fit_plackett_luce(pl_inputs, n_items=n_items)
+        pl_theta_cand = float(theta[0])
+        pl_margin = float(theta[0] - np.mean(theta[1:])) if k_refs > 0 else 0.0
+        ref_pl_thetas = {
+            references[i - 1].paper_key: round(float(theta[i]), 6)
+            for i in range(1, n_items)
+        }
+    else:
+        pl_theta_cand = 0.0
+        pl_margin = 0.0
+        ref_pl_thetas = {}
+
+    # Order reference peers deterministically by blind overall mean rank ascending (tie-broken by key).
+    ref_rank_source = dim_rankings_idx.get("overall") or next(iter(dim_rankings_idx.values()))
     ref_mean_ranks_overall = {
         references[i - 1].paper_key: round(
-            float(np.mean([rk.index(i) + 1 for rk in dim_rankings_idx["overall"]])), 3
+            float(np.mean([rk.index(i) + 1 for rk in ref_rank_source])), 3
         )
         for i in range(1, n_items)
     }
-    ref_pl_thetas = {
-        references[i - 1].paper_key: round(float(theta[i]), 6)
-        for i in range(1, n_items)
-    }
+    ref_ordered_keys = sorted(ref_mean_ranks_overall.keys(), key=lambda k: (ref_mean_ranks_overall[k], k))
+
+    sb = compute_symmetric_borda(dim_percentiles, dims=eval_dims, k_refs=k_refs, n_perms=n_permutations)
 
     # Peer-anchored Stage A champion & veto deltas (model-bias invariant)
     cand_champ = candidate.champion_score()
@@ -903,6 +1103,9 @@ def run_comparative_ranking(
         rel_score_ref_std=rel_ref_std,
         rel_score_z=rel_z,
         perm_std_overall=perm_std,
+        borda_mean=sb.mean_score,
+        borda_bin_num=sb.bin_num,
+        borda_bin_denom=sb.bin_denom,
         per_perm_overall_pct=per_perm_overall_pct,
         candidate_rationales=cand_rationales,
         ref_ordered_keys=ref_ordered_keys,
@@ -910,6 +1113,7 @@ def run_comparative_ranking(
         ref_pl_thetas=ref_pl_thetas,
         champion_delta=champion_delta,
         veto_delta=veto_delta,
+        screening_certificate=asdict(cert) if cert is not None else None,
         total_prompt_tokens=total_pt,
         total_completion_tokens=total_ct,
         total_latency_s=round(total_lat, 3),
@@ -1035,9 +1239,118 @@ def _head_tail_excerpt(blind_text: str, head_chars: int = 24000, tail_chars: int
     )
 
 
+def select_pairwise_anchors(
+    ref_keys: Sequence[str],
+    ref_blind_map: dict[str, str],
+    *,
+    n_anchors: int = 3,
+    seed: int = 42,
+) -> list[tuple[str, str]]:
+    """Select `n_anchors` peers by deterministic SRSWOR without stratification or replacement."""
+    eligible = [k for k in ref_keys if k in ref_blind_map]
+    if not eligible:
+        eligible = list(ref_blind_map.keys())
+    if len(eligible) <= n_anchors:
+        return [(k, ref_blind_map[k]) for k in eligible]
+    picked = random.Random(int(seed)).sample(eligible, int(n_anchors))
+    return [(k, ref_blind_map[k]) for k in picked]
+
+
+def exact_hypergeometric_ci(
+    u_sample: Sequence[float],
+    k_refs: int,
+    *,
+    alpha: float = 0.10,
+) -> dict[str, Any]:
+    """Exact non-asymptotic (1 - alpha) CI inverting the trinomial multivariate hypergeometric test.
+
+    Outcomes in `u_sample` must lie in {0.0, 0.5, 1.0}. Enumerates all C(K + 2, 2) population
+    compositions (N_0, N_half, N_1) exactly via integer numerator 2 * n_1 + n_half.
+    """
+    a = len(u_sample)
+    cap_k = int(k_refs)
+    if a <= 0 or a > cap_k:
+        raise ValueError(f"Invalid SRSWOR sample size a={a} for K={cap_k}.")
+
+    n0 = nh = n1 = 0
+    for val in u_sample:
+        v2 = int(round(2.0 * float(val)))
+        if v2 == 0:
+            n0 += 1
+        elif v2 == 1:
+            nh += 1
+        elif v2 == 2:
+            n1 += 1
+        else:
+            raise ValueError(f"Expected outcome in {{0.0, 0.5, 1.0}}, got {val}.")
+
+    obs_num = 2 * n1 + nh
+    q_hat = obs_num / float(2 * a)
+    sample_triples = [
+        (s0, sh, a - s0 - sh, 2 * (a - s0 - sh) + sh)
+        for s0 in range(a + 1)
+        for sh in range(a - s0 + 1)
+    ]
+
+    denom_comb = math.comb(cap_k, a)
+    accepted_q: list[float] = []
+    half_alpha = 0.5 * float(alpha)
+
+    for pop0 in range(cap_k + 1):
+        for pop_h in range(cap_k - pop0 + 1):
+            pop1 = cap_k - pop0 - pop_h
+            if pop0 < n0 or pop_h < nh or pop1 < n1:
+                continue
+            p_le = p_ge = 0.0
+            for s0, sh, s1, s_num in sample_triples:
+                if s0 > pop0 or sh > pop_h or s1 > pop1:
+                    continue
+                prob = (math.comb(pop0, s0) * math.comb(pop_h, sh) * math.comb(pop1, s1)) / denom_comb
+                if s_num <= obs_num:
+                    p_le += prob
+                if s_num >= obs_num:
+                    p_ge += prob
+            if p_le > half_alpha - 1e-15 and p_ge > half_alpha - 1e-15:
+                accepted_q.append((2 * pop1 + pop_h) / float(2 * cap_k))
+
+    return {
+        "q_hat": q_hat,
+        "ci_low": float(min(accepted_q)) if accepted_q else q_hat,
+        "ci_high": float(max(accepted_q)) if accepted_q else q_hat,
+        "n_accepted_states": len(accepted_q),
+        "n_total_states": (cap_k + 2) * (cap_k + 1) // 2,
+        "obs_counts": (n0, nh, n1),
+    }
+
+
+def summarize_stage_c(
+    u_sample: Sequence[float],
+    k_refs: int,
+    *,
+    alpha: float = 0.10,
+) -> dict[str, Any]:
+    """Compute minimax SRSWOR direct mean, unbiased finite-population variance, and exact hypergeometric CI."""
+    u = np.asarray(u_sample, dtype=float)
+    a = len(u)
+    eff_k = max(a, int(k_refs))
+    if a == 0:
+        return {
+            "q_hat": 0.0,
+            "var_hat": 0.0,
+            "ci_low": 0.0,
+            "ci_high": 1.0,
+            "n_accepted_states": 0,
+            "n_total_states": 0,
+        }
+    q_hat = float(np.mean(u))
+    var_hat = ((1.0 - a / float(eff_k)) * float(np.var(u, ddof=1)) / float(a)) if (a > 1 and eff_k > a) else 0.0
+    ci = exact_hypergeometric_ci(u, eff_k, alpha=alpha)
+    return {**ci, "q_hat": q_hat, "var_hat": float(var_hat)}
+
+
 @dataclass
 class DirectPairwiseResult:
-    """Aggregated direct full-paper Advocate+Skeptic pairwise verification against K_anchor accepted peers."""
+    """Aggregated direct full-paper Advocate+Skeptic pairwise verification against SRSWOR anchors."""
 
     candidate_key: str
     model: str
@@ -1048,6 +1361,11 @@ class DirectPairwiseResult:
     anchor_details: list[dict[str, Any]] = field(default_factory=list)
     bidirectional: bool = True
     swap_consistency_rate: float = 1.0
+    k_refs: int = 10
+    var_hat: float | None = None
+    ci_low: float | None = None
+    ci_high: float | None = None
+    ci_alpha: float = 0.10
     total_latency_s: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
@@ -1065,7 +1383,9 @@ def run_direct_pairwise_verification(
     prompt_version: str = "v5_pw_mainbody",
     bidirectional: bool = True,
     workers: int = 1,
-    strict: bool = False,
+    strict: bool = True,
+    k_refs: int | None = None,
+    ci_alpha: float = 0.10,
 ) -> DirectPairwiseResult:
     """Run parallel, position-debiased head-to-head Advocate+Skeptic duels against anchor peers.
 
@@ -1210,7 +1530,7 @@ def run_direct_pairwise_verification(
         grouped.setdefault(job["anchor_idx"], []).append((job, parsed, lat))
         total_lat += lat
 
-    win_credits = 0.0
+    u_vals: list[float] = []
     consistent_cnt = 0
     margins: list[float] = []
     details: list[dict[str, Any]] = []
@@ -1228,12 +1548,11 @@ def run_direct_pairwise_verification(
             if consistent:
                 consistent_cnt += 1
                 outcome = "WIN" if won_ab else "LOSS"
-                cand_won: bool | str = won_ab
-                win_credits += 1.0 if won_ab else 0.0
+                u_j = 1.0 if won_ab else 0.0
             else:
                 outcome = "TIE"
-                cand_won = False
-                win_credits += 0.5
+                u_j = 0.5
+            u_vals.append(u_j)
             margins.append(cand_margin)
             details.append(
                 {
@@ -1255,7 +1574,7 @@ def run_direct_pairwise_verification(
             c_is_a = bool(job0["cand_is_a"])
             c_won, c_margin = _parse_signed(p0, c_is_a)
             consistent_cnt += 1
-            win_credits += 1.0 if c_won else 0.0
+            u_vals.append(1.0 if c_won else 0.0)
             margins.append(c_margin)
             details.append(
                 {
@@ -1272,17 +1591,24 @@ def run_direct_pairwise_verification(
                 }
             )
 
-    n_a = max(len(anchor_refs), 1)
+    n_a = len(anchor_refs)
+    eff_k = max(len(u_vals), int(k_refs if k_refs is not None else max(n_a, 1)))
+    summary = summarize_stage_c(u_vals, eff_k, alpha=ci_alpha)
     return DirectPairwiseResult(
         candidate_key=candidate_key,
         model=f"{evaluator.provider}:{evaluator.model}",
-        n_anchors=len(anchor_refs),
-        pw_win_rate=float(win_credits / n_a),
+        n_anchors=n_a,
+        pw_win_rate=float(summary["q_hat"]),
         pw_margin_mean=float(np.mean(margins)) if margins else 0.0,
         anchor_keys=[rk for rk, _ in anchor_refs],
         anchor_details=details,
         bidirectional=bidirectional,
-        swap_consistency_rate=float(consistent_cnt / n_a),
+        swap_consistency_rate=float(consistent_cnt / max(n_a, 1)),
+        k_refs=eff_k,
+        var_hat=float(summary["var_hat"]),
+        ci_low=float(summary["ci_low"]),
+        ci_high=float(summary["ci_high"]),
+        ci_alpha=float(ci_alpha),
         total_latency_s=round(total_lat, 3),
     )
 
@@ -1309,6 +1635,7 @@ def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPai
         return 0.0
 
     merged_details: list[dict[str, Any]] = []
+    merged_u: list[float] = []
     for rk in anchor_keys:
         ds = [m[rk] for m in by_model_key if rk in m]
         if not ds:
@@ -1318,12 +1645,16 @@ def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPai
         if avg_credit > 0.5:
             outcome = "WIN"
             cand_won = True
+            u_val = 1.0
         elif avg_credit < 0.5:
             outcome = "LOSS"
             cand_won = False
+            u_val = 0.0
         else:
             outcome = "TIE"
             cand_won = False
+            u_val = 0.5
+        merged_u.append(u_val)
 
         entry: dict[str, Any] = {
             "ref_key": rk,
@@ -1345,15 +1676,23 @@ def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPai
             )
         merged_details.append(entry)
 
+    eff_k = max([int(getattr(r, "k_refs", 10) or 10) for r in results] + [len(merged_u), 1])
+    ci_alpha = float(getattr(results[0], "ci_alpha", 0.10))
+    summary = summarize_stage_c(merged_u, eff_k, alpha=ci_alpha)
     return DirectPairwiseResult(
         candidate_key=results[0].candidate_key,
         model=" + ".join(r.model for r in results),
         n_anchors=results[0].n_anchors,
-        pw_win_rate=float(np.mean([r.pw_win_rate for r in results])),
+        pw_win_rate=float(summary["q_hat"]),
         pw_margin_mean=float(np.mean([r.pw_margin_mean for r in results])),
         anchor_keys=anchor_keys,
         anchor_details=merged_details,
         bidirectional=all(r.bidirectional for r in results),
         swap_consistency_rate=float(np.mean([r.swap_consistency_rate for r in results])),
+        k_refs=eff_k,
+        var_hat=float(summary["var_hat"]),
+        ci_low=float(summary["ci_low"]),
+        ci_high=float(summary["ci_high"]),
+        ci_alpha=ci_alpha,
         total_latency_s=round(sum(r.total_latency_s for r in results), 3),
     )

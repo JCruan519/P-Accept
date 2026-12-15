@@ -123,10 +123,12 @@ def order_margins(duel: dict[str, Any]) -> str:
 
 
 def _anchor_ranks(ref_ordered_keys: Any, anchor_keys: Any) -> str:
-    """Blind ranks of the pairwise anchors among the peers (`#2 / #5 / #8` for K=10)."""
+    """Blind ranks of Stage C anchors among peers."""
     ordered = list(ref_ordered_keys or [])
-    if not anchor_keys or any(k not in ordered for k in anchor_keys):
-        return "#2 / #5 / #8"
+    if not anchor_keys:
+        return "SRSWOR"
+    if not ordered or any(k not in ordered for k in anchor_keys):
+        return ", ".join(str(k) for k in anchor_keys)
     return " / ".join(f"#{n}" for n in sorted(ordered.index(k) + 1 for k in anchor_keys))
 
 
@@ -148,9 +150,15 @@ def format_report_markdown(
     gamma = float(cal_pred.get("venue_noise_gamma", 1.0))
     noise_v, n_rev = venue_noise_info
 
-    # Primary reported P(Accept) is the de-noised Oracle Consensus Merit probability;
-    # Single-Shot committee lottery probability (p_single_shot) is shown alongside for transparency.
-    if "p_single_shot" in cal_pred:
+    is_borda = cal_pred.get("calibrator_type") == "monotone_borda"
+    if is_borda:
+        p_main_raw = float(cal_pred["p_accept"])
+        lo_main_raw = float(cal_pred.get("ci_low", p_main_raw))
+        hi_main_raw = float(cal_pred.get("ci_high", p_main_raw))
+        p_ss_raw = p_main_raw
+        ss_lo_raw = lo_main_raw
+        ss_hi_raw = hi_main_raw
+    elif "p_single_shot" in cal_pred:
         p_main_raw = float(cal_pred["p_accept"])
         lo_main_raw = float(cal_pred["ci_low"])
         hi_main_raw = float(cal_pred["ci_high"])
@@ -188,11 +196,12 @@ def format_report_markdown(
     pos = cal_pred.get("positioning") or classify_positioning(
         p_main_raw,
         pi_v,
-        p_single_shot=p_ss_raw,
-        venue_noise_ratio=noise_v,
-        venue_n_reviewers=n_rev,
+        p_single_shot=None if is_borda else p_ss_raw,
+        venue_noise_ratio=None if is_borda else noise_v,
+        venue_n_reviewers=None if is_borda else n_rev,
     )
-    pos = apply_stage2_strong_accept_gate(pos, oral_comparison)
+    if not is_borda:
+        pos = apply_stage2_strong_accept_gate(pos, oral_comparison)
     tier_idx = int(pos["tier_index"])
     tier_label = str(pos["label"])
     lift = float(pos["lift_vs_prior"])
@@ -204,9 +213,10 @@ def format_report_markdown(
         takeaway_text = f"{takeaway_text} *({veto_cap_note(pos)})*"
 
     model_label = " + ".join(f"`{m}`" for m in ensemble_models) if ensemble_models else f"`{rank_res.model}`"
+    borda_m = float(cal_pred.get("borda_mean", getattr(rank_res, "borda_mean", 0.5)))
     noise_note = (
         f" · review noise $v={noise_v:.2f}, m={n_rev:.1f}$ ($\\gamma_v={gamma:.3f}$)"
-        if (noise_v is not None and n_rev is not None)
+        if (not is_borda and noise_v is not None and n_rev is not None)
         else ""
     )
 
@@ -257,11 +267,27 @@ def format_report_markdown(
         if iso_mode == "host_subagent"
         else "Strictly blind & offline (zero web search, automated leak audit passed)"
     )
+    verdict_hdr = (
+        f"### Positioning: **{tier_label}**  |  $P(\\text{{Accept}}) = \\mathbf{{{p:.1f}\\%}}$ *(90% CI: [{lo:.1f}%, {hi:.1f}%])*  |  Symmetric Borda $m = \\mathbf{{{borda_m:.4f}}}$"
+        if is_borda
+        else f"### Positioning: **{tier_label}**  |  $P(\\text{{Accept}}) = \\mathbf{{{p:.1f}\\%}}$ *(90% CI: [{lo:.1f}%, {hi:.1f}%])*  |  Single-Shot Lottery $P_{{\\text{{1-shot}}}} = \\mathbf{{{p_ss:.1f}\\%}}$"
+    )
+    prob_rows = (
+        [
+            f"| **$P(\\text{{Accept}})$ (Calibrated Observable)** | **{p:.1f}%** *(90% CI: {lo:.1f}%–{hi:.1f}%)* | **{lift:.2f}×** the {venue} base rate ({pi_v*100:.1f}%) — monotone Firth-Jeffreys prior-odds calibration over symmetric Borda $m={borda_m:.4f}$ |",
+        ]
+        if is_borda
+        else [
+            f"| **$P(\\text{{Accept}})$ (Oracle Consensus Merit)** | **{p:.1f}%** *(90% CI: {lo:.1f}%–{hi:.1f}%)* | **{lift:.2f}×** the {venue} base rate ({pi_v*100:.1f}%) — de-noised probability of clearing the consensus bar ($s^* > \\tau^*$, removing committee lottery noise $v_v/m_v$) |",
+            f"| **Single-Shot Committee Lottery ($P_{{\\text{{1-shot}}}}$)** | **{p_ss:.1f}%** *(90% CI: {ss_lo:.1f}%–{ss_hi:.1f}%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |",
+        ]
+    )
+    strong_req_note = "" if is_borda else " & Stage 2 `>50%`"
     lines.extend(
         [
             "## Executive Verdict & Positioning",
             "",
-            f"### Positioning: **{tier_label}**  |  $P(\\text{{Accept}}) = \\mathbf{{{p:.1f}\\%}}$ *(90% CI: [{lo:.1f}%, {hi:.1f}%])*  |  Single-Shot Lottery $P_{{\\text{{1-shot}}}} = \\mathbf{{{p_ss:.1f}\\%}}$",
+            verdict_hdr,
             "",
             "```text",
             _positioning_track(tier_idx),
@@ -271,9 +297,8 @@ def format_report_markdown(
             "",
             "| Metric | Value | Interpretation |",
             "| :--- | :--- | :--- |",
-            f"| **$P(\\text{{Accept}})$ (Oracle Consensus Merit)** | **{p:.1f}%** *(90% CI: {lo:.1f}%–{hi:.1f}%)* | **{lift:.2f}×** the {venue} base rate ({pi_v*100:.1f}%) — de-noised probability of clearing the consensus bar ($s^* > \\tau^*$, removing committee lottery noise $v_v/m_v$) |",
-            f"| **Single-Shot Committee Lottery ($P_{{\\text{{1-shot}}}}$)** | **{p_ss:.1f}%** *(90% CI: {ss_lo:.1f}%–{ss_hi:.1f}%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |",
-            f"| **Positioning Tier** | **{tier_label}** (`{pos['llr_vs_prior']:+.2f}` log-odds lift) | Cutoffs at {venue}: Rej `<{cutoffs['borderline_reject']*100:.1f}%` · B-Rej `<{cutoffs['borderline_accept']*100:.1f}%` · B-Acc `<{cutoffs['accept']*100:.1f}%` · Acc `<{cutoffs['strong_accept']*100:.1f}%` · Strong `≥{cutoffs['strong_accept']*100:.1f}%` & Stage 2 `>50%` |",
+            *prob_rows,
+            f"| **Positioning Tier** | **{tier_label}** (`{pos['llr_vs_prior']:+.2f}` log-odds lift) | Cutoffs at {venue}: Rej `<{cutoffs['borderline_reject']*100:.1f}%` · B-Rej `<{cutoffs['borderline_accept']*100:.1f}%` · B-Acc `<{cutoffs['accept']*100:.1f}%` · Acc `<{cutoffs['strong_accept']*100:.1f}%` · Strong `≥{cutoffs['strong_accept']*100:.1f}%`{strong_req_note} |",
             f"| **Target Venue** | **{venue}** ($\\pi_v = {pi_v*100:.1f}\\%${noise_note}) | Benchmarked against $K = {rank_res.k_refs}$ prior-year accepted peers ($M = {rank_res.n_permutations}$ permutations) |",
             f"| **Offline Evaluator** | {model_label} | {iso_note} |",
         ]
@@ -288,6 +313,7 @@ def format_report_markdown(
     align_blk = sanity_blk.get("alignment") or (protocol_audit or {}).get("peer_alignment") or {}
     if sanity_blk or align_blk:
         st_lbl = str(sanity_blk.get("status") or ("pass" if align_blk.get("available") else "insufficient_tiers")).upper()
+        verdict = str(sanity_blk.get("verdict") or "")
         if align_blk.get("available"):
             conc = float(align_blk["concordance"])
             s_d = float(align_blk["somers_d"])
@@ -300,7 +326,9 @@ def format_report_markdown(
             exp_c = align_blk.get("expected_concordance")
             exp_txt = f" · venue-noise expectation ~`{float(exp_c)*100:.0f}%`" if exp_c else ""
             p_val = align_blk.get("p_value_lower") if st_lbl == "FAIL" else align_blk.get("p_value_upper")
-            p_txt = f" · perm `p={float(p_val):.3f}`" if p_val is not None else ""
+            perm_lbl = "exact perm" if align_blk.get("exact_permutation") else "MC perm"
+            p_txt = f" · {perm_lbl} `p={float(p_val):.4f}`" if p_val is not None else ""
+            v_txt = f" ({verdict})" if verdict else ""
             tier_ranks = align_blk.get("tier_mean_ranks") or {}
             ranks_txt = (
                 " (" + " · ".join(f"{t.title()} `#{r:.1f}`" for t, r in tier_ranks.items()) + ")"
@@ -309,12 +337,12 @@ def format_report_markdown(
             )
             lines.append(
                 f"| **Peer Alignment (Sanity Check)** | **{conc*100:.1f}%** (`D={s_d:+.2f}`, {pair_txt}) | "
-                f"Gate `{st_lbl}`{p_txt}{exp_txt}{ranks_txt} |"
+                f"Gate `{st_lbl}`{v_txt}{p_txt}{exp_txt}{ranks_txt} |"
             )
         else:
             lines.append(
                 "| **Peer Alignment (Sanity Check)** | **N/A** (insufficient tier contrast) | "
-                f"Gate `{st_lbl}`: no contrasted peer tiers (unverified) |"
+                f"Gate `{st_lbl}`: no contrasted peer tiers ({verdict or 'unverified'}) |"
             )
     if oral_comparison and oral_comparison.get("status") == "scored":
         s2_align = (oral_comparison.get("sanity_check") or {}).get("alignment") or oral_comparison.get("peer_alignment") or {}
@@ -357,6 +385,7 @@ def format_report_markdown(
         [
             "",
             f"- **Plackett-Luce Latent Margin ($\\Delta_{{PL}}$):** `{rank_res.pl_margin:+.3f}`",
+            f"- **Symmetric Borda Mean ($m$):** `{borda_m:.4f}`",
             f"- **Cohort-Anchored Relative Score Z-Score:** `{rank_res.rel_score_z:+.2f}` (candidate `{rank_res.rel_score_candidate:.2f}` vs. ref mean `{rank_res.rel_score_ref_mean:.2f}`)",
             f"- **Permutation Stability ($\\sigma_{{perm}}$):** `{rank_res.perm_std_overall:.3f}`",
         ]
@@ -371,16 +400,20 @@ def format_report_markdown(
             if getattr(pairwise_res, "bidirectional", False)
             else ""
         )
+        ci_note = ""
+        if getattr(pairwise_res, "ci_high", None) is not None and getattr(pairwise_res, "ci_low", None) is not None:
+            se = float(getattr(pairwise_res, "var_hat", 0.0) or 0.0) ** 0.5
+            ci_note = f", exact 90% hypergeometric CI `[{pairwise_res.ci_low*100:.0f}%, {pairwise_res.ci_high*100:.0f}%]`, SE `{se*100:.1f}%`"
         rec_str = f"{wins}W-{ties}T-{total_m - wins - ties}L" if ties else f"{wins} / {total_m} wins"
         lines.extend(
             [
                 "",
                 "---",
                 "",
-                "## Direct Head-to-Head Pairwise Verification (Advocate + Skeptic)",
+                "## Direct Head-to-Head Pairwise Verification (Advocate + Skeptic · SRSWOR)",
                 "",
-                f"- **Record vs. Stratified Accepted Anchors (`{_anchor_ranks(getattr(rank_res, 'ref_ordered_keys', None), getattr(pairwise_res, 'anchor_keys', None))}`):** **{rec_str}** "
-                f"(`{pairwise_res.pw_win_rate*100:.0f}%`, mean dominance margin `{pairwise_res.pw_margin_mean:+.2f}` on $[-3, +3]$){swap_note}",
+                f"- **Record vs. SRSWOR Accepted Anchors (`{_anchor_ranks(getattr(rank_res, 'ref_ordered_keys', None), getattr(pairwise_res, 'anchor_keys', None))}`):** **{rec_str}** "
+                f"(`\\hat{{Q}}_C = {pairwise_res.pw_win_rate*100:.0f}%`{ci_note}, mean dominance margin `{pairwise_res.pw_margin_mean:+.2f}` on $[-3, +3]$){swap_note}",
                 "",
                 "| Anchor Peer | Outcome | Margin | Verdict Summary |",
                 "| :--- | :---: | :---: | :--- |",
@@ -437,7 +470,7 @@ def format_report_markdown(
             ref_by_id = {str(r.get("paper_id") or ""): r for r in oral_refs}
             lines.extend(
                 [
-                    f"### Top-Tier Head-to-Head Duels (`{_anchor_ranks(oral_rk.get('ref_ordered_keys'), oral_pw.get('anchor_keys'))}` Stratified Anchors)",
+                    f"### Top-Tier Head-to-Head Duels (`{_anchor_ranks(oral_rk.get('ref_ordered_keys'), oral_pw.get('anchor_keys'))}` SRSWOR Anchors)",
                     "",
                     "| Peer | Tier | Draft first / second | Result | Mean margin |",
                     "| :--- | :---: | :---: | :---: | ---: |",

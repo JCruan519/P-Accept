@@ -54,7 +54,7 @@ Honor the user's evaluator choice. In Claude Code, Gemini/Antigravity, Cursor an
 - `ollama:<model>` — local model
 - `host:<model>` — isolated host subagents. Warn the user if the host session uses a lightweight/fast model.
 
-The shipped v2.7 calibrators (`references/calibration_weights.json` Dawes equal-weight Core6 listwise calibrator fitted on $N=200$ topic-matched ICLR 2023 papers + `references/calibration_weights_v25_pairwise_sol.json` equal-weight pairwise calibrator fitted on $N=120$ ICLR 2023 pairwise matchups) were fitted on GPT-6.2-Sol features and transfer zero-shot across models and venues.
+The shipped v2.7 calibrators (`references/calibration_weights.json` Dawes equal-weight Core6 listwise calibrator fitted on $N=200$ topic-matched ICLR 2023 papers + `references/calibration_weights_v25_pairwise_sol.json` equal-weight pairwise calibrator fitted on $N=120$ ICLR 2023 pairwise matchups) were fitted on GPT-6.2-Sol features and transfer zero-shot across models and venues. Strict Stage A/B/C schema validation, exact multiset-orbit sanity checks, and SRSWOR Stage C exact hypergeometric CIs run by default, while the standalone Firth-Jeffreys `MonotoneBordaCalibrator` (`references/calibration_weights_rigorous_borda.json`, `PROOF.md`) can be selected explicitly via `--weights`.
 
 ---
 

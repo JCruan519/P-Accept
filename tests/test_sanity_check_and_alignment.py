@@ -502,11 +502,33 @@ def test_peer_alignment_math_permutation_noise_and_exact_year_enrichment(tmp_pat
     ]
     al = compute_peer_alignment(peers_tied, venue_accept_rate=0.317, venue_noise_ratio=3.15, venue_n_reviewers=3.7)
     assert al["available"] is True
+    assert al["exact_permutation"] is True
+    assert al["n_permutations_evaluated"] == math.comb(5, 2)
     assert al["n_pairs"] == 6  # 2 orals x 3 finite posters
     assert al["tied_pairs"] == 1
     assert al["concordant_pairs"] == 5
     assert al["concordance"] == pytest.approx((5 + 0.5) / 6, abs=1e-4)
-    assert al["p_value_upper"] is not None and al["p_value_upper"] < 0.25
+    assert al["p_value_upper"] == pytest.approx(0.20, abs=1e-4)
+
+    # Positive significance -> POSITIVE_ALIGNMENT; inversion -> INVERSION_DETECTED; small unpowered -> INCONCLUSIVE
+    sc_pos = evaluate_peer_sanity_check(
+        compute_peer_alignment(
+            [{"paper_id": f"o{i}", "tier": "oral", "blind_score": 10.0 - i} for i in range(3)]
+            + [{"paper_id": f"p{i}", "tier": "poster", "blind_score": 5.0 - i} for i in range(7)]
+        )
+    )
+    assert sc_pos["status"] == "pass" and sc_pos["verdict"] == "POSITIVE_ALIGNMENT" and sc_pos["verified"] is True
+
+    sc_inv = evaluate_peer_sanity_check(
+        compute_peer_alignment(
+            [{"paper_id": f"o{i}", "tier": "oral", "blind_score": -10.0 + i} for i in range(2)]
+            + [{"paper_id": f"p{i}", "tier": "poster", "blind_score": 5.0 - i} for i in range(8)]
+        )
+    )
+    assert sc_inv["status"] == "fail" and sc_inv["verdict"] == "INVERSION_DETECTED" and sc_inv["blocked"] is True
+
+    sc_inc = evaluate_peer_sanity_check(al, alpha=0.05)
+    assert sc_inc["verdict"] == "INCONCLUSIVE" and sc_inc["blocked"] is False
 
     # Exact-year matching requirement in enrich_peer_tiers_from_presets: ICLR 2023 must NOT match ICLR 2025
     preset_iclr = presets.resolve_preset("ICLR", ref_year=2025)
@@ -517,7 +539,7 @@ def test_peer_alignment_math_permutation_noise_and_exact_year_enrichment(tmp_pat
     assert enrich_peer_tiers_from_presets([pa_wrong_yr], "ICLR", ref_year=2025) == 1
     assert pa_wrong_yr.tier == "oral"
 
-    # build_peer_entries_from_stage never mixes PL thetas with -ranks if a theta is missing
+    # build_peer_entries_from_stage uses uniform -ref_mean_ranks_overall scale even if PL thetas are partial
     rk_partial = SimpleNamespace(
         ref_pl_thetas={"a": 1.0},  # missing "b"!
         ref_mean_ranks_overall={"a": 2.0, "b": 4.0},
@@ -530,9 +552,10 @@ def test_peer_alignment_math_permutation_noise_and_exact_year_enrichment(tmp_pat
     )
     assert entries[0]["blind_score"] == -2.0 and entries[1]["blind_score"] == -4.0
 
-    # Insufficient tiers returns passed=None and verified=False
+    # Insufficient tiers returns UNIDENTIFIABLE, passed=None, verified=False
     sc_insuff = evaluate_peer_sanity_check(compute_peer_alignment([{"paper_id": "p0", "tier": "poster", "blind_score": 1.0}]))
     assert sc_insuff["status"] == "insufficient_tiers"
+    assert sc_insuff["verdict"] == "UNIDENTIFIABLE"
     assert sc_insuff["passed"] is None
     assert sc_insuff["verified"] is False
 

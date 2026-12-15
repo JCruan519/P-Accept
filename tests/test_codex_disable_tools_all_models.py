@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -62,7 +63,22 @@ def test_codex_dossier_cache_separates_efforts(monkeypatch, tmp_path):
 
     def fake_run(cmd, **kw):
         calls.append(cmd)
-        return SimpleNamespace(returncode=0, stdout='{"ok": 1}', stderr="")
+        valid_payload = json.dumps(
+            {
+                "research_area": "ml",
+                "novelty_and_delta_audit": "Novel delta.",
+                "methodology_and_soundness_audit": "Sound.",
+                "full_evaluation_and_visual_audit": "Strong.",
+                "writing_and_presentation_audit": "Clear.",
+                "fatal_flaw_severity": "minor",
+                "fatal_flaw_reason": "Minor gap.",
+                "champion_strength": "solid",
+                "champion_reason": "Solid gain.",
+                "key_strengths": ["Clear win"],
+                "key_weaknesses_and_gaps": ["Minor sweep"],
+            }
+        )
+        return SimpleNamespace(returncode=0, stdout=valid_payload, stderr="")
 
     monkeypatch.setattr(cli_adapters.subprocess, "run", fake_run)
     for effort in (None, "low", "medium", "high", "low"):

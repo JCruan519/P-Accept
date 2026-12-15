@@ -28,9 +28,12 @@ from p_accept.calibration import (
     DEFAULT_FORWARD_YEAR_RECENCY_OFFSET,
     FEATURE_COLUMNS,
     FEATURE_COLUMNS_V2,
+    MonotoneBordaCalibrator,
     PriorAdjustedCalibrator,
     apply_stage2_strong_accept_gate,
+    bayes_optimal_decision,
     classify_positioning,
+    load_calibrator,
     predict_fused_with_ci,
 )
 from p_accept.dossier import (
@@ -67,7 +70,6 @@ from p_accept.oral import (
     eligible as oral_eligible,
     format_basket_mix,
     oral_references,
-    ordinal,
     recency_adjusted_score,
     search_oral_peers,
 )
@@ -86,8 +88,10 @@ from p_accept.ranking import (
     DirectPairwiseResult,
     aggregate_pairwise_results,
     aggregate_rank_results,
+    compute_symmetric_borda,
     run_comparative_ranking,
     run_direct_pairwise_verification,
+    select_pairwise_anchors,
 )
 from p_accept.protocol import (
     MIN_PEER_PAGES,
@@ -166,32 +170,6 @@ def _load_candidate(path: Path) -> RawPaper:
         source_path=str(path),
         label="candidate",
     )
-
-
-def _select_pairwise_anchors(
-    ref_ordered_keys: list[str],
-    ref_blind_map: dict[str, str],
-    n_anchors: int = 3,
-) -> list[tuple[str, str]]:
-    """Select stratified accepted anchor peers (#2, #5, #8 for K=10) for head-to-head verification."""
-    keys = [k for k in ref_ordered_keys if k in ref_blind_map]
-    if not keys:
-        keys = list(ref_blind_map.keys())
-    n = len(keys)
-    if n <= n_anchors:
-        return [(k, ref_blind_map[k]) for k in keys]
-    quantiles = (0.15, 0.45, 0.78) if n_anchors == 3 else np.linspace(0.15, 0.85, n_anchors)
-    picked: list[str] = []
-    for q in quantiles:
-        idx = int(min(n - 1, max(0, round(float(q) * (n - 1)))))
-        if keys[idx] not in picked:
-            picked.append(keys[idx])
-    for k in keys:
-        if len(picked) >= n_anchors:
-            break
-        if k not in picked:
-            picked.append(k)
-    return [(k, ref_blind_map[k]) for k in picked[:n_anchors]]
 
 
 def cmd_presets(args: argparse.Namespace) -> int:
@@ -415,21 +393,11 @@ def _evaluate_cohort_sanity(
     ensemble_rank: Any,
     per_model_results: list[tuple[str, Any, Any]],
     models_to_run: list[str],
-    venue_accept_rate: float,
-    venue_noise_ratio: float | None,
-    venue_n_reviewers: float | None,
-    ai_noise_var: float,
     strict_gate: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Compute pooled and per-model peer alignment and sanity check status."""
+    """Compute pooled and per-model peer alignment and exact-permutation sanity check."""
     pooled_entries = build_peer_entries_from_stage(references, peer_audits, ensemble_rank)
-    pooled_align = compute_peer_alignment(
-        pooled_entries,
-        venue_accept_rate=venue_accept_rate,
-        venue_noise_ratio=venue_noise_ratio,
-        venue_n_reviewers=venue_n_reviewers,
-        ai_noise_var=ai_noise_var,
-    )
+    pooled_align = compute_peer_alignment(pooled_entries)
     pooled_sanity = evaluate_peer_sanity_check(
         pooled_align,
         model_specs=models_to_run,
@@ -440,13 +408,7 @@ def _evaluate_cohort_sanity(
     if len(per_model_results) > 1:
         for m_spec, _, r_res in per_model_results:
             m_entries = build_peer_entries_from_stage(references, peer_audits, r_res)
-            m_align = compute_peer_alignment(
-                m_entries,
-                venue_accept_rate=venue_accept_rate,
-                venue_noise_ratio=venue_noise_ratio,
-                venue_n_reviewers=venue_n_reviewers,
-                ai_noise_var=ai_noise_var,
-            )
+            m_align = compute_peer_alignment(m_entries)
             m_sanity = evaluate_peer_sanity_check(
                 m_align,
                 model_specs=[m_spec],
@@ -456,6 +418,7 @@ def _evaluate_cohort_sanity(
                 {
                     "model": m_spec,
                     "status": m_sanity["status"],
+                    "verdict": m_sanity.get("verdict"),
                     "passed": m_sanity["passed"],
                     "verified": m_sanity["verified"],
                     "blocked": m_sanity["blocked"],
@@ -520,7 +483,7 @@ def _run_blind_cohort_pipeline(
     workers: int,
     ckpt: CheckpointStore | None,
     stage_prefix: str = "",
-    strict_pairwise: bool = False,
+    strict_pairwise: bool = True,
     post_stage_b_sanity: dict[str, Any] | None = None,
     codex_reasoning_effort: str | None = None,
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
@@ -624,10 +587,6 @@ def _run_blind_cohort_pipeline(
             ensemble_rank=ensemble_rank,
             per_model_results=per_model_results,
             models_to_run=models_to_run,
-            venue_accept_rate=float(post_stage_b_sanity.get("venue_accept_rate", 0.25)),
-            venue_noise_ratio=post_stage_b_sanity.get("venue_noise_ratio"),
-            venue_n_reviewers=post_stage_b_sanity.get("venue_n_reviewers"),
-            ai_noise_var=float(post_stage_b_sanity.get("ai_noise_var", 0.80)),
             strict_gate=bool(post_stage_b_sanity.get("strict_gate", True)),
         )
         post_stage_b_sanity["result"] = pre_c_sanity
@@ -640,11 +599,16 @@ def _run_blind_cohort_pipeline(
 
     pairwise_res: DirectPairwiseResult | None = None
     if use_pairwise:
-        anchors = _select_pairwise_anchors(ensemble_rank.ref_ordered_keys, ref_blind_map, n_anchors=3)
+        anchors = select_pairwise_anchors(
+            ensemble_rank.ref_ordered_keys or [r.paper_id for r in refs],
+            ref_blind_map,
+            n_anchors=3,
+            seed=seed,
+        )
         duel_mode = "bidirectional A/B+B/A" if use_bidir else "single-order"
         print(
             f"{stage_prefix}[3/4] Running Stage C parallel direct Advocate+Skeptic pairwise verification "
-            f"({len(anchors)} anchors, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
+            f"({len(anchors)} SRSWOR anchors, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
         )
         pw_results: list[DirectPairwiseResult] = []
         for m_spec in models_to_run:
@@ -659,6 +623,7 @@ def _run_blind_cohort_pipeline(
                     bidirectional=use_bidir,
                     workers=workers,
                     strict=strict_pairwise,
+                    k_refs=len(refs),
                 )
             )
         pairwise_res = aggregate_pairwise_results(pw_results)
@@ -688,9 +653,6 @@ def _run_stage2_oral_cohort(
     workers: int,
     ckpt: CheckpointStore | None,
     recency_offset: float = 0.0,
-    venue_accept_rate: float = 0.25,
-    venue_noise_info: tuple[float | None, float | None] = (None, None),
-    ai_noise_var: float = 0.80,
 ) -> dict[str, Any]:
     """Run parallel Stage-2 top-tier cohort standing when Stage 1 reaches Accept or Strong Accept.
 
@@ -822,10 +784,6 @@ def _run_stage2_oral_cohort(
         ensemble_rank=oral_rank,
         per_model_results=oral_per_model,
         models_to_run=models_to_run,
-        venue_accept_rate=venue_accept_rate,
-        venue_noise_ratio=venue_noise_info[0],
-        venue_n_reviewers=venue_noise_info[1],
-        ai_noise_var=ai_noise_var,
         strict_gate=False,
     )
     if s2_alignment.get("available"):
@@ -923,6 +881,105 @@ def _load_stage1_pool(
             break
         pool = audit(pool.valid_refs + replacements)
     return pool
+
+
+def _score_stage_d(
+    cal: PriorAdjustedCalibrator | MonotoneBordaCalibrator,
+    *,
+    primary_rank: Any,
+    per_model_results: list[tuple[str, TechnicalDossier, Any]],
+    pairwise_res: DirectPairwiseResult | None,
+    pi_v: float,
+    noise_v: float | None,
+    n_rev: float | None,
+    n_refs: int,
+    args: argparse.Namespace,
+) -> tuple[dict[str, Any], float]:
+    """Run Stage D probability calibration (weighted PriorAdjusted default or explicit Borda)."""
+    if len(per_model_results) == 1:
+        borda_mean = float(primary_rank.borda_mean)
+        perm_std = float(primary_rank.perm_std_overall)
+    else:
+        borda_mean = float(np.mean([r.borda_mean for _, _, r in per_model_results]))
+        perm_std = float(np.mean([r.perm_std_overall for _, _, r in per_model_results]))
+
+    if isinstance(cal, MonotoneBordaCalibrator):
+        print("[4/4] Applying Firth-Jeffreys monotone calibration on symmetric Borda sufficient statistics...")
+        raw_proto_off = getattr(args, "protocol_offset", None)
+        proto_offset = float(raw_proto_off) if raw_proto_off is not None else None
+        cal_pred = cal.predict_with_ci(
+            borda_mean,
+            target_prior=pi_v,
+            perm_std=perm_std,
+            n_permutations=int(args.permutations),
+            protocol_offset=proto_offset,
+        )
+        return cal_pred, 0.0
+
+    print("[4/4] Applying OpenReview-calibrated Bayesian prior-odds & venue-noise model...")
+
+    def _extract_feat(rk: Any) -> dict[str, float]:
+        return rk.feature_dict_v2() if "r_veto_resistance" in cal.feature_names else rk.feature_dict()
+
+    if len(per_model_results) == 1:
+        feat_dict = _extract_feat(primary_rank)
+    else:
+        fdicts = [_extract_feat(r) for _, _, r in per_model_results]
+        feat_dict = {k: float(np.mean([fd[k] for fd in fdicts])) for k in fdicts[0]}
+
+    raw_rec_off = getattr(args, "recency_offset", None)
+    if raw_rec_off is not None:
+        recency_offset = float(raw_rec_off)
+    elif args.year is not None and getattr(args, "ref_year", None) is not None and int(args.ref_year) >= int(args.year):
+        recency_offset = 0.0
+    else:
+        recency_offset = DEFAULT_FORWARD_YEAR_RECENCY_OFFSET
+
+    pw_weights_path = Path(args.pairwise_weights) if getattr(args, "pairwise_weights", None) else DEFAULT_WEIGHTS_PW_JSON
+    if pairwise_res is not None and pw_weights_path.exists():
+        cal_pw = PriorAdjustedCalibrator.load(pw_weights_path)
+        cal_pred = predict_fused_with_ci(
+            cal,
+            cal_pw,
+            feat_dict,
+            {"pw_win_rate": pairwise_res.pw_win_rate, "pw_margin_mean": pairwise_res.pw_margin_mean},
+            venue_accept_rate=pi_v,
+            alpha_pw=float(getattr(args, "pairwise_alpha", 0.35)),
+            venue_noise_ratio=noise_v,
+            venue_n_reviewers=n_rev,
+            recency_logit_offset=recency_offset,
+            k_refs=n_refs,
+            perm_std_overall=perm_std,
+            seed=args.seed,
+        )
+    else:
+        cal_pred = cal.predict_with_ci(
+            feat_dict,
+            venue_accept_rate=pi_v,
+            venue_noise_ratio=noise_v,
+            venue_n_reviewers=n_rev,
+            recency_logit_offset=recency_offset,
+            k_refs=n_refs,
+            perm_std_overall=perm_std,
+            seed=args.seed,
+        )
+
+    eff_v = cal.train_noise_ratio if noise_v is None else float(noise_v)
+    eff_m = cal.train_n_reviewers if n_rev is None else float(n_rev)
+    agg_flaw, agg_champ = aggregate_stage_a_veto_and_champion([d for _, d, _ in per_model_results])
+    cal_pred["positioning"] = classify_positioning(
+        cal_pred["p_accept"],
+        pi_v,
+        fatal_flaw_severity=agg_flaw,
+        champion_strength=agg_champ,
+        p_single_shot=cal_pred.get("p_single_shot"),
+        venue_noise_ratio=eff_v,
+        venue_n_reviewers=eff_m,
+        ai_noise_var=cal.ai_noise_var,
+    )
+    cal_pred.setdefault("borda_mean", round(borda_mean, 6))
+    cal_pred.setdefault("bayes_decision", bayes_optimal_decision(float(cal_pred["p_accept"])))
+    return cal_pred, recency_offset
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
@@ -1105,7 +1162,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     if getattr(args, "pairwise_weights", None) and not Path(args.pairwise_weights).exists():
         print(f"Pairwise calibration weights not found at {args.pairwise_weights}.", file=sys.stderr)
         return 1
-    cal = PriorAdjustedCalibrator.load(weights_path)
+    cal = load_calibrator(weights_path)
     yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year)
     pi_v = float(args.accept_rate) if args.accept_rate is not None else yaml_pi
     if getattr(args, "no_noise_scaling", False):
@@ -1133,10 +1190,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     use_bidir = not getattr(args, "no_swap_pairwise", False)
     sanity_ctx: dict[str, Any] = {
         "peer_audits": pool_audit.peer_audits,
-        "venue_accept_rate": pi_v,
-        "venue_noise_ratio": noise_v,
-        "venue_n_reviewers": n_rev,
-        "ai_noise_var": cal.ai_noise_var,
         "strict_gate": True,
         "weak_override": bool(weak_override_reason),
     }
@@ -1169,7 +1222,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     except _SanityGateBlocked as blocked_exc:
         print(
             format_protocol_block_error(
-                title="Runtime Peer-Tier Sanity Check FAILED (model inverted known higher-tier vs. base-tier peers).",
+                title="Runtime Peer-Tier Sanity Check FAILED (statistically significant tier inversion).",
                 violations=[blocked_exc.sanity["summary"]],
                 next_steps=[
                     "Re-run with a stronger frontier evaluator (e.g., GPT 6.3 Astra, GPT 6.2 Sol, Gemini 4 Neon/Carbon, or Opus 5.5).",
@@ -1180,72 +1233,16 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
         return 2
 
-    print("[4/4] Applying OpenReview-calibrated Bayesian prior-odds & venue-noise model...")
-
-    # Average peer-anchored features across ensemble models if --ensemble-model was provided
-    def _extract_feat(rk: Any) -> dict[str, float]:
-        return rk.feature_dict_v2() if "r_veto_resistance" in cal.feature_names else rk.feature_dict()
-
-    if len(per_model_results) == 1:
-        feat_dict = _extract_feat(primary_rank)
-        perm_std = primary_rank.perm_std_overall
-    else:
-        fdicts = [_extract_feat(r) for _, _, r in per_model_results]
-        feat_dict = {k: float(np.mean([fd[k] for fd in fdicts])) for k in fdicts[0]}
-        perm_std = float(np.mean([r.perm_std_overall for _, _, r in per_model_results]))
-
-    # Apply forward-year recency-drift correction when comparing against prior-year peers
-    # (0.0 automatically if user explicitly passes --ref-year == --year).
-    raw_rec_off = getattr(args, "recency_offset", None)
-    if raw_rec_off is not None:
-        recency_offset = float(raw_rec_off)
-    elif args.year is not None and getattr(args, "ref_year", None) is not None and int(args.ref_year) >= int(args.year):
-        recency_offset = 0.0
-    else:
-        recency_offset = DEFAULT_FORWARD_YEAR_RECENCY_OFFSET
-
-    pw_weights_path = Path(args.pairwise_weights) if getattr(args, "pairwise_weights", None) else DEFAULT_WEIGHTS_PW_JSON
-    if pairwise_res is not None and pw_weights_path.exists():
-        cal_pw = PriorAdjustedCalibrator.load(pw_weights_path)
-        cal_pred = predict_fused_with_ci(
-            cal,
-            cal_pw,
-            feat_dict,
-            {"pw_win_rate": pairwise_res.pw_win_rate, "pw_margin_mean": pairwise_res.pw_margin_mean},
-            venue_accept_rate=pi_v,
-            alpha_pw=float(getattr(args, "pairwise_alpha", 0.35)),
-            venue_noise_ratio=noise_v,
-            venue_n_reviewers=n_rev,
-            recency_logit_offset=recency_offset,
-            k_refs=len(refs),
-            perm_std_overall=perm_std,
-            seed=args.seed,
-        )
-    else:
-        cal_pred = cal.predict_with_ci(
-            feat_dict,
-            venue_accept_rate=pi_v,
-            venue_noise_ratio=noise_v,
-            venue_n_reviewers=n_rev,
-            recency_logit_offset=recency_offset,
-            k_refs=len(refs),
-            perm_std_overall=perm_std,
-            seed=args.seed,
-        )
-
-    # Apply Stage A forensic veto consistency guard (aggregated across ensemble when present)
-    eff_v = cal.train_noise_ratio if noise_v is None else float(noise_v)
-    eff_m = cal.train_n_reviewers if n_rev is None else float(n_rev)
-    agg_flaw, agg_champ = aggregate_stage_a_veto_and_champion([d for _, d, _ in per_model_results])
-    cal_pred["positioning"] = classify_positioning(
-        cal_pred["p_accept"],
-        pi_v,
-        fatal_flaw_severity=agg_flaw,
-        champion_strength=agg_champ,
-        p_single_shot=cal_pred.get("p_single_shot"),
-        venue_noise_ratio=eff_v,
-        venue_n_reviewers=eff_m,
-        ai_noise_var=cal.ai_noise_var,
+    cal_pred, recency_offset = _score_stage_d(
+        cal,
+        primary_rank=primary_rank,
+        per_model_results=per_model_results,
+        pairwise_res=pairwise_res,
+        pi_v=pi_v,
+        noise_v=noise_v,
+        n_rev=n_rev,
+        n_refs=len(refs),
+        args=args,
     )
 
     actual_vision_used = bool(
@@ -1263,16 +1260,12 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             ensemble_rank=primary_rank,
             per_model_results=per_model_results,
             models_to_run=models_to_run,
-            venue_accept_rate=pi_v,
-            venue_noise_ratio=noise_v,
-            venue_n_reviewers=n_rev,
-            ai_noise_var=cal.ai_noise_var,
             strict_gate=True,
         )
         if stage1_sanity["status"] == "fail" and stage1_sanity["blocked"] and not weak_override_reason:
             print(
                 format_protocol_block_error(
-                    title="Runtime Peer-Tier Sanity Check FAILED (model inverted known higher-tier vs. base-tier peers).",
+                    title="Runtime Peer-Tier Sanity Check FAILED (statistically significant tier inversion).",
                     violations=[stage1_sanity["summary"]],
                     next_steps=[
                         "Re-run with a stronger frontier evaluator (e.g., GPT 6.3 Astra, GPT 6.2 Sol, Gemini 4 Neon/Carbon, or Opus 5.5).",
@@ -1284,8 +1277,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             return 2
     if stage1_sanity["status"] in {"warn", "fail"}:
         print(f"[Sanity Check] WARNING: {stage1_sanity['summary']}", file=sys.stderr)
-    elif stage1_sanity["status"] == "pass":
-        print(f"[Sanity Check] {stage1_sanity['summary']}")
     else:
         print(f"[Sanity Check] {stage1_sanity['summary']}")
 
@@ -1330,9 +1321,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             workers=workers,
             ckpt=ckpt,
             recency_offset=recency_offset,
-            venue_accept_rate=pi_v,
-            venue_noise_info=(noise_v, n_rev),
-            ai_noise_var=cal.ai_noise_var,
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
@@ -1580,6 +1568,33 @@ def cmd_rubric(args: argparse.Namespace) -> int:
 def cmd_calibrate(args: argparse.Namespace) -> int:
     data = json.loads(Path(args.features_json).read_text(encoding="utf-8"))
     rows = data["rows"] if isinstance(data, dict) and "rows" in data else data
+    y = np.array([int(r["y_accept"]) for r in rows], dtype=int)
+
+    if getattr(args, "calibrator", "prior_adjusted") == "borda":
+        scores: list[float] = []
+        for r in rows:
+            if "borda_mean" in r:
+                scores.append(float(r["borda_mean"]))
+            elif isinstance(r.get("dim_percentiles"), dict):
+                dims = DIMENSIONS_V2 if "veto_resistance" in r["dim_percentiles"] else DIMENSIONS
+                scores.append(compute_symmetric_borda(r["dim_percentiles"], dims=dims).mean_score)
+            else:
+                raise KeyError("Calibration row missing both 'borda_mean' and 'dim_percentiles'.")
+        cal_borda = MonotoneBordaCalibrator.fit(
+            scores,
+            y,
+            denom=int(getattr(args, "denom", 180)),
+            mode=str(getattr(args, "mode", "firth")),
+            protocol_offset=float(getattr(args, "protocol_offset", 0.0)),
+            metadata={"source": args.features_json},
+        )
+        cal_borda.save(args.out)
+        print(
+            f"Fitted MonotoneBordaCalibrator (N={len(y)}, mode={cal_borda.mode}, b={cal_borda.b:.4f}, "
+            f"s={cal_borda.s:.4f}, prev={cal_borda.train_prevalence:.3f}) -> {args.out}"
+        )
+        return 0
+
     cols = FEATURE_COLUMNS_V2 if getattr(args, "pipeline", "v2") == "v2" else FEATURE_COLUMNS
 
     def _get(row: dict[str, Any], col: str) -> float:
@@ -1590,7 +1605,6 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         raise KeyError(f"Missing feature {col!r} in calibration row")
 
     X = np.array([[_get(r, c) for c in cols] for r in rows], dtype=float)
-    y = np.array([int(r["y_accept"]) for r in rows], dtype=int)
     cal = PriorAdjustedCalibrator.fit(X, y, cols, metadata={"source": args.features_json})
     cal.save(args.out)
     print(f"Fitted PriorAdjustedCalibrator (N={len(y)}, d={len(cols)}, prev={cal.train_prevalence:.3f}, C={cal.c_reg}) -> {args.out}")
@@ -1650,6 +1664,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         pairwise_alpha=0.35,
         pairwise_weights=None,
         no_noise_scaling=False,
+        protocol_offset=None,
         weights=None,
         max_chars=None,
         workers=6,
@@ -1793,7 +1808,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--pairwise-weights", default=None, help="Path to standalone pairwise calibrator JSON")
     p_eval.add_argument("--no-noise-scaling", action="store_true", help="Disable Arbuzov et al. (2026) venue committee-noise slope scaling")
     p_eval.add_argument("--recency-offset", type=float, default=None, help="Logit recency-drift penalty vs prior-year peers (default: -0.45; 0.0 for same-year pools)")
-    p_eval.add_argument("--weights", default=None, help="Path to listwise calibration_weights.json")
+    p_eval.add_argument("--protocol-offset", type=float, default=None, help="Optional paired unlabeled bridge offset delta for MonotoneBordaCalibrator weights")
+    p_eval.add_argument("--weights", default=None, help="Path to listwise calibration_weights.json (weighted PriorAdjusted or MonotoneBorda)")
     p_eval.add_argument("--max-chars", type=int, default=None, help="Max body chars (default: 70000 for v2, 16000 for v1)")
     p_eval.add_argument("--workers", type=int, default=6, help="Parallel workers for Stage A/B/C calls (default: 6)")
     p_eval.add_argument("--seed", type=int, default=42)
@@ -1855,9 +1871,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--lang", choices=["en", "zh"], default="en", help="PDF report language: en (English, default) or zh (Simplified Chinese)")
     p_pdf.set_defaults(func=cmd_render_pdf)
 
-    p_cal = sub.add_parser("calibrate", help="Fit Bayesian prior-odds calibration weights from OpenReview features")
+    p_cal = sub.add_parser("calibrate", help="Fit prior-odds weighted or monotone Firth-Jeffreys Borda calibration weights")
     p_cal.add_argument("--features-json", required=True)
-    p_cal.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Feature set to fit (default: v2)")
+    p_cal.add_argument("--calibrator", choices=["prior_adjusted", "borda"], default="prior_adjusted", help="Calibrator type: prior_adjusted (weighted Core6/V2, default) or borda (2D Firth/MLE)")
+    p_cal.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Feature set to fit for prior_adjusted (default: v2)")
+    p_cal.add_argument("--mode", choices=["firth", "mle"], default="firth", help="Estimator mode for borda calibrator: firth (default) or mle")
+    p_cal.add_argument("--denom", type=int, default=180, help="Sufficient-statistic bin grid denominator G for borda calibrator (default: 180)")
+    p_cal.add_argument("--protocol-offset", type=float, default=0.0, help="Paired unlabeled protocol bridge offset delta for borda calibrator (default: 0.0)")
     p_cal.add_argument("--out", required=True)
     p_cal.set_defaults(func=cmd_calibrate)
 
