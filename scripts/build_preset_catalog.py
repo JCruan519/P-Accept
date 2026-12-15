@@ -9,6 +9,7 @@ import gzip
 import hashlib
 from html import unescape
 import ipaddress
+import itertools
 import json
 import os
 from pathlib import Path
@@ -435,7 +436,9 @@ def openalex_works(source, year, *, extra_filters=""):
     }
     if os.environ.get("OPENALEX_API_KEY"):
         params["api_key"] = os.environ["OPENALEX_API_KEY"]
-    for page in (1, 2):
+    # OpenAlex refuses cursor paging past page 1 without an API key. Page
+    # paging needs no key and reaches 10,000 results.
+    for page in itertools.count(1):
         response = get_json(f"{OPENALEX}/works", params=dict(params, page=page))
         works = response["results"]
         yield from works
