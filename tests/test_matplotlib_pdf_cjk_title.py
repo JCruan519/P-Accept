@@ -6,6 +6,7 @@ import json
 import warnings
 from pathlib import Path
 
+import matplotlib
 import pymupdf
 import pytest
 
@@ -24,6 +25,10 @@ def _title_spans(title: str, tmp_path, lang: str = "en") -> tuple[list[dict], li
         warnings.simplefilter("always")
         assert render_report_pdf(payload, out_pdf, engine="matplotlib", lang=lang) == "matplotlib"
     with pymupdf.open(str(out_pdf)) as doc:
+        # An invalid font subset can still have a Unicode map but draw nothing.
+        title_box = pymupdf.Rect(0.68 * 72, 90, RULE_RIGHT, 140)
+        pixels = doc[0].get_pixmap(clip=title_box, colorspace=pymupdf.csGRAY)
+        assert min(pixels.samples) < 128, "PDF title area is blank"
         spans = [
             s
             for b in doc[0].get_text("dict")["blocks"]
@@ -36,7 +41,9 @@ def _title_spans(title: str, tmp_path, lang: str = "en") -> tuple[list[dict], li
 
 def test_long_title_is_wrapped_inside_the_page_with_ellipsis(tmp_path) -> None:
     title = "KINETIX: INVESTIGATING THE TRAINING OF GENERAL AGENTS THROUGH OPEN-ENDED PHYSICS-BASED CONTROL TASKS"
-    spans, _ = _title_spans(title, tmp_path)
+    with matplotlib.rc_context({"pdf.fonttype": 3}):
+        spans, _ = _title_spans(title, tmp_path)
+        assert matplotlib.rcParams["pdf.fonttype"] == 3
     assert 1 <= len(spans) <= 2
     assert max(s["bbox"][2] for s in spans) <= RULE_RIGHT + 2
     assert spans[0]["text"].startswith("KINETIX:")
@@ -57,15 +64,16 @@ def test_wrap_breaks_cjk_text_and_marks_truncation() -> None:
 
 def test_cjk_title_without_cjk_font_stays_on_page(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(pdf_report, "_cjk_font_properties", lambda: None)
-    spans, _ = _title_spans(CJK_TITLE, tmp_path)
+    spans, glyph_warnings = _title_spans(CJK_TITLE, tmp_path)
+    assert glyph_warnings == []
+    assert "".join(s["text"] for s in spans) == CJK_TITLE
     assert spans and max(s["bbox"][2] for s in spans) <= RULE_RIGHT + 2
 
 
-@pytest.mark.parametrize("lang", ["en", "zh"])
-def test_cjk_title_uses_cjk_font(tmp_path, lang) -> None:
-    if pdf_report._cjk_font_properties() is None:
-        pytest.skip("no CJK font installed")
-    spans, glyph_warnings = _title_spans(CJK_TITLE, tmp_path, lang=lang)
+@pytest.mark.parametrize("lang, fonttype", [("en", 3), ("zh", 3), ("zh", 42)])
+def test_cjk_title_uses_cjk_font(tmp_path, lang, fonttype) -> None:
+    with matplotlib.rc_context({"pdf.fonttype": fonttype}):
+        spans, glyph_warnings = _title_spans(CJK_TITLE, tmp_path, lang=lang)
     assert glyph_warnings == []
     assert spans and all("LastResort" not in s["font"] and "DejaVu" not in s["font"] for s in spans)
     assert "".join(s["text"] for s in spans).startswith(CJK_TITLE[:12])

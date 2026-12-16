@@ -11,6 +11,7 @@ Automatic fallback: pure-Python Matplotlib (`PdfPages`) when Chromium is absent.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import date
 import html
 import math
@@ -2071,7 +2072,31 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
     accent = _verdict_color(tier_idx)
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
 
-    with PdfPages(str(out_pdf)) as pdf:
+    with ExitStack() as resources:
+        # Before Matplotlib 3.11, Type 3 draws characters outside Latin-1
+        # (including the ellipsis) as paths, so PDF readers lose the text.
+        if matplotlib.__version_info__[:2] < (3, 11):
+            resources.enter_context(matplotlib.rc_context({"pdf.fonttype": 42}))
+
+        cjk_title = bool(_CJK_RE.search(vm["title"]))
+        font_cjk = None
+        if cjk_title or lang == "zh":
+            font_cjk = _cjk_font_properties()
+            # Type 42 needs TrueType outlines. A CJK collection with CFF
+            # outlines can yield selectable text but a blank rendered title.
+            if font_cjk is None or (
+                matplotlib.rcParams["pdf.fonttype"] == 42
+                and Path(font_cjk.get_file()).suffix.lower() != ".ttf"
+            ):
+                import pymupdf
+
+                font_dir = resources.enter_context(tempfile.TemporaryDirectory())
+                font_path = Path(font_dir) / "cjk.ttf"
+                font_path.write_bytes(pymupdf.Font("cjk").buffer)
+                font_cjk = FontProperties(fname=font_path)
+
+        # PdfPages embeds fonts at close, before the temporary font is removed.
+        pdf = resources.enter_context(PdfPages(str(out_pdf)))
         # Part I: Review Card
         fig = plt.figure(figsize=(8.5, 11.0), facecolor=INK["paper"])
         ax = fig.add_axes([0, 0, 1, 1], facecolor=INK["paper"])
@@ -2083,8 +2108,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax.text(0.68, 10.12, "PART I  ·  REVIEW CARD", fontsize=8.5, fontweight="bold", color=INK["muted"])
         ax.text(7.82, 10.12, f"{vm['venue_label']}  ·  {vm['k_refs']} accepted peers", fontsize=9, fontweight="bold", color=INK["black"], ha="right")
 
-        font_cjk = _cjk_font_properties()
-        title_font = font_cjk.copy() if (font_cjk is not None and _CJK_RE.search(vm["title"])) else FontProperties(family="serif")
+        title_font = font_cjk.copy() if cjk_title else FontProperties(family="serif")
         title_font.set_size(16)
         title_font.set_weight("bold")
         text_to_path = TextToPath()
