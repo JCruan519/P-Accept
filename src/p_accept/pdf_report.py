@@ -583,7 +583,7 @@ def _render_hex_profile_svg(vm: dict[str, Any], accent: str, *, lang: str = "en"
     data_pts: list[tuple[float, float, float, str]] = []
     for i, dim in enumerate(hex_dims):
         pct = max(0.0, min(1.0, float(dim_pcts[dim])))
-        r_val = radius * max(0.08, pct)
+        r_val = radius * pct
         vx, vy = _pt(r_val, angles[i])
         data_pts.append((vx, vy, pct, dim))
 
@@ -1005,16 +1005,17 @@ def _render_dotplot_svg(vm: dict[str, Any], accent: str, *, lang: str = "en", co
     return "\n".join(parts)
 
 
-def _render_mini_margin_svg(margin: float, outcome: str) -> str:
-    """Delicate inline hairline margin indicator on [-3, +3]."""
-    m = max(-3.0, min(3.0, float(margin)))
+def _render_mini_margin_svg(margin: float, outcome: str, *, scale: float = 3.0) -> str:
+    """Delicate inline hairline margin indicator scaled cleanly by max magnitude."""
+    cap = max(float(scale), 1.0)
+    m = max(-cap, min(cap, float(margin)))
     w, h = 92, 16
     pad = 6
     inner = w - 2 * pad
     mid = w / 2.0
     cy = h / 2.0
     c = INK["green"] if outcome == "WIN" else (INK["crimson"] if outcome == "LOSS" else INK["ochre"])
-    dot_x = mid + (m / 3.0) * (inner / 2.0)
+    dot_x = mid + (m / cap) * (inner / 2.0)
     return (
         f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg" style="vertical-align:middle;">'
         f'<line x1="{pad}" y1="{cy}" x2="{w - pad}" y2="{cy}" stroke="{INK["rule"]}" stroke-width="1.2"/>'
@@ -1170,19 +1171,23 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
                 out_key, out_lbl, out_c = "WIN", ("胜" if is_zh else "Win"), INK["green"]
             else:
                 out_key, out_lbl, out_c = "LOSS", ("负" if is_zh else "Loss"), INK["crimson"]
+            has_margin_scale = bool(pw.get("has_margin_scale", True))
             margin = float(d.get("cand_margin", 0.0))
+            if not has_margin_scale:
+                margin = 1.0 if out_key == "WIN" else (-1.0 if out_key == "LOSS" else 0.0)
             ref_key = str(d.get("ref_key", f"Peer #{idx_d+1}"))
             peer_lbl = peer_labels.get(ref_key) or _clean_peer_name(ref_key)
             reason = html.escape(str(d.get("verdict_reason", "")).strip())
-            mini_svg = _render_mini_margin_svg(margin, out_key)
+            mini_svg = _render_mini_margin_svg(margin, out_key, scale=3.0 if has_margin_scale else 1.0)
             vs_prefix = "对比 " if is_zh else "vs. "
+            duel_val_lbl = f"{out_lbl} ({margin:+.1f})" if has_margin_scale else out_lbl
             duel_blocks.append(
                 f'<div class="duel-item">'
                 f'  <div class="duel-head">'
                 f'    <span class="duel-peer">{vs_prefix}{html.escape(peer_lbl)}</span>'
                 f'    <span class="duel-score">'
                 f'      {mini_svg}'
-                f'      <strong style="color:{out_c};">{out_lbl} ({margin:+.1f})</strong>'
+                f'      <strong style="color:{out_c};">{duel_val_lbl}</strong>'
                 f'    </span>'
                 f'  </div>'
                 f'  <p class="duel-body">{reason}</p>'

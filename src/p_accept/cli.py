@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import sys
@@ -104,7 +105,7 @@ from p_accept.protocol import (
 )
 from p_accept.report import format_report_markdown
 from p_accept.resources import bundled_path
-from p_accept.rubric import RUBRIC_PROMPT_VERSION, evaluate_paper_rubric
+from p_accept.rubric import RUBRIC_PROMPT_VERSION, RULER_PROMPT_VERSION, evaluate_paper_rubric
 from p_accept.sanity import (
     build_peer_entries_from_stage,
     classify_evaluator_model,
@@ -118,6 +119,8 @@ DEFAULT_VENUES_YAML = bundled_path("configs", "venues.yaml")
 DEFAULT_WEIGHTS_V1_JSON = bundled_path("configs", "calibration_weights_codex_gpt-6.2-sol.json")
 DEFAULT_WEIGHTS_V2_JSON = bundled_path("configs", "calibration_weights_v2_codex_gpt-6.2-sol.json")
 DEFAULT_WEIGHTS_PW_JSON = bundled_path("configs", "calibration_weights_v25_pairwise_sol.json")
+DEFAULT_WEIGHTS_V4_RULER_LW_JSON = bundled_path("configs", "calibration_weights_v4_ruler_lw.json")
+DEFAULT_WEIGHTS_V4_RULER_PW_JSON = bundled_path("configs", "calibration_weights_v4_ruler_pw.json")
 DEFAULT_WEIGHTS_JSON = DEFAULT_WEIGHTS_V2_JSON if DEFAULT_WEIGHTS_V2_JSON.exists() else DEFAULT_WEIGHTS_V1_JSON
 
 
@@ -331,7 +334,7 @@ def _run_single_model_stages(
     ckpt: CheckpointStore | None,
     independent_dims: bool = True,
     evaluator: BaseOfflineEvaluator | None = None,
-) -> tuple[TechnicalDossier, Any]:
+) -> tuple[TechnicalDossier, list[TechnicalDossier], Any]:
     """Run parallel Stage A dossiers and Stage B blind multi-permutation ranking for one evaluator."""
     ev = evaluator if evaluator is not None else create_evaluator(model_spec)
     ev_vision = bool(getattr(ev, "supports_vision", True))
@@ -383,7 +386,7 @@ def _run_single_model_stages(
         workers=workers,
         independent_dims=independent_dims,
     )
-    return cand_dossier, rank_res
+    return cand_dossier, ref_dossiers, rank_res
 
 
 def _evaluate_cohort_sanity(
@@ -558,8 +561,9 @@ def _run_blind_cohort_pipeline(
             f"(K={len(refs)}, M={permutations}, {dim_mode}, workers={workers})..."
         )
         per_model_results: list[tuple[str, TechnicalDossier, Any]] = []
+        primary_ref_dossiers: list[TechnicalDossier] = []
         for m_spec in models_to_run:
-            c_dos, r_res = _run_single_model_stages(
+            c_dos, r_dossiers, r_res = _run_single_model_stages(
                 m_spec,
                 cand,
                 cand_blind_text,
@@ -576,6 +580,8 @@ def _run_blind_cohort_pipeline(
                 evaluator=evaluators_by_spec[m_spec],
             )
             per_model_results.append((m_spec, c_dos, r_res))
+            if not primary_ref_dossiers:
+                primary_ref_dossiers = r_dossiers
 
     primary_dossier = per_model_results[0][1]
     ensemble_rank = aggregate_rank_results([r for _, _, r in per_model_results])
@@ -599,16 +605,30 @@ def _run_blind_cohort_pipeline(
 
     pairwise_res: DirectPairwiseResult | None = None
     if use_pairwise:
+        # Stage-B-independent SRSWOR over canonically sorted peer IDs (zero rank leakage).
+        canon_ref_ids = sorted([r.paper_id for r in refs if r.paper_id in ref_blind_map])
+        pw_seed = int(
+            hashlib.sha256(
+                f"pw_anchor:{seed}:{cand.paper_id}:{','.join(canon_ref_ids)}".encode("utf-8")
+            ).hexdigest()[:16],
+            16,
+        )
         anchors = select_pairwise_anchors(
-            ensemble_rank.ref_ordered_keys or [r.paper_id for r in refs],
+            canon_ref_ids,
             ref_blind_map,
             n_anchors=3,
-            seed=seed,
+            seed=pw_seed,
         )
+        is_ruler = prompt_ver == RULER_PROMPT_VERSION
+        locked_meta_map: dict[str, str] | None = None
+        if is_ruler:
+            locked_meta_map = {primary_dossier.paper_key: primary_dossier.locked_routing_header()}
+            for rd in primary_ref_dossiers:
+                locked_meta_map[rd.paper_key] = rd.locked_routing_header()
         duel_mode = "bidirectional A/B+B/A" if use_bidir else "single-order"
         print(
             f"{stage_prefix}[3/4] Running Stage C parallel direct Advocate+Skeptic pairwise verification "
-            f"({len(anchors)} SRSWOR anchors, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
+            f"({len(anchors)} independent SRSWOR anchors, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
         )
         pw_results: list[DirectPairwiseResult] = []
         for m_spec in models_to_run:
@@ -620,10 +640,13 @@ def _run_blind_cohort_pipeline(
                     evaluators_by_spec[m_spec],
                     seed=seed,
                     checkpoint=ckpt,
+                    prompt_version="v6_pw_ruler" if is_ruler else "v5_pw_mainbody",
                     bidirectional=use_bidir,
                     workers=workers,
                     strict=strict_pairwise,
                     k_refs=len(refs),
+                    binary_only=is_ruler,
+                    locked_meta_map=locked_meta_map,
                 )
             )
         pairwise_res = aggregate_pairwise_results(pw_results)
@@ -883,6 +906,13 @@ def _load_stage1_pool(
     return pool
 
 
+def _perm_std_borda(rank_res: Any) -> float:
+    vals = getattr(rank_res, "per_perm_borda_means", None) or []
+    if len(vals) > 1:
+        return float(np.std(vals, ddof=1))
+    return float(getattr(rank_res, "perm_std_overall", 0.0))
+
+
 def _score_stage_d(
     cal: PriorAdjustedCalibrator | MonotoneBordaCalibrator,
     *,
@@ -894,14 +924,17 @@ def _score_stage_d(
     n_rev: float | None,
     n_refs: int,
     args: argparse.Namespace,
+    prompt_ver: str = "v3_full_veto",
 ) -> tuple[dict[str, Any], float]:
     """Run Stage D probability calibration (weighted PriorAdjusted default or explicit Borda)."""
     if len(per_model_results) == 1:
         borda_mean = float(primary_rank.borda_mean)
         perm_std = float(primary_rank.perm_std_overall)
+        borda_perm_std = _perm_std_borda(primary_rank)
     else:
         borda_mean = float(np.mean([r.borda_mean for _, _, r in per_model_results]))
         perm_std = float(np.mean([r.perm_std_overall for _, _, r in per_model_results]))
+        borda_perm_std = float(np.mean([_perm_std_borda(r) for _, _, r in per_model_results]))
 
     if isinstance(cal, MonotoneBordaCalibrator):
         print("[4/4] Applying Firth-Jeffreys monotone calibration on symmetric Borda sufficient statistics...")
@@ -910,7 +943,7 @@ def _score_stage_d(
         cal_pred = cal.predict_with_ci(
             borda_mean,
             target_prior=pi_v,
-            perm_std=perm_std,
+            perm_std=borda_perm_std,
             n_permutations=int(args.permutations),
             protocol_offset=proto_offset,
         )
@@ -935,7 +968,12 @@ def _score_stage_d(
     else:
         recency_offset = DEFAULT_FORWARD_YEAR_RECENCY_OFFSET
 
-    pw_weights_path = Path(args.pairwise_weights) if getattr(args, "pairwise_weights", None) else DEFAULT_WEIGHTS_PW_JSON
+    if getattr(args, "pairwise_weights", None):
+        pw_weights_path = Path(args.pairwise_weights)
+    elif prompt_ver == RULER_PROMPT_VERSION and DEFAULT_WEIGHTS_V4_RULER_PW_JSON.exists():
+        pw_weights_path = DEFAULT_WEIGHTS_V4_RULER_PW_JSON
+    else:
+        pw_weights_path = DEFAULT_WEIGHTS_PW_JSON
     if pairwise_res is not None and pw_weights_path.exists():
         cal_pw = PriorAdjustedCalibrator.load(pw_weights_path)
         cal_pred = predict_fused_with_ci(
@@ -1154,7 +1192,12 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         if m_info["tier"] == "unverified":
             print(f"[0/4] Sanity Check notice: {m_info['reason']}.")
 
-    default_w = DEFAULT_WEIGHTS_V2_JSON if (use_v2 and DEFAULT_WEIGHTS_V2_JSON.exists()) else DEFAULT_WEIGHTS_V1_JSON
+    if prompt_ver == RULER_PROMPT_VERSION and DEFAULT_WEIGHTS_V4_RULER_LW_JSON.exists():
+        default_w = DEFAULT_WEIGHTS_V4_RULER_LW_JSON
+    elif use_v2 and DEFAULT_WEIGHTS_V2_JSON.exists():
+        default_w = DEFAULT_WEIGHTS_V2_JSON
+    else:
+        default_w = DEFAULT_WEIGHTS_V1_JSON
     weights_path = Path(args.weights) if args.weights else default_w
     if not weights_path.exists():
         print(f"Calibration weights not found at {weights_path}. Run calibration first.", file=sys.stderr)
@@ -1243,6 +1286,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         n_rev=n_rev,
         n_refs=len(refs),
         args=args,
+        prompt_ver=prompt_ver,
     )
 
     actual_vision_used = bool(
@@ -1324,9 +1368,10 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
-    cal_pred["positioning"] = apply_stage2_strong_accept_gate(
-        cal_pred["positioning"], oral_comparison
-    )
+    if cal_pred.get("calibrator_type") != "monotone_borda":
+        cal_pred["positioning"] = apply_stage2_strong_accept_gate(
+            cal_pred["positioning"], oral_comparison
+        )
 
     display_title = cand.title.strip() if (cand.title and cand.title.strip()) else cand_path.name
     report_md = format_report_markdown(
@@ -1796,9 +1841,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Pipeline version: v2 (v2.5 70k + vision + veto + pairwise + noise scaling, default) or v1 (16k text-only)")
     p_eval.add_argument(
         "--prompt-version",
-        choices=["auto", "v3_full_veto", RUBRIC_PROMPT_VERSION, "v2_forensic"],
+        choices=["auto", "v3_full_veto", RUBRIC_PROMPT_VERSION, RULER_PROMPT_VERSION, "v2_forensic"],
         default="auto",
-        help="Stage A prompt engine: auto (v3_full_veto for v2, v2_forensic for v1) or v4_rubric (compact single-call calibrated rubric)",
+        help="Stage A/B/C prompt engine: auto (v3_full_veto for v2, v2_forensic for v1), v4_rubric, or v4_ruler (scoreless comparative ruler)",
     )
     p_eval.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images in v2")
     p_eval.add_argument("--joint-dims", action="store_true", help="Rank all 6 aspects in one joint JSON call instead of default KV-cached independent aspect forks")

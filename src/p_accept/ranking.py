@@ -20,6 +20,12 @@ from p_accept.calibration import MinMarginalScreener, ScreeningCertificate
 from p_accept.dossier import TechnicalDossier
 from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore
 from p_accept.evaluators.subagent import SubagentTasksPending
+from p_accept.rubric import (
+    RULER_PROMPT_VERSION,
+    load_ruler_stage_b_system_prompt,
+    render_ruler_stage_c_prompts,
+    ruler_prompt_digest,
+)
 
 DIMENSIONS: tuple[str, ...] = (
     "novelty",
@@ -38,7 +44,7 @@ DIMENSIONS_V2: tuple[str, ...] = (
     "overall",
 )
 
-V2_PROMPT_VERSIONS: frozenset[str] = frozenset({"v3_full_veto", "v4_rubric"})
+V2_PROMPT_VERSIONS: frozenset[str] = frozenset({"v3_full_veto", "v4_rubric", RULER_PROMPT_VERSION})
 
 # Prefix-shared "Read -> Fork -> Ask" independent single-aspect prompts:
 # Placing the immutable system prompt + full cohort dossiers FIRST ensures byte-identical
@@ -118,6 +124,60 @@ Return ONLY a valid JSON object containing ALL {n_papers} IDs exactly once:
 {{
   "ranking": ["best_id", "...", "worst_id"]
 }}"""
+
+RANKING_RULER_OVERALL_SUFFIX = """INDEPENDENT SINGLE-ASPECT EVALUATION — OVERALL MERIT (SCORELESS COMPARATIVE RANKING):
+Compare ALL {n_papers} peers directly head-to-head and rank STRICTLY from BEST to WORST on `overall` acceptance priority:
+- {rubric}
+- Respect each peer's locked `[Route / Paradigm / Compute]` tags, Q1-Q4 contrasts (exogenous bottleneck vs bespoke closed puzzle, causal mechanism vs static accounting, coupled loop vs stacking, honest Q4 stress boundary vs sanitized sandbox), Anti-Clarity-Tax, and Proportional Veto.
+- STRICTLY NO NUMERIC SCORES OR RATINGS: compare and order peers directly using ONLY `"ranking"` and `"brief_rationales"`.
+
+Return ONLY a valid JSON object with these exact keys:
+{{
+  "ranking": ["best_id", "...", "worst_id"],
+  "brief_rationales": {{
+    "Paper_01": "1 blunt comparative sentence explaining why it sits in the top, middle, or bottom tier."
+  }}
+}}"""
+
+RANKING_RULER_DIM_SUFFIX = """INDEPENDENT SINGLE-ASPECT EVALUATION — {dim_upper} ONLY (SCORELESS COMPARATIVE RANKING):
+Rank ALL {n_papers} papers STRICTLY and INDEPENDENTLY from BEST to WORST on `{dim}` ONLY (do NOT assign numbers or compensate across aspects):
+- {rubric}
+- Apply each peer's locked `[Route / Paradigm / Compute]` tags (`pure_theory` evaluated by proof closure/lower bounds; `heavy_compute` never penalized for `n_seeds=1` or single-backbone scope ceilings with honest cost accounting) and Single-Locus Q1-Q4 boundaries.
+
+Return ONLY a valid JSON object containing ALL {n_papers} IDs exactly once:
+{{
+  "ranking": ["best_id", "...", "worst_id"]
+}}"""
+
+RANKING_RULER_USER_TEMPLATE = """Compare the following {n_papers} anonymized scoreless forensic audits head-to-head across 6 orthogonal dimensions WITHOUT numeric scoring:
+1. `novelty`: Exogenous bottleneck, pre-paper insight surprise (no hindsight), paradigm/causal delta, and route-appropriate contribution.
+2. `methodology`: Design/formal soundness, external assumption realism, overhead honesty, causal parsimony, and boundary safeguards.
+3. `experiments`: Validation strength honoring locked `evidence_paradigm` & `compute_regime` (`pure_theory` proofs/bounds, `heavy_compute` 1-seed/single-locus fairness, static-accounting gap).
+4. `clarity`: Exposition clarity, precision, specs, and artifacts (tracked independently—NEVER lifts weak novelty or flaws on `overall`).
+5. `veto_resistance`: Adversarial PC survivability (#1 = cleanest / fewest fatal flaws vs thesis-breaking proof/leakage/trivial-collapse issues).
+6. `overall`: Holistic PC acceptance & scientific priority enforcing Anti-Clarity-Tax and Proportional Veto.
+
+Valid paper IDs (EVERY list MUST contain ALL {n_papers} IDs exactly once, ordered from BEST to WORST):
+{id_list_str}
+
+Return ONLY a valid JSON object with these exact keys (order lists only, no numerical ratings):
+{{
+  "rankings": {{
+    "novelty": ["best_id", "...", "worst_id"],
+    "methodology": ["best_id", "...", "worst_id"],
+    "experiments": ["best_id", "...", "worst_id"],
+    "clarity": ["best_id", "...", "worst_id"],
+    "veto_resistance": ["best_id", "...", "worst_id"],
+    "overall": ["best_id", "...", "worst_id"]
+  }},
+  "brief_rationales": {{
+    "Paper_01": "1 blunt comparative sentence explaining its tier."
+  }}
+}}
+
+COHORT FULL-PAPER FORENSIC AUDITS:
+{dossiers_block}
+"""
 
 RANKING_V3_SYSTEM_PROMPT = """You are an uncompromising, deeply technical Program Committee Chair comparing a cohort of anonymized full-paper forensic audits head-to-head.
 
@@ -309,6 +369,8 @@ class ComparativeRankResult:
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
     total_latency_s: float = 0.0
+    has_rel_scores: bool = True
+    per_perm_borda_means: list[float] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.borda_mean < 0.0 and self.dim_percentiles:
@@ -400,6 +462,11 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
 
     k_refs = results[0].k_refs
     n_perms = results[0].n_permutations
+    has_rel = all(getattr(r, "has_rel_scores", True) for r in results)
+    per_perm_borda = [
+        float(np.mean([r.per_perm_borda_means[i] for r in results if i < len(r.per_perm_borda_means)]))
+        for i in range(max((len(getattr(r, "per_perm_borda_means", [])) for r in results), default=0))
+    ]
     sb = compute_symmetric_borda(dim_pcts, dims=tuple(dims), k_refs=k_refs, n_perms=n_perms)
     return ComparativeRankResult(
         candidate_key=results[0].candidate_key,
@@ -410,10 +477,10 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
         dim_mean_ranks=dim_ranks,
         pl_theta_candidate=float(np.mean([r.pl_theta_candidate for r in results])),
         pl_margin=float(np.mean([r.pl_margin for r in results])),
-        rel_score_candidate=float(np.mean([r.rel_score_candidate for r in results])),
-        rel_score_ref_mean=float(np.mean([r.rel_score_ref_mean for r in results])),
-        rel_score_ref_std=float(np.mean([r.rel_score_ref_std for r in results])),
-        rel_score_z=float(np.mean([r.rel_score_z for r in results])),
+        rel_score_candidate=(float(np.mean([r.rel_score_candidate for r in results])) if has_rel else 0.0),
+        rel_score_ref_mean=(float(np.mean([r.rel_score_ref_mean for r in results])) if has_rel else 0.0),
+        rel_score_ref_std=(float(np.mean([r.rel_score_ref_std for r in results])) if has_rel else 1.0),
+        rel_score_z=(float(np.mean([r.rel_score_z for r in results])) if has_rel else 0.0),
         perm_std_overall=float(np.mean([r.perm_std_overall for r in results])),
         borda_mean=sb.mean_score,
         borda_bin_num=sb.bin_num,
@@ -431,6 +498,8 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
         total_prompt_tokens=sum(r.total_prompt_tokens for r in results),
         total_completion_tokens=sum(r.total_completion_tokens for r in results),
         total_latency_s=round(sum(r.total_latency_s for r in results), 3),
+        has_rel_scores=has_rel,
+        per_perm_borda_means=per_perm_borda,
     )
 
 
@@ -504,16 +573,19 @@ def _sanitize_ranking_list(
     expected_set = set(expected_ids)
     seen: set[str] = set()
     cleaned: list[str] = []
+    has_invalid_or_dup = not isinstance(raw_list, list) or len(raw_list) != len(expected_ids)
     if isinstance(raw_list, list):
         for item in raw_list:
             s = _canonical_paper_id(item, expected_set)
             if s in expected_set and s not in seen:
                 cleaned.append(s)
                 seen.add(s)
-    if strict and len(cleaned) != len(expected_ids):
+            else:
+                has_invalid_or_dup = True
+    if strict and (has_invalid_or_dup or len(cleaned) != len(expected_ids)):
         raise ValueError(
-            f"Invalid or incomplete ranking: expected all {len(expected_ids)} unique paper IDs, "
-            f"got {len(cleaned)} valid ID(s)."
+            f"Invalid or incomplete ranking: expected exact permutation of all {len(expected_ids)} unique paper IDs, "
+            f"got {raw_list!r}."
         )
     for eid in expected_ids:
         if eid not in seen:
@@ -522,9 +594,17 @@ def _sanitize_ranking_list(
     return cleaned
 
 
-def _validate_stage_b_fork_payload(parsed: Any, dim: str, expected_ids: list[str]) -> list[str]:
+def _validate_stage_b_fork_payload(
+    parsed: Any,
+    dim: str,
+    expected_ids: list[str],
+    *,
+    require_scoreless: bool = False,
+) -> list[str]:
     if not isinstance(parsed, dict):
         raise ValueError(f"Stage B '{dim}' fork response must be a JSON object.")
+    if require_scoreless and "relative_scores" in parsed:
+        raise ValueError("Scoreless v4_ruler Stage B fork must not emit 'relative_scores'.")
     raw = parsed.get("ranking")
     if raw is None and isinstance(parsed.get("rankings"), dict):
         raw = parsed["rankings"].get(dim)
@@ -532,10 +612,16 @@ def _validate_stage_b_fork_payload(parsed: Any, dim: str, expected_ids: list[str
 
 
 def _validate_stage_b_joint_payload(
-    parsed: Any, active_dims: tuple[str, ...], expected_ids: list[str]
+    parsed: Any,
+    active_dims: tuple[str, ...],
+    expected_ids: list[str],
+    *,
+    require_scoreless: bool = False,
 ) -> dict[str, list[str]]:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("rankings"), dict):
         raise ValueError("Stage B joint response must be a JSON object with a 'rankings' dictionary.")
+    if require_scoreless and "relative_scores" in parsed:
+        raise ValueError("Scoreless v4_ruler Stage B joint ranking must not emit 'relative_scores'.")
     rankings_obj = parsed["rankings"]
     return {dim: _sanitize_ranking_list(rankings_obj.get(dim), expected_ids, strict=True) for dim in active_dims}
 
@@ -576,9 +662,14 @@ def _build_perm_specs(
             id_list_str=", ".join(anon_ids),
             dossiers_block=dossiers_block,
         )
+        prompt_tag = (
+            f"{prompt_version}:{ruler_prompt_digest('ruler_stage_b_system')}"
+            if prompt_version == RULER_PROMPT_VERSION
+            else prompt_version
+        )
         cache_key = CheckpointStore.make_key(
             "rank_perm_v2",
-            prompt_version,
+            prompt_tag,
             *CheckpointStore.evaluator_key_parts(evaluator),
             block_sha,
             perm_idx,
@@ -608,9 +699,15 @@ def _run_dim_fork(
     checkpoint: CheckpointStore | None,
 ) -> tuple[dict[str, Any], int, int, float]:
     spec, dim = task
+    is_ruler = prompt_version == RULER_PROMPT_VERSION
+    prompt_tag = (
+        f"{prompt_version}:{ruler_prompt_digest('ruler_stage_b_system')}"
+        if is_ruler
+        else prompt_version
+    )
     ck = CheckpointStore.make_key(
         "rank_dim_fork_v1",
-        prompt_version,
+        prompt_tag,
         dim,
         *CheckpointStore.evaluator_key_parts(evaluator),
         spec["block_sha"],
@@ -619,7 +716,9 @@ def _run_dim_fork(
     cached = checkpoint.get(ck) if checkpoint is not None else None
     if cached is not None and isinstance(cached.get("parsed"), dict):
         try:
-            _validate_stage_b_fork_payload(cached["parsed"], dim, spec["anon_ids"])
+            _validate_stage_b_fork_payload(
+                cached["parsed"], dim, spec["anon_ids"], require_scoreless=is_ruler
+            )
             return (
                 cached["parsed"],
                 int(cached.get("prompt_tokens", 0)),
@@ -629,11 +728,14 @@ def _run_dim_fork(
         except ValueError:
             pass
 
+    sys_prompt = load_ruler_stage_b_system_prompt() if is_ruler else RANKING_FORK_SYSTEM_PROMPT
     if dim == "overall":
-        suffix = RANKING_FORK_OVERALL_SUFFIX.format(n_papers=n_items, rubric=DIM_RUBRICS["overall"])
-        max_tok = 1600
+        overall_tpl = RANKING_RULER_OVERALL_SUFFIX if is_ruler else RANKING_FORK_OVERALL_SUFFIX
+        suffix = overall_tpl.format(n_papers=n_items, rubric=DIM_RUBRICS["overall"])
+        max_tok = 650 if is_ruler else 1600
     else:
-        suffix = RANKING_FORK_DIM_SUFFIX.format(
+        dim_tpl = RANKING_RULER_DIM_SUFFIX if is_ruler else RANKING_FORK_DIM_SUFFIX
+        suffix = dim_tpl.format(
             n_papers=n_items, dim=dim, dim_upper=dim.upper(), rubric=DIM_RUBRICS.get(dim, dim)
         )
         max_tok = 400
@@ -644,13 +746,14 @@ def _run_dim_fork(
             cache_key=ck,
             stage="stage_b",
             result_field="parsed",
-            system_prompt=RANKING_FORK_SYSTEM_PROMPT,
+            system_prompt=sys_prompt,
             user_prompt=user_prompt,
             max_tokens=max_tok,
             record_template={
                 "perm_idx": spec["perm_idx"],
                 "dim": dim,
                 "expected_ids": list(spec["anon_ids"]),
+                "scoreless": is_ruler,
                 "model": f"{evaluator.provider}:{evaluator.model}",
             },
         )
@@ -660,10 +763,12 @@ def _run_dim_fork(
     resp = None
     parsed_res: dict[str, Any] = {}
     for _attempt in range(2):
-        resp = evaluator.complete_json(RANKING_FORK_SYSTEM_PROMPT, user_prompt, temperature=0.0, max_tokens=max_tok)
+        resp = evaluator.complete_json(sys_prompt, user_prompt, temperature=0.0, max_tokens=max_tok)
         parsed_res = resp.parsed or {}
         try:
-            _validate_stage_b_fork_payload(parsed_res, dim, spec["anon_ids"])
+            _validate_stage_b_fork_payload(
+                parsed_res, dim, spec["anon_ids"], require_scoreless=is_ruler
+            )
             last_val_err = None
             break
         except ValueError as exc:
@@ -830,17 +935,25 @@ def _execute_joint_dims(
     checkpoint: CheckpointStore | None,
     workers: int,
 ) -> list[tuple[dict[str, Any], int, int, float]]:
+    is_ruler = prompt_version == RULER_PROMPT_VERSION
     is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
-    sys_prompt = RANKING_V3_SYSTEM_PROMPT if is_v2_prompt else RANKING_SYSTEM_PROMPT
-    usr_template = RANKING_V3_USER_TEMPLATE if is_v2_prompt else RANKING_USER_TEMPLATE
-    max_tok = 2400 if is_v2_prompt else 2048
+    if is_ruler:
+        sys_prompt = load_ruler_stage_b_system_prompt()
+        usr_template = RANKING_RULER_USER_TEMPLATE
+        max_tok = 1400
+    else:
+        sys_prompt = RANKING_V3_SYSTEM_PROMPT if is_v2_prompt else RANKING_SYSTEM_PROMPT
+        usr_template = RANKING_V3_USER_TEMPLATE if is_v2_prompt else RANKING_USER_TEMPLATE
+        max_tok = 2400 if is_v2_prompt else 2048
 
     def _run_one(spec: dict[str, Any]) -> tuple[dict[str, Any], int, int, float]:
         ck = spec["cache_key"]
         cached = checkpoint.get(ck) if checkpoint is not None else None
         if cached is not None and isinstance(cached.get("parsed"), dict):
             try:
-                _validate_stage_b_joint_payload(cached["parsed"], active_dims, spec["anon_ids"])
+                _validate_stage_b_joint_payload(
+                    cached["parsed"], active_dims, spec["anon_ids"], require_scoreless=is_ruler
+                )
                 return (
                     cached["parsed"],
                     int(cached.get("prompt_tokens", 0)),
@@ -866,6 +979,7 @@ def _execute_joint_dims(
                     "perm_idx": spec["perm_idx"],
                     "expected_ids": list(spec["anon_ids"]),
                     "active_dims": list(active_dims),
+                    "scoreless": is_ruler,
                     "model": f"{evaluator.provider}:{evaluator.model}",
                 },
             )
@@ -878,7 +992,9 @@ def _execute_joint_dims(
             resp = evaluator.complete_json(sys_prompt, user_prompt, temperature=0.0, max_tokens=max_tok)
             parsed_res = resp.parsed or {}
             try:
-                _validate_stage_b_joint_payload(parsed_res, active_dims, spec["anon_ids"])
+                _validate_stage_b_joint_payload(
+                    parsed_res, active_dims, spec["anon_ids"], require_scoreless=is_ruler
+                )
                 last_val_err = None
                 break
             except ValueError as exc:
@@ -938,6 +1054,7 @@ def run_comparative_ranking(
     k_refs = len(references)
     ref_keys = [r.paper_key for r in references]
 
+    is_ruler_prompt = prompt_version == RULER_PROMPT_VERSION
     is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
     requested_dims = DIMENSIONS_V2 if is_v2_prompt else DIMENSIONS
 
@@ -1008,30 +1125,31 @@ def run_comparative_ranking(
                 pct = 1.0 - (cand_rank_1based - 1.0) / max(k_refs, 1)
                 per_perm_overall_pct.append(pct)
 
-        # Extract relative scores
+        # Extract relative scores only when prompt regime actually emits them (not v4_ruler)
         id_set = set(anon_ids)
-        rel_obj = {_canonical_paper_id(k, id_set): v for k, v in (parsed.get("relative_scores") or {}).items()}
         cand_aid = idx_to_anon[0]
-        try:
-            c_score = float(rel_obj.get(cand_aid, 6.5))
-        except (TypeError, ValueError):
-            c_score = 6.5
-        cand_rel_scores.append(c_score)
-
-        r_scores: list[float] = []
-        for ref_i in range(1, n_items):
-            r_aid = idx_to_anon[ref_i]
+        if not is_ruler_prompt:
+            rel_obj = {_canonical_paper_id(k, id_set): v for k, v in (parsed.get("relative_scores") or {}).items()}
             try:
-                r_scores.append(float(rel_obj.get(r_aid, 6.5)))
+                c_score = float(rel_obj.get(cand_aid, 6.5))
             except (TypeError, ValueError):
-                r_scores.append(6.5)
-        ref_rel_scores_all.append(r_scores)
+                c_score = 6.5
+            cand_rel_scores.append(c_score)
+
+            r_scores: list[float] = []
+            for ref_i in range(1, n_items):
+                r_aid = idx_to_anon[ref_i]
+                try:
+                    r_scores.append(float(rel_obj.get(r_aid, 6.5)))
+                except (TypeError, ValueError):
+                    r_scores.append(6.5)
+            ref_rel_scores_all.append(r_scores)
 
         rat_obj = {_canonical_paper_id(k, id_set): v for k, v in (parsed.get("brief_rationales") or {}).items()}
         if cand_aid in rat_obj and isinstance(rat_obj[cand_aid], str):
             cand_rationales.append(rat_obj[cand_aid])
 
-    # Aggregate mean rank and normalized rank percentile per dimension
+    # Aggregate mean rank, normalized percentile per dimension, and per-permutation D-dim Borda scores
     dim_mean_ranks: dict[str, float] = {}
     dim_percentiles: dict[str, float] = {}
     for dim in eval_dims:
@@ -1039,6 +1157,19 @@ def run_comparative_ranking(
         mean_r = float(np.mean(ranks))
         dim_mean_ranks[dim] = mean_r
         dim_percentiles[dim] = float(1.0 - (mean_r - 1.0) / max(k_refs, 1))
+
+    n_done_perms = len(dim_rankings_idx[eval_dims[0]]) if eval_dims else 0
+    per_perm_borda_means = [
+        float(
+            np.mean(
+                [
+                    1.0 - ((dim_rankings_idx[d][p_i].index(0) + 1) - 1.0) / max(k_refs, 1)
+                    for d in eval_dims
+                ]
+            )
+        )
+        for p_i in range(n_done_perms)
+    ]
 
     # Plackett-Luce log-strength (guarded when early stopping halted before all dims)
     pl_inputs = list(all_pl_rankings)
@@ -1071,21 +1202,30 @@ def run_comparative_ranking(
 
     sb = compute_symmetric_borda(dim_percentiles, dims=eval_dims, k_refs=k_refs, n_perms=n_permutations)
 
-    # Peer-anchored Stage A champion & veto deltas (model-bias invariant)
-    cand_champ = candidate.champion_score()
-    ref_champs = [r.champion_score() for r in references]
-    champion_delta = float(cand_champ - np.mean(ref_champs)) if ref_champs else 0.0
+    if is_ruler_prompt:
+        # Strict isolation: keep Stage A veto/champion tiers and numeric relative scores out of Stage B features.
+        champion_delta = 0.0
+        veto_delta = 0.0
+        rel_cand = 0.0
+        rel_ref_mean = 0.0
+        rel_ref_std = 1.0
+        rel_z = 0.0
+    else:
+        # Peer-anchored Stage A champion & veto deltas (model-bias invariant)
+        cand_champ = candidate.champion_score()
+        ref_champs = [r.champion_score() for r in references]
+        champion_delta = float(cand_champ - np.mean(ref_champs)) if ref_champs else 0.0
 
-    cand_veto = candidate.veto_score()
-    ref_vetos = [r.veto_score() for r in references]
-    veto_delta = float(cand_veto - np.mean(ref_vetos)) if ref_vetos else 0.0
+        cand_veto = candidate.veto_score()
+        ref_vetos = [r.veto_score() for r in references]
+        veto_delta = float(cand_veto - np.mean(ref_vetos)) if ref_vetos else 0.0
 
-    # Aggregate relative scores
-    rel_cand = float(np.mean(cand_rel_scores))
-    flat_refs = [s for sub in ref_rel_scores_all for s in sub]
-    rel_ref_mean = float(np.mean(flat_refs)) if flat_refs else 6.5
-    rel_ref_std = float(np.std(flat_refs, ddof=1)) if len(flat_refs) > 1 else 1.0
-    rel_z = float((rel_cand - rel_ref_mean) / max(rel_ref_std, 0.25))
+        # Aggregate relative scores
+        rel_cand = float(np.mean(cand_rel_scores))
+        flat_refs = [s for sub in ref_rel_scores_all for s in sub]
+        rel_ref_mean = float(np.mean(flat_refs)) if flat_refs else 6.5
+        rel_ref_std = float(np.std(flat_refs, ddof=1)) if len(flat_refs) > 1 else 1.0
+        rel_z = float((rel_cand - rel_ref_mean) / max(rel_ref_std, 0.25))
 
     perm_std = float(np.std(per_perm_overall_pct, ddof=1)) if len(per_perm_overall_pct) > 1 else 0.0
 
@@ -1117,6 +1257,8 @@ def run_comparative_ranking(
         total_prompt_tokens=total_pt,
         total_completion_tokens=total_ct,
         total_latency_s=round(total_lat, 3),
+        has_rel_scores=not is_ruler_prompt,
+        per_perm_borda_means=per_perm_borda_means,
     )
 
 
@@ -1274,15 +1416,18 @@ def exact_hypergeometric_ci(
 
     n0 = nh = n1 = 0
     for val in u_sample:
-        v2 = int(round(2.0 * float(val)))
+        fval = float(val)
+        if not math.isfinite(fval):
+            raise ValueError(f"Expected outcome in {{0.0, 0.5, 1.0}}, got {val}.")
+        v2 = int(round(2.0 * fval))
+        if abs(2.0 * fval - v2) > 1e-6 or v2 not in (0, 1, 2):
+            raise ValueError(f"Expected outcome in {{0.0, 0.5, 1.0}}, got {val}.")
         if v2 == 0:
             n0 += 1
         elif v2 == 1:
             nh += 1
-        elif v2 == 2:
-            n1 += 1
         else:
-            raise ValueError(f"Expected outcome in {{0.0, 0.5, 1.0}}, got {val}.")
+            n1 += 1
 
     obs_num = 2 * n1 + nh
     q_hat = obs_num / float(2 * a)
@@ -1367,6 +1512,7 @@ class DirectPairwiseResult:
     ci_high: float | None = None
     ci_alpha: float = 0.10
     total_latency_s: float = 0.0
+    has_margin_scale: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1375,7 +1521,7 @@ class DirectPairwiseResult:
 def run_direct_pairwise_verification(
     candidate_key: str,
     candidate_blind_text: str,
-    anchor_refs: list[tuple[str, str]],  # list of (ref_key, ref_blind_text), e.g., peers ranked #2, #5, #8
+    anchor_refs: list[tuple[str, str]],  # list of (ref_key, ref_blind_text), e.g., peers sampled via SRSWOR
     evaluator: BaseOfflineEvaluator,
     *,
     seed: int = 42,
@@ -1386,13 +1532,26 @@ def run_direct_pairwise_verification(
     strict: bool = True,
     k_refs: int | None = None,
     ci_alpha: float = 0.10,
+    binary_only: bool | None = None,
+    locked_meta_map: dict[str, str] | None = None,
 ) -> DirectPairwiseResult:
     """Run parallel, position-debiased head-to-head Advocate+Skeptic duels against anchor peers.
 
     When `bidirectional=True` (default), evaluates BOTH `(Cand=A, Ref=B)` and `(Ref=A, Cand=B)`
-    in parallel for every anchor so A/B position bias cancels to exact 0.0, averaging the two
-    signed margins and marking order-inconsistent flips as neutral ties (0.5 win credit).
+    in parallel for every anchor so A/B position bias cancels to exact 0.0, averaging outcomes
+    and marking order-inconsistent flips as neutral ties (0.5 win credit, h_j = 0).
+    When `binary_only=True` (default for `v6_pw_ruler`/`v4_ruler`), strips the numeric `[-3, +3]`
+    margin scale completely and adjudicates purely via binary `{A, B}` swap-consistent wins.
     """
+    is_binary = (prompt_version in ("v6_pw_ruler", RULER_PROMPT_VERSION)) if binary_only is None else bool(binary_only)
+    eff_prompt_version = (
+        f"v6_pw_ruler:{ruler_prompt_digest('ruler_stage_c_system', 'ruler_stage_c_user')}"
+        if is_binary
+        else prompt_version
+    )
+    meta_lookup = dict(locked_meta_map or {})
+    cand_meta = meta_lookup.get(candidate_key, "N/A")
+
     cand_ex = _head_tail_excerpt(candidate_blind_text)
     cand_sha = hashlib.sha256(cand_ex.encode("utf-8")).hexdigest()[:16]
 
@@ -1401,6 +1560,7 @@ def run_direct_pairwise_verification(
     for idx, (ref_key, ref_text) in enumerate(anchor_refs):
         ref_ex = _head_tail_excerpt(ref_text)
         ref_sha = hashlib.sha256(ref_ex.encode("utf-8")).hexdigest()[:16]
+        ref_meta = meta_lookup.get(ref_key, "N/A")
         if bidirectional:
             orientations = [True, False]
         else:
@@ -1409,9 +1569,12 @@ def run_direct_pairwise_verification(
             )
             orientations = [(flip_seed % 2) == 0]
         for cand_is_a in orientations:
+            meta_tag = f"{cand_meta}|{ref_meta}" if cand_is_a else f"{ref_meta}|{cand_meta}"
+            meta_sha = hashlib.sha256(meta_tag.encode("utf-8")).hexdigest()[:8] if is_binary else "std"
             ck = CheckpointStore.make_key(
                 "direct_pw_v2",
-                prompt_version,
+                eff_prompt_version,
+                meta_sha,
                 *CheckpointStore.evaluator_key_parts(evaluator),
                 cand_sha,
                 ref_sha,
@@ -1422,6 +1585,7 @@ def run_direct_pairwise_verification(
                     "anchor_idx": idx,
                     "ref_key": ref_key,
                     "ref_ex": ref_ex,
+                    "ref_meta": ref_meta,
                     "cand_is_a": cand_is_a,
                     "cache_key": ck,
                 }
@@ -1431,6 +1595,16 @@ def run_direct_pairwise_verification(
         if not strict:
             return
         winner = str(parsed.get("winner", "")).strip().upper()
+        if is_binary:
+            if "margin_A_minus_B" in parsed:
+                raise ValueError("Scoreless Stage C binary duel must not include 'margin_A_minus_B'.")
+            if winner not in ("A", "B"):
+                raise ValueError("Invalid winner in binary Stage C duel (expected 'A' or 'B').")
+            for fkey in ("advocate_A", "advocate_B", "skeptic_A", "skeptic_B", "verdict_reason"):
+                fval = parsed.get(fkey)
+                if not isinstance(fval, str) or not fval.strip():
+                    raise ValueError(f"Binary Stage C duel missing or empty string field {fkey!r}.")
+            return
         margin = parsed.get("margin_A_minus_B")
         if (
             winner not in ("A", "B")
@@ -1449,18 +1623,32 @@ def run_direct_pairwise_verification(
                 return cached["parsed"], float(cached.get("latency_s", 0.0))
             except ValueError:
                 pass
-        text_a, text_b = (cand_ex, job["ref_ex"]) if job["cand_is_a"] else (job["ref_ex"], cand_ex)
-        pw_prompt = PAIRWISE_USER_TEMPLATE.format(text_a=text_a, text_b=text_b)
+        if job["cand_is_a"]:
+            text_a, text_b = cand_ex, job["ref_ex"]
+            meta_a, meta_b = cand_meta, job["ref_meta"]
+        else:
+            text_a, text_b = job["ref_ex"], cand_ex
+            meta_a, meta_b = job["ref_meta"], cand_meta
+
+        if is_binary:
+            sys_p, pw_prompt = render_ruler_stage_c_prompts(text_a, text_b, meta_a=meta_a, meta_b=meta_b)
+            max_tok = 850
+        else:
+            sys_p = PAIRWISE_SYSTEM_PROMPT
+            pw_prompt = PAIRWISE_USER_TEMPLATE.format(text_a=text_a, text_b=text_b)
+            max_tok = 1000
+
         if getattr(evaluator, "is_host_subagent", False):
             evaluator.queue_task(
                 cache_key=ck,
                 stage="stage_c",
                 result_field="parsed",
-                system_prompt=PAIRWISE_SYSTEM_PROMPT,
+                system_prompt=sys_p,
                 user_prompt=pw_prompt,
-                max_tokens=1000,
+                max_tokens=max_tok,
                 record_template={
                     "model": f"{evaluator.provider}:{evaluator.model}",
+                    "binary_only": is_binary,
                 },
             )
             return {}, 0.0
@@ -1469,10 +1657,10 @@ def run_direct_pairwise_verification(
         parsed: dict[str, Any] = {}
         for _attempt in range(2):
             resp = evaluator.complete_json(
-                PAIRWISE_SYSTEM_PROMPT,
+                sys_p,
                 pw_prompt,
                 temperature=0.0,
-                max_tokens=1000,
+                max_tokens=max_tok,
             )
             parsed = resp.parsed or {}
             try:
@@ -1492,6 +1680,7 @@ def run_direct_pairwise_verification(
                     "candidate_key": candidate_key,
                     "ref_key": job["ref_key"],
                     "cand_is_a": job["cand_is_a"],
+                    "binary_only": is_binary,
                     "model": f"{evaluator.provider}:{evaluator.model}",
                     "parsed": parsed,
                     "latency_s": lat,
@@ -1510,6 +1699,10 @@ def run_direct_pairwise_verification(
 
     def _parse_signed(parsed: dict[str, Any], cand_is_a: bool) -> tuple[bool, float]:
         winner_raw = str(parsed.get("winner", "")).strip().upper()
+        c_won = (winner_raw == "A") if cand_is_a else (winner_raw == "B")
+        if is_binary:
+            c_margin = 1.0 if c_won else -1.0
+            return c_won, c_margin
         try:
             m_ab = float(parsed.get("margin_A_minus_B", 0.0))
         except (TypeError, ValueError):
@@ -1518,7 +1711,6 @@ def run_direct_pairwise_verification(
         if m_ab == 0.0 and winner_raw in ("A", "B"):
             m_ab = 1.0 if winner_raw == "A" else -1.0
         c_margin = m_ab if cand_is_a else -m_ab
-        c_won = (winner_raw == "A") if cand_is_a else (winner_raw == "B")
         if winner_raw not in ("A", "B"):
             c_won = c_margin > 0.0
         return c_won, c_margin
@@ -1543,32 +1735,36 @@ def run_direct_pairwise_verification(
             _, p_ba, _ = runs[1]
             won_ab, m_ab = _parse_signed(p_ab, True)
             won_ba, m_ba = _parse_signed(p_ba, False)
-            cand_margin = 0.5 * (m_ab + m_ba)
             consistent = (won_ab == won_ba)
             if consistent:
                 consistent_cnt += 1
                 outcome = "WIN" if won_ab else "LOSS"
                 u_j = 1.0 if won_ab else 0.0
+                cand_margin = (1.0 if won_ab else -1.0) if is_binary else 0.5 * (m_ab + m_ba)
             else:
                 outcome = "TIE"
                 u_j = 0.5
+                cand_margin = 0.0  # Antisymmetric flip resolves to exact neutral 0.0
             u_vals.append(u_j)
             margins.append(cand_margin)
-            details.append(
-                {
-                    "ref_key": ref_key,
-                    "bidirectional": True,
-                    "cand_won": bool(won_ab and won_ba),
-                    "outcome": outcome,
-                    "position_consistent": consistent,
-                    "cand_margin": round(cand_margin, 3),
-                    "margin_cand_first": m_ab,
-                    "margin_ref_first": m_ba,
-                    "advocate_cand": p_ab.get("advocate_A", ""),
-                    "skeptic_cand": p_ab.get("skeptic_A", ""),
-                    "verdict_reason": p_ab.get("verdict_reason", "") or p_ba.get("verdict_reason", ""),
-                }
-            )
+            entry: dict[str, Any] = {
+                "ref_key": ref_key,
+                "bidirectional": True,
+                "cand_won": bool(won_ab and won_ba),
+                "outcome": outcome,
+                "position_consistent": consistent,
+                "cand_margin": round(cand_margin, 3),
+                "advocate_cand": p_ab.get("advocate_A", ""),
+                "skeptic_cand": p_ab.get("skeptic_A", ""),
+                "verdict_reason": p_ab.get("verdict_reason", "") or p_ba.get("verdict_reason", ""),
+            }
+            if is_binary:
+                entry["vote_cand_first"] = "cand" if won_ab else "ref"
+                entry["vote_ref_first"] = "cand" if won_ba else "ref"
+            else:
+                entry["margin_cand_first"] = m_ab
+                entry["margin_ref_first"] = m_ba
+            details.append(entry)
         elif runs:
             job0, p0, _ = runs[0]
             c_is_a = bool(job0["cand_is_a"])
@@ -1599,7 +1795,7 @@ def run_direct_pairwise_verification(
         model=f"{evaluator.provider}:{evaluator.model}",
         n_anchors=n_a,
         pw_win_rate=float(summary["q_hat"]),
-        pw_margin_mean=float(np.mean(margins)) if margins else 0.0,
+        pw_margin_mean=0.0 if is_binary else (float(np.mean(margins)) if margins else 0.0),
         anchor_keys=[rk for rk, _ in anchor_refs],
         anchor_details=details,
         bidirectional=bidirectional,
@@ -1610,6 +1806,7 @@ def run_direct_pairwise_verification(
         ci_high=float(summary["ci_high"]),
         ci_alpha=float(ci_alpha),
         total_latency_s=round(total_lat, 3),
+        has_margin_scale=not is_binary,
     )
 
 
@@ -1678,13 +1875,14 @@ def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPai
 
     eff_k = max([int(getattr(r, "k_refs", 10) or 10) for r in results] + [len(merged_u), 1])
     ci_alpha = float(getattr(results[0], "ci_alpha", 0.10))
+    has_margin = all(getattr(r, "has_margin_scale", True) for r in results)
     summary = summarize_stage_c(merged_u, eff_k, alpha=ci_alpha)
     return DirectPairwiseResult(
         candidate_key=results[0].candidate_key,
         model=" + ".join(r.model for r in results),
         n_anchors=results[0].n_anchors,
         pw_win_rate=float(summary["q_hat"]),
-        pw_margin_mean=float(np.mean([r.pw_margin_mean for r in results])),
+        pw_margin_mean=0.0 if not has_margin else float(np.mean([r.pw_margin_mean for r in results])),
         anchor_keys=anchor_keys,
         anchor_details=merged_details,
         bidirectional=all(r.bidirectional for r in results),
@@ -1695,4 +1893,5 @@ def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPai
         ci_high=float(summary["ci_high"]),
         ci_alpha=ci_alpha,
         total_latency_s=round(sum(r.total_latency_s for r in results), 3),
+        has_margin_scale=has_margin,
     )

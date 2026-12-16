@@ -15,7 +15,16 @@ from pathlib import Path
 from typing import Any
 
 from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore
-from p_accept.rubric import RUBRIC_PROMPT_VERSION, evaluate_paper_rubric, rubric_prompt_digest
+from p_accept.rubric import (
+    RUBRIC_PROMPT_VERSION,
+    RULER_PROMPT_VERSION,
+    evaluate_paper_rubric,
+    evaluate_paper_ruler,
+    rubric_prompt_digest,
+    ruler_prompt_digest,
+    validate_ruler_dossier_payload,
+    validate_ruler_stage_a_payload,
+)
 
 VETO_SEVERITY_MAP: dict[str, float] = {
     "none": 1.0,
@@ -61,6 +70,11 @@ def validate_dossier_payload(parsed: Any, *, prompt_version: str = "v3_full_veto
     """Strictly validate a Stage A Forensic Technical Audit JSON response."""
     if not isinstance(parsed, dict) or not parsed:
         raise ValueError("Stage A dossier response must be a non-empty JSON object.")
+
+    if prompt_version == RULER_PROMPT_VERSION:
+        if parsed.get("prompt_version") == RULER_PROMPT_VERSION and "veto_audit" not in parsed:
+            return validate_ruler_dossier_payload(parsed)
+        return validate_ruler_stage_a_payload(parsed)
 
     is_v3_like = prompt_version in ("v3_full_veto", RUBRIC_PROMPT_VERSION)
     req_fields = _V3_REQUIRED_STR_FIELDS if is_v3_like else _FORENSIC_REQUIRED_STR_FIELDS
@@ -185,11 +199,55 @@ class TechnicalDossier:
                 return CHAMPION_STRENGTH_MAP["best_paper_caliber" if k == "best_paper" else k]
         return 0.5
 
+    def locked_routing_header(self) -> str:
+        """Return compact Stage-A-locked routing tags (Route/Paradigm/Compute) if available."""
+        d = self.dossier
+        if d.get("prompt_version") == RULER_PROMPT_VERSION and isinstance(d.get("routing"), dict):
+            rt = d["routing"]
+            return (
+                f"Route={rt.get('contribution_type', 'N/A')}, "
+                f"Paradigm={rt.get('evidence_paradigm', 'N/A')}, "
+                f"Compute={rt.get('compute_regime', 'N/A')}"
+            )
+        rub = d.get("rubric_assessment")
+        if isinstance(rub, dict) and isinstance(rub.get("routing"), dict):
+            rt = rub["routing"]
+            return (
+                f"Route={rt.get('novelty_routing_mode', 'N/A')}, "
+                f"Paradigm={rt.get('evidence_paradigm', 'N/A')}, "
+                f"Compute={rt.get('compute_regime', 'N/A')}"
+            )
+        return "N/A"
+
     def render_for_comparison(self, anon_id: str) -> str:
         """Render the forensic audit cleanly under a fresh anonymous ID for Stage B ranking."""
         d = self.dossier
         strengths = "\n".join(f"  - {s}" for s in (d.get("key_strengths") or [])[:4])
         weaknesses = "\n".join(f"  - {w}" for w in (d.get("key_weaknesses_and_gaps") or [])[:5])
+        if d.get("prompt_version") == RULER_PROMPT_VERSION:
+            # Strict allowlist: withhold fatal_flaw_severity, champion_strength, active_traps, and any scores.
+            rt = d.get("routing") or {}
+            ep = d.get("epistemic_audit") or {}
+            clar = d.get("clarity_and_reproducibility") or {}
+            return (
+                f"### [{anon_id}]\n"
+                f"- **Area:** {d.get('research_area', 'N/A')}\n"
+                f"- **Locked Tags:** Route={rt.get('contribution_type', 'N/A')}, "
+                f"Paradigm={rt.get('evidence_paradigm', 'N/A')}, Compute={rt.get('compute_regime', 'N/A')}\n"
+                f"- **Core Claim:** {d.get('paper_core_claim', '')}\n"
+                f"- **Epistemic Audit (Q1–Q4):**\n"
+                f"  - Q1 Exogenous vs. Endogenous: {ep.get('q1_exogenous_vs_artificial', '')}\n"
+                f"  - Q2 Causal vs. Accounting: {ep.get('q2_causal_vs_accounting', '')}\n"
+                f"  - Q3 Coupling vs. Stacking: {ep.get('q3_coupling_vs_stacking', '')}\n"
+                f"  - Q4 Stress vs. Sandbox: {ep.get('q4_stress_vs_sandbox', '')}\n"
+                f"- **Novelty Audit:** {d.get('novelty_audit', '')}\n"
+                f"- **Methodology & Soundness Audit:** {d.get('methodology_audit', '')}\n"
+                f"- **Evaluation & Evidence Audit:** {d.get('experiments_audit', '')}\n"
+                f"- **Clarity & Artifacts ({clar.get('artifact_availability', 'N/A')}):** "
+                f"{clar.get('exposition_and_specs', '')}\n"
+                f"- **Key Strengths:**\n{strengths}\n"
+                f"- **Concrete Weaknesses & Gaps (Worst First):**\n{weaknesses}"
+            )
         if "novelty_and_delta_audit" in d or "fatal_flaw_severity" in d:
             rubric_line = ""
             rub = d.get("rubric_assessment")
@@ -299,11 +357,12 @@ def extract_dossier(
     # images themselves so figure-only revisions cannot hit legacy "visN" entries.
     image_hashes = [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in (eff_images or [])]
     text_sha = hashlib.sha256(neutral_text.encode("utf-8")).hexdigest()[:16]
-    prompt_tag = (
-        f"{prompt_version}:{rubric_prompt_digest()}"
-        if prompt_version == RUBRIC_PROMPT_VERSION
-        else prompt_version
-    )
+    if prompt_version == RULER_PROMPT_VERSION:
+        prompt_tag = f"{prompt_version}:{ruler_prompt_digest('ruler_stage_a_system', 'ruler_stage_a_user')}"
+    elif prompt_version == RUBRIC_PROMPT_VERSION:
+        prompt_tag = f"{prompt_version}:{rubric_prompt_digest()}"
+    else:
+        prompt_tag = prompt_version
     cache_key = CheckpointStore.make_key(
         "dossier_v2",
         prompt_tag,
@@ -314,15 +373,70 @@ def extract_dossier(
     if checkpoint is not None:
         cached = checkpoint.get(cache_key)
         if cached is not None and isinstance(cached.get("dossier"), dict):
+            cached_dossier = cached["dossier"]
+            cache_valid = True
+            if strict:
+                try:
+                    if prompt_version == RULER_PROMPT_VERSION:
+                        cached_dossier = validate_ruler_dossier_payload(cached_dossier)
+                    elif prompt_version == RUBRIC_PROMPT_VERSION:
+                        cached_dossier = validate_dossier_payload(cached_dossier, prompt_version=prompt_version)
+                    else:
+                        area = cached_dossier.get("research_area")
+                        cache_valid = isinstance(area, str) and bool(area.strip())
+                except ValueError:
+                    cache_valid = False
+            if cache_valid:
+                return TechnicalDossier(
+                    paper_key=paper_key,
+                    model=cached.get("model", evaluator.model),
+                    dossier=cached_dossier,
+                    prompt_tokens=int(cached.get("prompt_tokens", 0)),
+                    completion_tokens=int(cached.get("completion_tokens", 0)),
+                    latency_s=float(cached.get("latency_s", 0.0)),
+                    vision_used=bool(cached.get("vision_used", use_vision)),
+                )
+
+    if prompt_version == RULER_PROMPT_VERSION:
+        ruler_res = evaluate_paper_ruler(
+            paper_key,
+            neutral_text,
+            evaluator,
+            checkpoint=checkpoint,
+            image_paths=eff_images,
+        )
+        if ruler_res is None:
             return TechnicalDossier(
                 paper_key=paper_key,
-                model=cached.get("model", evaluator.model),
-                dossier=cached["dossier"],
-                prompt_tokens=int(cached.get("prompt_tokens", 0)),
-                completion_tokens=int(cached.get("completion_tokens", 0)),
-                latency_s=float(cached.get("latency_s", 0.0)),
-                vision_used=bool(cached.get("vision_used", use_vision)),
+                model=f"{evaluator.provider}:{evaluator.model}",
+                dossier={},
+                vision_used=use_vision,
             )
+        usage = ruler_res.get("usage") or {}
+        actual_vision = bool(usage.get("vision_used", False))
+        td = TechnicalDossier(
+            paper_key=paper_key,
+            model=str(ruler_res.get("model") or f"{evaluator.provider}:{evaluator.model}"),
+            dossier=dict(ruler_res["dossier"]),
+            prompt_tokens=int(usage.get("prompt_tokens", 0)),
+            completion_tokens=int(usage.get("completion_tokens", 0)),
+            latency_s=float(usage.get("latency_s", 0.0)),
+            vision_used=actual_vision,
+        )
+        if checkpoint is not None:
+            save_ck = (
+                CheckpointStore.make_key(
+                    "dossier_v2",
+                    prompt_tag,
+                    "txt",
+                    *CheckpointStore.evaluator_key_parts(evaluator),
+                    text_sha,
+                )
+                if (use_vision and not actual_vision)
+                else cache_key
+            )
+            checkpoint.put(save_ck, td.to_dict())
+        return td
 
     if prompt_version == RUBRIC_PROMPT_VERSION:
         rubric_res = evaluate_paper_rubric(

@@ -113,8 +113,11 @@ def veto_cap_note(pos: dict[str, Any], *, lang: str = "en") -> str:
 
 
 def order_margins(duel: dict[str, Any]) -> str:
-    """Both signed margins in the draft's frame (draft first / draft second)."""
+    """Both signed margins or binary A/B votes in the draft's frame (draft first / draft second)."""
     if "margin_cand_first" not in duel or "margin_ref_first" not in duel:
+        if "vote_cand_first" in duel and "vote_ref_first" in duel:
+            lbl = lambda v: "Cand" if v == "cand" else "Ref"
+            return f"{lbl(duel['vote_cand_first'])} / {lbl(duel['vote_ref_first'])}"
         return "—"
     def _fmt(v: Any) -> str:
         num = float(v)
@@ -381,20 +384,24 @@ def format_report_markdown(
             f"| **{dim.replace('_', ' ').title()}** | **{pct*100:.1f}%** | `{_unicode_bar(pct)}` | {mr:.2f} | {_standing_tag(pct)} |"
         )
 
-    lines.extend(
-        [
-            "",
-            f"- **Plackett-Luce Latent Margin ($\\Delta_{{PL}}$):** `{rank_res.pl_margin:+.3f}`",
-            f"- **Symmetric Borda Mean ($m$):** `{borda_m:.4f}`",
-            f"- **Cohort-Anchored Relative Score Z-Score:** `{rank_res.rel_score_z:+.2f}` (candidate `{rank_res.rel_score_candidate:.2f}` vs. ref mean `{rank_res.rel_score_ref_mean:.2f}`)",
-            f"- **Permutation Stability ($\\sigma_{{perm}}$):** `{rank_res.perm_std_overall:.3f}`",
-        ]
-    )
+    has_rel_scores = bool(getattr(rank_res, "has_rel_scores", True))
+    stat_lines = [
+        "",
+        f"- **Plackett-Luce Latent Margin ($\\Delta_{{PL}}$):** `{rank_res.pl_margin:+.3f}`",
+        f"- **Symmetric Borda Mean ($m$):** `{borda_m:.4f}`",
+    ]
+    if has_rel_scores:
+        stat_lines.append(
+            f"- **Cohort-Anchored Relative Score Z-Score:** `{rank_res.rel_score_z:+.2f}` (candidate `{rank_res.rel_score_candidate:.2f}` vs. ref mean `{rank_res.rel_score_ref_mean:.2f}`)"
+        )
+    stat_lines.append(f"- **Permutation Stability ($\\sigma_{{perm}}$):** `{rank_res.perm_std_overall:.3f}`")
+    lines.extend(stat_lines)
 
     if pairwise_res is not None and pairwise_res.anchor_details:
         wins = sum(1 for d in pairwise_res.anchor_details if d.get("outcome") == "WIN" or (d.get("outcome") is None and d.get("cand_won")))
         ties = sum(1 for d in pairwise_res.anchor_details if d.get("outcome") == "TIE")
         total_m = len(pairwise_res.anchor_details)
+        has_margin_scale = bool(getattr(pairwise_res, "has_margin_scale", True))
         swap_note = (
             f" · A/B+B/A swap-consistent `{pairwise_res.swap_consistency_rate*100:.0f}%`"
             if getattr(pairwise_res, "bidirectional", False)
@@ -405,6 +412,12 @@ def format_report_markdown(
             se = float(getattr(pairwise_res, "var_hat", 0.0) or 0.0) ** 0.5
             ci_note = f", exact 90% hypergeometric CI `[{pairwise_res.ci_low*100:.0f}%, {pairwise_res.ci_high*100:.0f}%]`, SE `{se*100:.1f}%`"
         rec_str = f"{wins}W-{ties}T-{total_m - wins - ties}L" if ties else f"{wins} / {total_m} wins"
+        margin_summary = (
+            f", mean dominance margin `{pairwise_res.pw_margin_mean:+.2f}` on $[-3, +3]$"
+            if has_margin_scale
+            else ", scoreless binary adjudication"
+        )
+        col_hdr = "Margin" if has_margin_scale else "A/B Votes"
         lines.extend(
             [
                 "",
@@ -413,9 +426,9 @@ def format_report_markdown(
                 "## Direct Head-to-Head Pairwise Verification (Advocate + Skeptic · SRSWOR)",
                 "",
                 f"- **Record vs. SRSWOR Accepted Anchors (`{_anchor_ranks(getattr(rank_res, 'ref_ordered_keys', None), getattr(pairwise_res, 'anchor_keys', None))}`):** **{rec_str}** "
-                f"(`\\hat{{Q}}_C = {pairwise_res.pw_win_rate*100:.0f}%`{ci_note}, mean dominance margin `{pairwise_res.pw_margin_mean:+.2f}` on $[-3, +3]$){swap_note}",
+                f"(`\\hat{{Q}}_C = {pairwise_res.pw_win_rate*100:.0f}%`{ci_note}{margin_summary}){swap_note}",
                 "",
-                "| Anchor Peer | Outcome | Margin | Verdict Summary |",
+                f"| Anchor Peer | Outcome | {col_hdr} | Verdict Summary |",
                 "| :--- | :---: | :---: | :--- |",
             ]
         )
@@ -428,7 +441,8 @@ def format_report_markdown(
             else:
                 outcome = "LOSS"
             reason = str(d.get("verdict_reason", "")).replace("\n", " ").replace("|", "/")
-            lines.append(f"| `{d['ref_key']}` | **{outcome}** | `{d['cand_margin']:+.1f}` | {reason} |")
+            cell = f"`{d['cand_margin']:+.1f}`" if has_margin_scale else f"`{order_margins(d)}`"
+            lines.append(f"| `{d['ref_key']}` | **{outcome}** | {cell} | {reason} |")
 
     if oral_comparison and oral_comparison.get("status") == "scored":
         cohort_lbl = str(oral_comparison.get("cohort_label") or "Oral")
@@ -505,6 +519,22 @@ def format_report_markdown(
         if flaw_s:
             lines.append(f"- **Veto Risk / Fatal Flaw Audit (`{flaw_s}`):** {flaw_r or '—'}")
         lines.append("")
+
+    if cand_dossier.get("prompt_version") == "v4_ruler":
+        rt = cand_dossier.get("routing") or {}
+        clar = cand_dossier.get("clarity_and_reproducibility") or {}
+        lines.extend(
+            [
+                "### Stage A Scoreless Ruler Audit (`v4_ruler`)",
+                "",
+                f"- **Pre-Comparison Routing Lock:** Route `{rt.get('contribution_type', 'N/A')}` · "
+                f"Paradigm `{rt.get('evidence_paradigm', 'N/A')}` · "
+                f"Compute `{rt.get('compute_regime', 'N/A')}` · "
+                f"Artifacts `{clar.get('artifact_availability', 'N/A')}`",
+                f"- **Core Claim:** {cand_dossier.get('paper_core_claim', '—')}",
+                "",
+            ]
+        )
 
     rubric = cand_dossier.get("rubric_assessment")
     if isinstance(rubric, dict) and isinstance(rubric.get("scores"), dict):

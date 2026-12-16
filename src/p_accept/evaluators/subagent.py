@@ -26,6 +26,7 @@ EXIT_SUBAGENT_PENDING = 3
 STAGE_DESCRIPTIONS: dict[str, str] = {
     "stage_a": "Stage A blind forensic technical dossier extraction",
     "stage_a_rubric": "Stage A blind unified Novelty + 5-Dimension calibrated rubric extraction",
+    "stage_a_ruler": "Stage A blind scoreless forensic audit & pre-comparison routing lock",
     "stage_b": "Stage B blind multi-permutation aspect & overall ranking",
     "stage_c": "Stage C blind bidirectional A/B + B/A pairwise duels",
 }
@@ -226,18 +227,29 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
 
         validate_unified_rubric_payload(parsed)
         return
+    if stage == "stage_a_ruler":
+        from p_accept.rubric import validate_ruler_stage_a_payload
+
+        validate_ruler_stage_a_payload(parsed)
+        return
     if stage == "stage_b":
         expected_ids = tpl.get("expected_ids")
         dim = tpl.get("dim")
         active_dims = tpl.get("active_dims")
+        require_scoreless = bool(tpl.get("scoreless"))
         if isinstance(expected_ids, list) and expected_ids:
             from p_accept.ranking import _validate_stage_b_fork_payload, _validate_stage_b_joint_payload
 
             if dim:
-                _validate_stage_b_fork_payload(parsed, str(dim), [str(x) for x in expected_ids])
+                _validate_stage_b_fork_payload(
+                    parsed, str(dim), [str(x) for x in expected_ids], require_scoreless=require_scoreless
+                )
             elif isinstance(active_dims, list) and active_dims:
                 _validate_stage_b_joint_payload(
-                    parsed, tuple(str(d) for d in active_dims), [str(x) for x in expected_ids]
+                    parsed,
+                    tuple(str(d) for d in active_dims),
+                    [str(x) for x in expected_ids],
+                    require_scoreless=require_scoreless,
                 )
         else:
             raw_r = parsed.get("ranking") or parsed.get("rankings")
@@ -245,6 +257,16 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
                 raise ValueError("Stage B response missing 'ranking' / 'rankings'.")
     elif stage == "stage_c":
         winner = str(parsed.get("winner") or "").strip().upper()
+        if tpl.get("binary_only"):
+            if "margin_A_minus_B" in parsed:
+                raise ValueError("Scoreless Stage C binary duel must not include 'margin_A_minus_B'.")
+            if winner not in ("A", "B"):
+                raise ValueError("Stage C binary duel 'winner' must be 'A' or 'B'.")
+            for fkey in ("advocate_A", "advocate_B", "skeptic_A", "skeptic_B", "verdict_reason"):
+                fval = parsed.get(fkey)
+                if not isinstance(fval, str) or not fval.strip():
+                    raise ValueError(f"Stage C binary duel missing or empty string field {fkey!r}.")
+            return
         margin = parsed.get("margin_A_minus_B")
         if (
             winner not in ("A", "B")

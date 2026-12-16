@@ -22,6 +22,7 @@ from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore
 from p_accept.resources import bundled_path
 
 RUBRIC_PROMPT_VERSION = "v4_rubric"
+RULER_PROMPT_VERSION = "v4_ruler"
 
 PROMPT_FILENAMES: dict[str, str] = {
     "rubric_system": "rubric_system_prompt.md",
@@ -31,6 +32,37 @@ PROMPT_FILENAMES: dict[str, str] = {
     "five_dims_system": "five_dimensions_system_prompt.md",
     "five_dims_user": "five_dimensions_user_prompt.md",
 }
+
+RULER_PROMPT_FILENAMES: dict[str, str] = {
+    "ruler_stage_a_system": "ruler_stage_a_system.md",
+    "ruler_stage_a_user": "ruler_stage_a_user.md",
+    "ruler_stage_b_system": "ruler_stage_b_system.md",
+    "ruler_stage_c_system": "ruler_stage_c_system.md",
+    "ruler_stage_c_user": "ruler_stage_c_user.md",
+}
+
+RULER_COMPUTE_REGIMES: frozenset[str] = frozenset(
+    {"heavy_compute", "light_or_medium_compute", "not_applicable", "unknown"}
+)
+RULER_ARTIFACT_AVAILABILITIES: frozenset[str] = frozenset(
+    {"public_repo", "reconstructible_without_url", "insufficient_spec"}
+)
+RULER_ACTIVE_TRAPS: frozenset[str] = frozenset(
+    {
+        "none",
+        "textbook_static_accounting",
+        "artificial_closed_assumption",
+        "zero_gain_or_collapse",
+        "broken_core_proof_or_leakage",
+        "confounder_unablated",
+        "severe_hype_mismatch",
+        "crowded_lineage_slop",
+    }
+)
+RULER_FLAW_SEVERITIES: frozenset[str] = frozenset({"none", "minor", "major", "fatal"})
+RULER_CHAMPION_STRENGTHS: frozenset[str] = frozenset(
+    {"none", "weak", "solid", "strong_champion", "best_paper_caliber"}
+)
 
 NOVELTY_ROUTING_MODES: frozenset[str] = frozenset(
     {"fallback_default", "analytical_diagnostic_route", "strict_novelty_ruler"}
@@ -159,6 +191,33 @@ def rubric_prompt_digest() -> str:
     return hasher.hexdigest()[:12]
 
 
+def ruler_prompt_path(key: str) -> Path:
+    """Resolve the bundled path for one of the built-in scoreless v4_ruler prompts."""
+    if key not in RULER_PROMPT_FILENAMES:
+        raise KeyError(f"Unknown ruler prompt key {key!r}; expected one of {sorted(RULER_PROMPT_FILENAMES)}")
+    return bundled_path("prompts", RULER_PROMPT_FILENAMES[key])
+
+
+def load_ruler_prompt_text(key: str) -> str:
+    """Read a built-in scoreless v4_ruler prompt markdown file verbatim."""
+    path = ruler_prompt_path(key)
+    if not path.is_file():
+        raise FileNotFoundError(f"Built-in v4_ruler prompt missing at {path}")
+    return path.read_text(encoding="utf-8")
+
+
+def ruler_prompt_digest(*keys: str) -> str:
+    """Return a content hash of selected v4_ruler prompts to bust stale caches safely."""
+    target_keys = keys if keys else ("ruler_stage_a_system", "ruler_stage_a_user")
+    hasher = hashlib.sha256()
+    for key in target_keys:
+        hasher.update(key.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(load_ruler_prompt_text(key).encode("utf-8"))
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:12]
+
+
 def _substitute_placeholders(template: str, replacements: dict[str, str]) -> str:
     """Replace named `{key}` placeholders in a single pass without touching JSON/LaTeX braces."""
     keys_pat = "|".join(re.escape(k) for k in replacements)
@@ -177,6 +236,39 @@ def render_unified_rubric_prompts(paper_text: str, *, use_vision: bool = False) 
     sys_prompt = load_prompt_text("rubric_system")
     usr_tpl = _inject_vision_addendum(load_prompt_text("rubric_user"), use_vision=use_vision)
     return sys_prompt, _substitute_placeholders(usr_tpl, {"paper_text": paper_text})
+
+
+def render_ruler_stage_a_prompts(paper_text: str, *, use_vision: bool = False) -> tuple[str, str]:
+    """Return `(system_prompt, user_prompt)` for the scoreless v4_ruler Stage A audit."""
+    sys_prompt = load_ruler_prompt_text("ruler_stage_a_system")
+    usr_tpl = _inject_vision_addendum(load_ruler_prompt_text("ruler_stage_a_user"), use_vision=use_vision)
+    return sys_prompt, _substitute_placeholders(usr_tpl, {"paper_text": paper_text})
+
+
+def load_ruler_stage_b_system_prompt() -> str:
+    """Return the scoreless comparative-ruler Stage B system prompt."""
+    return load_ruler_prompt_text("ruler_stage_b_system")
+
+
+def render_ruler_stage_c_prompts(
+    text_a: str,
+    text_b: str,
+    *,
+    meta_a: str = "N/A",
+    meta_b: str = "N/A",
+) -> tuple[str, str]:
+    """Return `(system_prompt, user_prompt)` for the scoreless binary v4_ruler Stage C duel."""
+    sys_prompt = load_ruler_prompt_text("ruler_stage_c_system")
+    usr_tpl = load_ruler_prompt_text("ruler_stage_c_user")
+    return sys_prompt, _substitute_placeholders(
+        usr_tpl,
+        {
+            "meta_a": meta_a.strip() or "N/A",
+            "text_a": text_a,
+            "meta_b": meta_b.strip() or "N/A",
+            "text_b": text_b,
+        },
+    )
 
 
 def render_novelty_prompts(paper_text: str, *, use_vision: bool = False) -> tuple[str, str]:
@@ -899,3 +991,277 @@ def evaluate_paper_rubric(
         vision_used if ctx.eff_images else False,
     )
     return build_rubric_result(rubric_data["novelty"], rubric_data["five_dimensions"], result_meta)
+
+
+def _req_str(obj: dict[str, Any], key: str, *, ctx: str) -> str:
+    val = obj.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"{ctx} missing or empty required string field {key!r}.")
+    return val.strip()
+
+
+def _req_str_list(obj: dict[str, Any], key: str, *, ctx: str) -> list[str]:
+    items = obj.get(key)
+    if not isinstance(items, list) or not items or not all(isinstance(x, str) and x.strip() for x in items):
+        raise ValueError(f"{ctx} field {key!r} must be a non-empty list of strings.")
+    return [x.strip() for x in items]
+
+
+def _validate_ruler_routing(raw_routing: Any) -> dict[str, Any]:
+    if not isinstance(raw_routing, dict):
+        raise ValueError("v4_ruler routing must be a JSON object.")
+    is_bench = raw_routing.get("is_benchmark_paper")
+    if not isinstance(is_bench, bool):
+        raise ValueError("v4_ruler routing.is_benchmark_paper must be a boolean.")
+    ctype = _req_str(raw_routing, "contribution_type", ctx="v4_ruler routing").lower()
+    if ctype not in NOVELTY_ROUTING_MODES:
+        raise ValueError(f"v4_ruler invalid routing.contribution_type {ctype!r}.")
+    if is_bench and ctype != "fallback_default":
+        raise ValueError("v4_ruler benchmark paper must lock contribution_type='fallback_default'.")
+    if not is_bench and ctype == "fallback_default":
+        raise ValueError("v4_ruler contribution_type='fallback_default' requires is_benchmark_paper=true.")
+    paradigm = _req_str(raw_routing, "evidence_paradigm", ctx="v4_ruler routing").lower()
+    if paradigm not in EVIDENCE_PARADIGMS:
+        raise ValueError(f"v4_ruler invalid routing.evidence_paradigm {paradigm!r}.")
+    compute = _req_str(raw_routing, "compute_regime", ctx="v4_ruler routing").lower()
+    if compute not in RULER_COMPUTE_REGIMES:
+        raise ValueError(f"v4_ruler invalid routing.compute_regime {compute!r}.")
+    rationale = _req_str(raw_routing, "routing_rationale", ctx="v4_ruler routing")
+    return {
+        "is_benchmark_paper": is_bench,
+        "contribution_type": ctype,
+        "evidence_paradigm": paradigm,
+        "compute_regime": compute,
+        "routing_rationale": rationale,
+    }
+
+
+def _validate_ruler_veto_audit(raw_veto: Any) -> dict[str, Any]:
+    if not isinstance(raw_veto, dict):
+        raise ValueError("v4_ruler veto_audit must be a JSON object.")
+    raw_traps = _req_str_list(raw_veto, "active_traps", ctx="v4_ruler veto_audit")
+    traps: list[str] = []
+    for trap in raw_traps:
+        t_norm = trap.lower().replace(" ", "_")
+        if t_norm not in RULER_ACTIVE_TRAPS:
+            raise ValueError(f"v4_ruler invalid veto_audit.active_traps tag {trap!r}.")
+        if t_norm not in traps:
+            traps.append(t_norm)
+    if "none" in traps and len(traps) > 1:
+        traps = [t for t in traps if t != "none"]
+    sev = _req_str(raw_veto, "fatal_flaw_severity", ctx="v4_ruler veto_audit").lower()
+    if sev not in RULER_FLAW_SEVERITIES:
+        raise ValueError(f"v4_ruler invalid veto_audit.fatal_flaw_severity {sev!r}.")
+    flaw_reason = _req_str(raw_veto, "fatal_flaw_reason", ctx="v4_ruler veto_audit")
+    champ = _req_str(raw_veto, "champion_strength", ctx="v4_ruler veto_audit").lower().replace(" ", "_")
+    if champ not in RULER_CHAMPION_STRENGTHS:
+        raise ValueError(f"v4_ruler invalid veto_audit.champion_strength {champ!r}.")
+    champ_reason = _req_str(raw_veto, "champion_reason", ctx="v4_ruler veto_audit")
+    return {
+        "active_traps": traps,
+        "fatal_flaw_severity": sev,
+        "fatal_flaw_reason": flaw_reason,
+        "champion_strength": champ,
+        "champion_reason": champ_reason,
+    }
+
+
+def validate_ruler_stage_a_payload(parsed: Any) -> dict[str, Any]:
+    """Strictly validate a scoreless v4_ruler Stage A forensic audit + routing lock JSON payload."""
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("v4_ruler Stage A payload must be a non-empty JSON object.")
+    for forbidden in ("scores", "total_novelty_score", "total_score", "overall_score", "positioning_verdict"):
+        if forbidden in parsed:
+            raise ValueError(f"v4_ruler Stage A payload must be scoreless; unexpected key {forbidden!r}.")
+
+    routing = _validate_ruler_routing(parsed.get("routing"))
+    ep_raw = parsed.get("epistemic_audit")
+    if not isinstance(ep_raw, dict):
+        raise ValueError("v4_ruler epistemic_audit must be a JSON object.")
+    epistemic = {
+        key: _req_str(ep_raw, key, ctx="v4_ruler epistemic_audit")
+        for key in (
+            "q1_exogenous_vs_artificial",
+            "q2_causal_vs_accounting",
+            "q3_coupling_vs_stacking",
+            "q4_stress_vs_sandbox",
+        )
+    }
+
+    clar_raw = parsed.get("clarity_and_reproducibility")
+    if not isinstance(clar_raw, dict):
+        raise ValueError("v4_ruler clarity_and_reproducibility must be a JSON object.")
+    avail = _req_str(clar_raw, "artifact_availability", ctx="v4_ruler clarity_and_reproducibility").lower()
+    if avail not in RULER_ARTIFACT_AVAILABILITIES:
+        raise ValueError(f"v4_ruler invalid artifact_availability {avail!r}.")
+    clarity = {
+        "exposition_and_specs": _req_str(
+            clar_raw, "exposition_and_specs", ctx="v4_ruler clarity_and_reproducibility"
+        ),
+        "artifact_availability": avail,
+    }
+
+    return {
+        "research_area": _req_str(parsed, "research_area", ctx="v4_ruler Stage A"),
+        "paper_core_claim": _req_str(parsed, "paper_core_claim", ctx="v4_ruler Stage A"),
+        "routing": routing,
+        "epistemic_audit": epistemic,
+        "novelty_audit": _req_str(parsed, "novelty_audit", ctx="v4_ruler Stage A"),
+        "methodology_audit": _req_str(parsed, "methodology_audit", ctx="v4_ruler Stage A"),
+        "experiments_audit": _req_str(parsed, "experiments_audit", ctx="v4_ruler Stage A"),
+        "clarity_and_reproducibility": clarity,
+        "key_strengths": _req_str_list(parsed, "key_strengths", ctx="v4_ruler Stage A"),
+        "key_weaknesses_and_gaps": _req_str_list(parsed, "key_weaknesses_and_gaps", ctx="v4_ruler Stage A"),
+        "veto_audit": _validate_ruler_veto_audit(parsed.get("veto_audit")),
+    }
+
+
+def ruler_to_dossier(validated: dict[str, Any]) -> dict[str, Any]:
+    """Convert a validated scoreless v4_ruler Stage A JSON dict into a Stage B/D dossier dict."""
+    veto = validated["veto_audit"]
+    return {
+        "prompt_version": RULER_PROMPT_VERSION,
+        "research_area": validated["research_area"],
+        "paper_core_claim": validated["paper_core_claim"],
+        "routing": dict(validated["routing"]),
+        "epistemic_audit": dict(validated["epistemic_audit"]),
+        "novelty_audit": validated["novelty_audit"],
+        "methodology_audit": validated["methodology_audit"],
+        "experiments_audit": validated["experiments_audit"],
+        "clarity_and_reproducibility": dict(validated["clarity_and_reproducibility"]),
+        "key_strengths": list(validated["key_strengths"]),
+        "key_weaknesses_and_gaps": list(validated["key_weaknesses_and_gaps"]),
+        # Stage D dynamic positioning guard metadata ONLY — withheld from Stage B & Stage C prompts.
+        "fatal_flaw_severity": veto["fatal_flaw_severity"],
+        "fatal_flaw_reason": veto["fatal_flaw_reason"],
+        "champion_strength": veto["champion_strength"],
+        "champion_reason": veto["champion_reason"],
+        "active_traps": list(veto["active_traps"]),
+    }
+
+
+def validate_ruler_dossier_payload(dossier: Any) -> dict[str, Any]:
+    """Validate a cached or constructed v4_ruler dossier dict (as stored in TechnicalDossier)."""
+    if not isinstance(dossier, dict) or dossier.get("prompt_version") != RULER_PROMPT_VERSION:
+        raise ValueError("Expected a v4_ruler dossier payload with prompt_version='v4_ruler'.")
+    reconstructed = {
+        "research_area": dossier.get("research_area"),
+        "paper_core_claim": dossier.get("paper_core_claim"),
+        "routing": dossier.get("routing"),
+        "epistemic_audit": dossier.get("epistemic_audit"),
+        "novelty_audit": dossier.get("novelty_audit"),
+        "methodology_audit": dossier.get("methodology_audit"),
+        "experiments_audit": dossier.get("experiments_audit"),
+        "clarity_and_reproducibility": dossier.get("clarity_and_reproducibility"),
+        "key_strengths": dossier.get("key_strengths"),
+        "key_weaknesses_and_gaps": dossier.get("key_weaknesses_and_gaps"),
+        "veto_audit": {
+            "active_traps": dossier.get("active_traps"),
+            "fatal_flaw_severity": dossier.get("fatal_flaw_severity"),
+            "fatal_flaw_reason": dossier.get("fatal_flaw_reason"),
+            "champion_strength": dossier.get("champion_strength"),
+            "champion_reason": dossier.get("champion_reason"),
+        },
+    }
+    return ruler_to_dossier(validate_ruler_stage_a_payload(reconstructed))
+
+
+def _ruler_cache_key(
+    image_hashes: list[str] | str,
+    evaluator: BaseOfflineEvaluator,
+    text_sha: str,
+    prompt_digest: str,
+) -> str:
+    return CheckpointStore.make_key(
+        "ruler_stage_a_v1",
+        RULER_PROMPT_VERSION,
+        prompt_digest,
+        image_hashes,
+        *CheckpointStore.evaluator_key_parts(evaluator),
+        text_sha,
+    )
+
+
+def evaluate_paper_ruler(
+    paper_key: str,
+    paper_text: str,
+    evaluator: BaseOfflineEvaluator,
+    *,
+    checkpoint: CheckpointStore | None = None,
+    image_paths: list[str | Path] | None = None,
+) -> dict[str, Any] | None:
+    """Run scoreless v4_ruler Stage A forensic audit + routing lock on one blind manuscript."""
+    eval_supports_vision = bool(getattr(evaluator, "supports_vision", True))
+    eff_images: list[str | Path] | None = (
+        [p for p in image_paths if Path(p).exists()] if (image_paths and eval_supports_vision) else None
+    )
+    use_vision = bool(eff_images)
+    image_hashes: list[str] | str = (
+        [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in eff_images] if eff_images else "txt"
+    )
+    text_sha = hashlib.sha256(paper_text.encode("utf-8")).hexdigest()[:16]
+    prompt_digest = ruler_prompt_digest("ruler_stage_a_system", "ruler_stage_a_user")
+    cache_key = _ruler_cache_key(image_hashes, evaluator, text_sha, prompt_digest)
+    txt_cache_key = _ruler_cache_key("txt", evaluator, text_sha, prompt_digest) if use_vision else cache_key
+    model_label = f"{evaluator.provider}:{evaluator.model}"
+
+    loaded: tuple[dict[str, Any], int, int, float, bool] | None = None
+    if checkpoint is not None:
+        cached = checkpoint.get(cache_key)
+        if isinstance(cached, dict) and isinstance(cached.get("ruler"), dict):
+            try:
+                loaded = (
+                    validate_ruler_stage_a_payload(cached["ruler"]),
+                    int(cached.get("prompt_tokens", 0)),
+                    int(cached.get("completion_tokens", 0)),
+                    float(cached.get("latency_s", 0.0)),
+                    bool(cached.get("vision_used", use_vision)),
+                )
+            except ValueError:
+                loaded = None
+
+    if loaded is None:
+        sys_prompt, user_prompt = render_ruler_stage_a_prompts(paper_text, use_vision=use_vision)
+        if getattr(evaluator, "is_host_subagent", False):
+            evaluator.queue_task(
+                cache_key=cache_key,
+                stage="stage_a_ruler",
+                result_field="ruler",
+                system_prompt=sys_prompt,
+                user_prompt=user_prompt,
+                image_paths=eff_images,
+                max_tokens=2000,
+                record_template={"model": model_label, "vision_used": use_vision},
+            )
+            return None
+        req = _RubricPromptRequest(sys_prompt, user_prompt, eff_images, 2000)
+        loaded = _run_validated_step(req, evaluator, validate_ruler_stage_a_payload, "ruler_stage_a")
+        if checkpoint is not None:
+            ruler_data, pt, ct, lat, actual_vis = loaded
+            save_ck = txt_cache_key if (use_vision and not actual_vis) else cache_key
+            checkpoint.put(
+                save_ck,
+                {
+                    "paper_key": paper_key,
+                    "model": model_label,
+                    "ruler": ruler_data,
+                    "prompt_tokens": pt,
+                    "completion_tokens": ct,
+                    "latency_s": lat,
+                    "vision_used": actual_vis,
+                },
+            )
+
+    ruler_data, pt, ct, lat, actual_vis = loaded
+    return {
+        "schema_version": RULER_PROMPT_VERSION,
+        "paper_key": paper_key,
+        "model": model_label,
+        "dossier": ruler_to_dossier(ruler_data),
+        "usage": {
+            "prompt_tokens": int(pt),
+            "completion_tokens": int(ct),
+            "latency_s": round(float(lat), 3),
+            "vision_used": bool(actual_vis if eff_images else False),
+        },
+    }

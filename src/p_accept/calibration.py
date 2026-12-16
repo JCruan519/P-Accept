@@ -47,6 +47,12 @@ CORE6_FEATURE_COLUMNS: tuple[str, ...] = (
     "r_overall", "r_novelty", "r_experiments", "r_min_core", "pl_margin", "rel_score_z",
 )
 
+RANK5_FEATURE_COLUMNS: tuple[str, ...] = (
+    "r_overall", "r_novelty", "r_experiments", "r_min_core", "pl_margin",
+)
+
+PW_WINRATE_COLUMNS: tuple[str, ...] = ("pw_win_rate",)
+
 FEATURE_COLUMNS_V25: tuple[str, ...] = (
     "r_overall",
     "r_novelty",
@@ -606,6 +612,15 @@ class MonotoneBordaCalibrator:
         _, dn, da = self.build_sufficient_stats(
             forget_scores, forget_y, sample_weight=forget_weight, denom=self.denom
         )
+        tol = 1e-9
+        if (
+            np.any(dn > self.n_counts + tol)
+            or np.any(da > self.a_counts + tol)
+            or np.any((dn - da) > (self.n_counts - self.a_counts) + tol)
+        ):
+            raise ValueError(
+                "Forget sufficient statistics exceed stored calibrator counts; exact deletion is invalid."
+            )
         n_new = np.maximum(0.0, self.n_counts - dn)
         a_new = np.clip(self.a_counts - da, 0.0, n_new)
         return self.from_sufficient_stats(
@@ -758,6 +773,13 @@ class ProvenanceUnlearningDAG:
         borda_mean: float,
     ) -> None:
         """Record a candidate evaluation and its reference cohort dependencies."""
+        old_entry = self.candidates.get(cand_id)
+        if old_entry is not None:
+            for old_rid in old_entry.get("ref_ids", ()):
+                if old_rid in self.ref_to_cands:
+                    self.ref_to_cands[old_rid].discard(cand_id)
+                    if not self.ref_to_cands[old_rid]:
+                        del self.ref_to_cands[old_rid]
         self.candidates[cand_id] = {
             "y": int(y_accept),
             "ref_ids": list(ref_ids),
@@ -784,6 +806,8 @@ class ProvenanceUnlearningDAG:
             for old_rid in entry["ref_ids"]:
                 if old_rid in self.ref_to_cands:
                     self.ref_to_cands[old_rid].discard(cid)
+                    if not self.ref_to_cands[old_rid]:
+                        del self.ref_to_cands[old_rid]
             new_refs, new_borda = recompute_fn(cid, [r for r in entry["ref_ids"] if r != ref_id])
             if ref_id in new_refs:
                 raise ValueError(f"Recomputed cohort for {cid} still contains deleted reference {ref_id}.")
@@ -830,6 +854,7 @@ class MinMarginalScreener:
         s: float,
         *,
         prior_shift: float = 0.0,
+        protocol_offset: float = 0.0,
         c_fp: float = 1.0,
         c_fn: float = 1.0,
         epsilon: float = 0.0,
@@ -843,6 +868,7 @@ class MinMarginalScreener:
         self.b = float(b)
         self.s = float(s)
         self.prior_shift = float(prior_shift)
+        self.protocol_offset = float(protocol_offset)
         self.c_fp = float(c_fp)
         self.c_fn = float(c_fn)
         self.epsilon = float(epsilon)
@@ -857,8 +883,9 @@ class MinMarginalScreener:
         sum_obs = float(sum(observed_values))
         m_lo = sum_obs / float(total)
         m_hi = (sum_obs + float(total - t)) / float(total)
-        p_lo = float(expit(self.b + self.s * m_lo + self.prior_shift))
-        p_hi = float(expit(self.b + self.s * m_hi + self.prior_shift))
+        eff_shift = self.prior_shift + self.protocol_offset
+        p_lo = float(expit(self.b + self.s * m_lo + eff_shift))
+        p_hi = float(expit(self.b + self.s * m_hi + eff_shift))
 
         denom_c = self.c_fp + self.c_fn
         rho_1 = max(0.0, self.c_fp - denom_c * p_lo)

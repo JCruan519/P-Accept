@@ -433,7 +433,7 @@ def _tier_permutation_pvalues(
                 ge_cnt += 1
             if c2 <= obs_sum2:
                 le_cnt += 1
-        return round(ge_cnt / n_orbits, 6), round(le_cnt / n_orbits, 6), True, n_orbits
+        return ge_cnt / float(n_orbits), le_cnt / float(n_orbits), True, n_orbits
 
     rng = np.random.default_rng(42)
     arr_ords = np.array(ords, dtype=int)
@@ -445,7 +445,7 @@ def _tier_permutation_pvalues(
         if c2 <= obs_sum2:
             le_cnt += 1
     # Count the observed labelling as one of the permutations, so a Monte Carlo p-value is never 0.
-    return round((ge_cnt + 1) / (n_mc + 1), 6), round((le_cnt + 1) / (n_mc + 1), 6), False, n_mc
+    return (ge_cnt + 1) / float(n_mc + 1), (le_cnt + 1) / float(n_mc + 1), False, n_mc
 
 
 def compute_peer_alignment(
