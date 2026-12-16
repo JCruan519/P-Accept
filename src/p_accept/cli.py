@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import shutil
@@ -29,13 +30,17 @@ from p_accept.calibration import (
     DEFAULT_FORWARD_YEAR_RECENCY_OFFSET,
     FEATURE_COLUMNS,
     FEATURE_COLUMNS_V2,
+    V41_FEATURE_COLUMNS,
     MonotoneBordaCalibrator,
     PriorAdjustedCalibrator,
     apply_stage2_strong_accept_gate,
     bayes_optimal_decision,
+    check_calibration_support,
     classify_positioning,
+    compute_vh_contribution_features,
     load_calibrator,
     predict_fused_with_ci,
+    predict_v41_fused_with_ci,
 )
 from p_accept.dossier import (
     TechnicalDossier,
@@ -93,6 +98,8 @@ from p_accept.ranking import (
     run_comparative_ranking,
     run_direct_pairwise_verification,
     select_pairwise_anchors,
+    select_stratified_pairwise_anchors,
+    should_escalate_v41_stage_c,
 )
 from p_accept.protocol import (
     MIN_PEER_PAGES,
@@ -105,7 +112,13 @@ from p_accept.protocol import (
 )
 from p_accept.report import format_report_markdown
 from p_accept.resources import bundled_path
-from p_accept.rubric import RUBRIC_PROMPT_VERSION, RULER_PROMPT_VERSION, evaluate_paper_rubric
+from p_accept.rubric import (
+    RUBRIC_PROMPT_VERSION,
+    RULER_PROMPT_VERSION,
+    V41_PROMPT_VERSION,
+    evaluate_paper_rubric,
+    reconcile_v41_fatal_flaw_severity,
+)
 from p_accept.sanity import (
     build_peer_entries_from_stage,
     classify_evaluator_model,
@@ -121,6 +134,8 @@ DEFAULT_WEIGHTS_V2_JSON = bundled_path("configs", "calibration_weights_v2_codex_
 DEFAULT_WEIGHTS_PW_JSON = bundled_path("configs", "calibration_weights_v25_pairwise_sol.json")
 DEFAULT_WEIGHTS_V4_RULER_LW_JSON = bundled_path("configs", "calibration_weights_v4_ruler_lw.json")
 DEFAULT_WEIGHTS_V4_RULER_PW_JSON = bundled_path("configs", "calibration_weights_v4_ruler_pw.json")
+DEFAULT_WEIGHTS_V41_LW_JSON = bundled_path("configs", "calibration_weights_v41_lw.json")
+DEFAULT_WEIGHTS_V41_PW_JSON = bundled_path("configs", "calibration_weights_v41_pw.json")
 DEFAULT_WEIGHTS_JSON = DEFAULT_WEIGHTS_V2_JSON if DEFAULT_WEIGHTS_V2_JSON.exists() else DEFAULT_WEIGHTS_V1_JSON
 
 
@@ -334,6 +349,7 @@ def _run_single_model_stages(
     ckpt: CheckpointStore | None,
     independent_dims: bool = True,
     evaluator: BaseOfflineEvaluator | None = None,
+    visibility_by_pid: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[TechnicalDossier, list[TechnicalDossier], Any]:
     """Run parallel Stage A dossiers and Stage B blind multi-permutation ranking for one evaluator."""
     ev = evaluator if evaluator is not None else create_evaluator(model_spec)
@@ -348,7 +364,13 @@ def _run_single_model_stages(
     if workers <= 1:
         for pid, txt, imgs in all_jobs:
             dossiers_by_id[pid] = extract_dossier(
-                pid, txt, ev, checkpoint=ckpt, prompt_version=prompt_ver, image_paths=imgs
+                pid,
+                txt,
+                ev,
+                checkpoint=ckpt,
+                prompt_version=prompt_ver,
+                image_paths=imgs,
+                visibility_override=(visibility_by_pid or {}).get(pid),
             )
     else:
         with ThreadPoolExecutor(max_workers=workers) as ex:
@@ -361,6 +383,7 @@ def _run_single_model_stages(
                     checkpoint=ckpt,
                     prompt_version=prompt_ver,
                     image_paths=imgs,
+                    visibility_override=(visibility_by_pid or {}).get(pid),
                 ): pid
                 for pid, txt, imgs in all_jobs
             }
@@ -489,6 +512,7 @@ def _run_blind_cohort_pipeline(
     strict_pairwise: bool = True,
     post_stage_b_sanity: dict[str, Any] | None = None,
     codex_reasoning_effort: str | None = None,
+    escalate_c: bool = True,
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
     """Run blind Stage A + Stage B + Stage C over (candidate + K reference peers)."""
     import secrets as _secrets
@@ -516,8 +540,9 @@ def _run_blind_cohort_pipeline(
         print(
             f"{stage_prefix}[0.5/4] Vision disabled automatically: selected evaluator(s) do not support image inputs."
         )
+    is_v41 = prompt_ver == V41_PROMPT_VERSION
     eff_max_chars, eff_max_montages = compute_equalized_cohort_budget(
-        refs, max_body_chars=max_chars, max_montages=3
+        refs, max_body_chars=max_chars, max_montages=3, preserve_technical_appendix=is_v41
     )
     if eff_max_chars < max_chars or eff_max_montages < 3:
         print(
@@ -527,10 +552,19 @@ def _run_blind_cohort_pipeline(
 
     blind_by_pid: dict[str, str] = {}
     slot_by_pid: dict[str, int] = {}
+    visibility_by_pid: dict[str, dict[str, Any]] = {}
     for slot_idx, (_, raw_p, _) in enumerate(all_raw_items, start=1):
-        bp = blind_paper(raw_p, f"Paper_{slot_idx:02d}", max_body_chars=eff_max_chars, include_title=False, strict=True)
+        bp = blind_paper(
+            raw_p,
+            f"Paper_{slot_idx:02d}",
+            max_body_chars=eff_max_chars,
+            include_title=False,
+            strict=True,
+            preserve_technical_appendix=is_v41,
+        )
         blind_by_pid[raw_p.paper_id] = bp.blind_text
         slot_by_pid[raw_p.paper_id] = slot_idx
+        visibility_by_pid[raw_p.paper_id] = bp.visibility
 
     cand_blind_text = blind_by_pid[cand.paper_id]
     ref_blind_texts = [blind_by_pid[r.paper_id] for r in refs]
@@ -578,6 +612,7 @@ def _run_blind_cohort_pipeline(
                 ckpt=ckpt,
                 independent_dims=use_indep,
                 evaluator=evaluators_by_spec[m_spec],
+                visibility_by_pid=visibility_by_pid,
             )
             per_model_results.append((m_spec, c_dos, r_res))
             if not primary_ref_dossiers:
@@ -605,7 +640,6 @@ def _run_blind_cohort_pipeline(
 
     pairwise_res: DirectPairwiseResult | None = None
     if use_pairwise:
-        # Stage-B-independent SRSWOR over canonically sorted peer IDs (zero rank leakage).
         canon_ref_ids = sorted([r.paper_id for r in refs if r.paper_id in ref_blind_map])
         pw_seed = int(
             hashlib.sha256(
@@ -613,43 +647,128 @@ def _run_blind_cohort_pipeline(
             ).hexdigest()[:16],
             16,
         )
-        anchors = select_pairwise_anchors(
-            canon_ref_ids,
-            ref_blind_map,
-            n_anchors=3,
-            seed=pw_seed,
-        )
+        stratum_sizes: list[int] | None = None
+        if is_v41:
+            ordered_ref_ids = [
+                rk for rk in (getattr(ensemble_rank, "ref_ordered_keys", None) or []) if rk in ref_blind_map
+            ]
+            if len(ordered_ref_ids) < len(canon_ref_ids):
+                seen_ids = set(ordered_ref_ids)
+                ordered_ref_ids.extend(rk for rk in canon_ref_ids if rk not in seen_ids)
+            anchors, stratum_sizes = select_stratified_pairwise_anchors(
+                ordered_ref_ids,
+                ref_blind_map,
+                n_anchors=3,
+                seed=pw_seed,
+            )
+            anchor_label = "stratified anchors" if stratum_sizes else "accepted anchors"
+        else:
+            anchors = select_pairwise_anchors(
+                canon_ref_ids,
+                ref_blind_map,
+                n_anchors=3,
+                seed=pw_seed,
+            )
+            anchor_label = "independent SRSWOR anchors"
         is_ruler = prompt_ver == RULER_PROMPT_VERSION
+        is_binary_pw = is_ruler or is_v41
+        pw_prompt_ver = V41_PROMPT_VERSION if is_v41 else ("v6_pw_ruler" if is_ruler else "v5_pw_mainbody")
         locked_meta_map: dict[str, str] | None = None
-        if is_ruler:
+        v41_brief_map: dict[str, str] | None = None
+        v41_claims_context_map: dict[str, str] | None = None
+        if is_ruler or is_v41:
             locked_meta_map = {primary_dossier.paper_key: primary_dossier.locked_routing_header()}
             for rd in primary_ref_dossiers:
                 locked_meta_map[rd.paper_key] = rd.locked_routing_header()
+        if is_v41:
+            v41_brief_map = {primary_dossier.paper_key: primary_dossier.render_v41_stage_c_brief()}
+            v41_claims_context_map = {primary_dossier.paper_key: primary_dossier.render_v41_claims_context()}
+            for rd in primary_ref_dossiers:
+                v41_brief_map[rd.paper_key] = rd.render_v41_stage_c_brief()
+                v41_claims_context_map[rd.paper_key] = rd.render_v41_claims_context()
+
+        cohort_vis = [visibility_by_pid.get(cand.paper_id, {})] + [
+            visibility_by_pid.get(r.paper_id, {}) for r in refs
+        ]
+        pre_escalated = False
+        pre_esc_reasons: list[str] = []
+        if is_v41 and escalate_c:
+            pre_escalated, pre_esc_reasons = should_escalate_v41_stage_c(
+                ensemble_rank, None, visibilities=cohort_vis
+            )
+        run_isolated_now = bool(is_v41 and pre_escalated)
+
         duel_mode = "bidirectional A/B+B/A" if use_bidir else "single-order"
+        iso_note = ", pre-escalated to 3-step isolation" if pre_escalated else ""
         print(
-            f"{stage_prefix}[3/4] Running Stage C parallel direct Advocate+Skeptic pairwise verification "
-            f"({len(anchors)} independent SRSWOR anchors, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
+            f"{stage_prefix}[3/4] Running Stage C parallel direct {'V/H' if is_v41 else 'Advocate+Skeptic'} pairwise verification "
+            f"({len(anchors)} {anchor_label}, {duel_mode}, models={len(models_to_run)}, workers={workers}{iso_note})..."
         )
         pw_results: list[DirectPairwiseResult] = []
         for m_spec in models_to_run:
-            pw_results.append(
-                run_direct_pairwise_verification(
-                    cand.paper_id,
-                    cand_blind_text,
-                    anchors,
-                    evaluators_by_spec[m_spec],
-                    seed=seed,
-                    checkpoint=ckpt,
-                    prompt_version="v6_pw_ruler" if is_ruler else "v5_pw_mainbody",
-                    bidirectional=use_bidir,
-                    workers=workers,
-                    strict=strict_pairwise,
-                    k_refs=len(refs),
-                    binary_only=is_ruler,
-                    locked_meta_map=locked_meta_map,
-                )
+            r_pw = run_direct_pairwise_verification(
+                cand.paper_id,
+                cand_blind_text,
+                anchors,
+                evaluators_by_spec[m_spec],
+                seed=seed,
+                checkpoint=ckpt,
+                prompt_version=pw_prompt_ver,
+                bidirectional=use_bidir,
+                workers=workers,
+                strict=strict_pairwise,
+                k_refs=len(refs),
+                binary_only=is_binary_pw,
+                locked_meta_map=locked_meta_map,
+                v41_brief_map=v41_brief_map,
+                v41_claims_context_map=v41_claims_context_map,
+                isolated_v41_arbitration=run_isolated_now,
+                diagnostic_triangle=run_isolated_now,
+                stratum_sizes=stratum_sizes,
             )
+            if pre_escalated:
+                r_pw.escalation_reasons = list(pre_esc_reasons)
+            pw_results.append(r_pw)
         pairwise_res = aggregate_pairwise_results(pw_results)
+        if pre_escalated:
+            pairwise_res.escalated = True
+            pairwise_res.escalation_reasons = list(pre_esc_reasons)
+        elif is_v41 and not run_isolated_now and escalate_c:
+            do_escalate, esc_reasons = should_escalate_v41_stage_c(
+                ensemble_rank, pairwise_res, visibilities=cohort_vis
+            )
+            if do_escalate:
+                print(
+                    f"{stage_prefix}[3.5/4] Escalating Stage C to context-isolated 3-step arbitration "
+                    f"({'; '.join(esc_reasons)})..."
+                )
+                esc_pw_results: list[DirectPairwiseResult] = []
+                for m_spec in models_to_run:
+                    r_esc = run_direct_pairwise_verification(
+                        cand.paper_id,
+                        cand_blind_text,
+                        anchors,
+                        evaluators_by_spec[m_spec],
+                        seed=seed,
+                        checkpoint=ckpt,
+                        prompt_version=pw_prompt_ver,
+                        bidirectional=use_bidir,
+                        workers=workers,
+                        strict=strict_pairwise,
+                        k_refs=len(refs),
+                        binary_only=is_binary_pw,
+                        locked_meta_map=locked_meta_map,
+                        v41_brief_map=v41_brief_map,
+                        v41_claims_context_map=v41_claims_context_map,
+                        isolated_v41_arbitration=True,
+                        diagnostic_triangle=True,
+                        stratum_sizes=stratum_sizes,
+                    )
+                    r_esc.escalation_reasons = list(esc_reasons)
+                    esc_pw_results.append(r_esc)
+                pairwise_res = aggregate_pairwise_results(esc_pw_results)
+                pairwise_res.escalated = True
+                pairwise_res.escalation_reasons = list(esc_reasons)
     else:
         print(f"{stage_prefix}[3/4] Skipping Stage C direct pairwise verification (--no-pairwise or v1 pipeline).")
 
@@ -755,8 +874,10 @@ def _run_stage2_oral_cohort(
             workers=workers,
             ckpt=ckpt,
             stage_prefix="[Stage 2] ",
+            post_stage_b_sanity=None,
             strict_pairwise=True,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
+            escalate_c=not bool(getattr(args, "no_escalate_c", False)),
         )
     except SubagentTasksPending:
         raise
@@ -893,6 +1014,27 @@ def _load_stage1_pool(
             -pair[1].topic_similarity,
             pair[1].sha256_short,
         ))
+        if auto_fetched and k >= 5 and len(eligible) > k:
+            _feat_set = {"award", "oral", "spotlight"}
+            def _is_feat(pair_item: tuple[RawPaper, Any]) -> bool:
+                sp = pair_item[0].source_path
+                tier = str((provenance.get(Path(sp).name, {}) if sp else {}).get("tier") or "").lower()
+                return tier in _feat_set
+            head = eligible[:k]
+            tail = eligible[k:]
+            min_feat = max(1, min(2, int(round(0.20 * k))))
+            cur_feat = sum(1 for item in head if _is_feat(item))
+            if cur_feat < min_feat:
+                spare_feat = [item for item in tail if _is_feat(item)]
+                needed = min(min_feat - cur_feat, len(spare_feat))
+                if needed > 0:
+                    head_set = set(range(len(head)))
+                    replace_pos = [idx for idx in range(len(head) - 1, -1, -1) if not _is_feat(head[idx])][:needed]
+                    promoted = spare_feat[:needed]
+                    promoted_ids = {id(it) for it in promoted}
+                    new_head = [it for idx, it in enumerate(head) if idx in head_set and idx not in set(replace_pos)] + promoted
+                    remaining_tail = [it for idx, it in enumerate(head) if idx in set(replace_pos)] + [it for it in tail if id(it) not in promoted_ids]
+                    eligible = new_head + remaining_tail
 
     # TF-IDF depends on the corpus. Refit on K, replacing any newly detected
     # near-identical copy of the candidate with the next eligible peer.
@@ -952,7 +1094,11 @@ def _score_stage_d(
     print("[4/4] Applying OpenReview-calibrated Bayesian prior-odds & venue-noise model...")
 
     def _extract_feat(rk: Any) -> dict[str, float]:
-        return rk.feature_dict_v2() if "r_veto_resistance" in cal.feature_names else rk.feature_dict()
+        if "r_veto_resistance" in cal.feature_names:
+            return rk.feature_dict_v2()
+        if prompt_ver == V41_PROMPT_VERSION or "u_vh_harm" in cal.feature_names:
+            return compute_vh_contribution_features(rk.feature_dict_v2())
+        return rk.feature_dict()
 
     if len(per_model_results) == 1:
         feat_dict = _extract_feat(primary_rank)
@@ -970,11 +1116,33 @@ def _score_stage_d(
 
     if getattr(args, "pairwise_weights", None):
         pw_weights_path = Path(args.pairwise_weights)
+    elif prompt_ver == V41_PROMPT_VERSION and DEFAULT_WEIGHTS_V41_PW_JSON.exists():
+        pw_weights_path = DEFAULT_WEIGHTS_V41_PW_JSON
     elif prompt_ver == RULER_PROMPT_VERSION and DEFAULT_WEIGHTS_V4_RULER_PW_JSON.exists():
         pw_weights_path = DEFAULT_WEIGHTS_V4_RULER_PW_JSON
     else:
         pw_weights_path = DEFAULT_WEIGHTS_PW_JSON
-    if pairwise_res is not None and pw_weights_path.exists():
+    if prompt_ver == V41_PROMPT_VERSION and pairwise_res is not None and pw_weights_path.exists():
+        cal_pw = PriorAdjustedCalibrator.load(pw_weights_path)
+        cal_pred = predict_v41_fused_with_ci(
+            cal,
+            cal_pw,
+            feat_dict,
+            {"pw_win_rate": pairwise_res.pw_win_rate, "pw_margin_mean": pairwise_res.pw_margin_mean},
+            venue_accept_rate=pi_v,
+            alpha_pw=float(getattr(args, "pairwise_alpha", 0.35)),
+            venue_noise_ratio=noise_v,
+            venue_n_reviewers=n_rev,
+            recency_logit_offset=recency_offset,
+            k_refs=n_refs,
+            perm_std_overall=perm_std,
+            swap_consistency_rate=pairwise_res.swap_consistency_rate,
+            cycle_diagnostics=getattr(primary_rank, "cycle_diagnostics", None),
+            escalated=bool(getattr(pairwise_res, "escalated", False)),
+            escalation_reasons=getattr(pairwise_res, "escalation_reasons", None),
+            seed=args.seed,
+        )
+    elif pairwise_res is not None and pw_weights_path.exists():
         cal_pw = PriorAdjustedCalibrator.load(pw_weights_path)
         cal_pred = predict_fused_with_ci(
             cal,
@@ -1001,10 +1169,35 @@ def _score_stage_d(
             perm_std_overall=perm_std,
             seed=args.seed,
         )
+        if prompt_ver == V41_PROMPT_VERSION:
+            vh_only = compute_vh_contribution_features(feat_dict)
+            sup_meta = (cal.metadata or {}).get("feature_support")
+            cal_pred.update(
+                {
+                    "expected_scientific_contribution": round(vh_only["u_vh_harm"], 4),
+                    "value_percentile": round(vh_only["r_V"], 4),
+                    "credibility_percentile": round(vh_only["r_H"], 4),
+                    "value_credibility_gap": round(vh_only["value_credibility_gap"], 4),
+                    "support_warnings": check_calibration_support(vh_only, sup_meta),
+                }
+            )
 
     eff_v = cal.train_noise_ratio if noise_v is None else float(noise_v)
     eff_m = cal.train_n_reviewers if n_rev is None else float(n_rev)
-    agg_flaw, agg_champ = aggregate_stage_a_veto_and_champion([d for _, d, _ in per_model_results])
+    reconciled_dossiers: list[TechnicalDossier] = []
+    def_by_paper = getattr(pairwise_res, "defender_by_paper", None) if pairwise_res is not None else None
+    for _, d_obj, _ in per_model_results:
+        if prompt_ver == V41_PROMPT_VERSION:
+            rec_sev, rec_reason = reconcile_v41_fatal_flaw_severity(
+                d_obj.dossier, def_by_paper, paper_key=d_obj.paper_key
+            )
+            d_copy = copy.deepcopy(d_obj.dossier)
+            d_copy["fatal_flaw_severity"] = rec_sev
+            d_copy["fatal_flaw_reason"] = rec_reason
+            reconciled_dossiers.append(TechnicalDossier(paper_key=d_obj.paper_key, model=d_obj.model, dossier=d_copy))
+        else:
+            reconciled_dossiers.append(d_obj)
+    agg_flaw, agg_champ = aggregate_stage_a_veto_and_champion(reconciled_dossiers)
     cal_pred["positioning"] = classify_positioning(
         cal_pred["p_accept"],
         pi_v,
@@ -1021,6 +1214,21 @@ def _score_stage_d(
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    raw_pipeline = str(getattr(args, "pipeline", "v2") or "v2").strip()
+    raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
+    if raw_pipeline != "v2":
+        print(
+            f"Disabled review route: '--pipeline {raw_pipeline}' is closed; only v4_1 ('--pipeline v2') is active.",
+            file=sys.stderr,
+        )
+        return 2
+    if raw_prompt_ver not in ("auto", V41_PROMPT_VERSION):
+        print(
+            f"Disabled review route: '--prompt-version {raw_prompt_ver}' is closed; only '{V41_PROMPT_VERSION}' is active.",
+            file=sys.stderr,
+        )
+        return 2
+
     override_reason = (getattr(args, "allow_nonstandard_protocol", None) or "").strip()
     weak_override_reason = (getattr(args, "allow_weak_model", None) or "").strip()
     arg_deviations = validate_protocol_args(args)
@@ -1052,18 +1260,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
         return 2
 
-    use_v2 = getattr(args, "pipeline", "v2") == "v2"
-    raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
-    if raw_prompt_ver == "auto":
-        prompt_ver = "v3_full_veto" if use_v2 else "v2_forensic"
-    else:
-        prompt_ver = raw_prompt_ver
-    if not use_v2 and prompt_ver != "v2_forensic":
-        print(
-            f"Unsupported combination: --prompt-version {prompt_ver} requires --pipeline v2.",
-            file=sys.stderr,
-        )
-        return 2
+    use_v2 = True
+    prompt_ver = V41_PROMPT_VERSION
     max_chars = args.max_chars if args.max_chars is not None else (70000 if use_v2 else 16000)
     use_vision = use_v2 and not getattr(args, "no_vision", False)
     use_pairwise = use_v2 and not getattr(args, "no_pairwise", False)
@@ -1192,7 +1390,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         if m_info["tier"] == "unverified":
             print(f"[0/4] Sanity Check notice: {m_info['reason']}.")
 
-    if prompt_ver == RULER_PROMPT_VERSION and DEFAULT_WEIGHTS_V4_RULER_LW_JSON.exists():
+    if prompt_ver == V41_PROMPT_VERSION and DEFAULT_WEIGHTS_V41_LW_JSON.exists():
+        default_w = DEFAULT_WEIGHTS_V41_LW_JSON
+    elif prompt_ver == RULER_PROMPT_VERSION and DEFAULT_WEIGHTS_V4_RULER_LW_JSON.exists():
         default_w = DEFAULT_WEIGHTS_V4_RULER_LW_JSON
     elif use_v2 and DEFAULT_WEIGHTS_V2_JSON.exists():
         default_w = DEFAULT_WEIGHTS_V2_JSON
@@ -1259,6 +1459,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             strict_pairwise=True,
             post_stage_b_sanity=sanity_ctx,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
+            escalate_c=not bool(getattr(args, "no_escalate_c", False)),
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
@@ -1374,12 +1575,20 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
 
     display_title = cand.title.strip() if (cand.title and cand.title.strip()) else cand_path.name
+    report_dossier = copy.deepcopy(primary_dossier.dossier)
+    if prompt_ver == V41_PROMPT_VERSION:
+        def_by_paper = getattr(pairwise_res, "defender_by_paper", None) if pairwise_res is not None else None
+        rec_sev, rec_reason = reconcile_v41_fatal_flaw_severity(
+            report_dossier, def_by_paper, paper_key=primary_dossier.paper_key
+        )
+        report_dossier["fatal_flaw_severity"] = rec_sev
+        report_dossier["fatal_flaw_reason"] = rec_reason
     report_md = format_report_markdown(
         display_title,
         args.venue,
         primary_rank,
         cal_pred,
-        primary_dossier.dossier,
+        report_dossier,
         pairwise_res=pairwise_res,
         ensemble_models=[r.model for _, _, r in per_model_results] if len(per_model_results) > 1 else None,
         venue_noise_info=(noise_v, n_rev),
@@ -1408,7 +1617,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "reference_pool": protocol_receipt["references"],
         "calibration": cal_pred,
         "ranking": primary_rank.to_dict(),
-        "dossier": primary_dossier.dossier,
+        "dossier": report_dossier,
         "oral_comparison": oral_comparison,
     }
     if pairwise_res is not None:
@@ -1470,10 +1679,13 @@ def _emit_pending_subagent_instructions(
         f"\n[HOST-SUBAGENT PENDING — {pending.stage.upper()}] Exported {len(pending.tasks)} isolated blind task(s) to:\n"
         f"  {tasks_path}\n\n"
         f"Next steps for the host agent (strict anti-leakage):\n"
-        f"  1. Spawn ONE fresh, isolated subagent per task in {tasks_path} (no shared history; never pass candidate/reference filenames or sealed manifests).\n"
-        f"  2. Save JSON responses keyed by cache_key (or task_id) to {resp_hint}.\n"
-        f"  3. Run: p-accept submit-subagent-results --tasks {tasks_path} --responses {resp_hint}\n"
-        f"  4. Re-run the exact same `{resume_cmd}` command to advance to the next stage."
+        f"  • If `run_workflow` tool is detected (AGY): launch ONE background `run_workflow` script "
+        f"(.agents/skills/p-accept/scripts/host_subagent_workflow.py with Semaphore(3~4) driving "
+        f"A -> B -> C1 -> C2 -> C3 -> finalize and Stage A disk validation); do NOT manually loop `invoke_subagent`.\n"
+        f"  • If `run_workflow` is unavailable: if conversation context is heavy, advise starting a fresh "
+        f"conversation or `/compact` first, then run small isolated batches (<= 3-4 concurrent subagents), "
+        f"persist/validate Stage A JSON to disk (avoid truncated outputs) -> {resp_hint},\n"
+        f"    run `p-accept submit-subagent-results --tasks {tasks_path} --responses {resp_hint}`, and re-run `{resume_cmd}` until exit 0."
     )
     return EXIT_SUBAGENT_PENDING
 
@@ -1512,7 +1724,15 @@ def _format_rubric_markdown(res: dict[str, Any]) -> str:
 
 
 def cmd_rubric(args: argparse.Namespace) -> int:
-    """Run the standalone calibrated rubric diagnostic scorer (single-call unified engine)."""
+    """Disabled standalone diagnostic route; only v4_1 ('p-accept evaluate') is active."""
+    print(
+        "Disabled review route: standalone 'p-accept rubric' is closed; only 'p-accept evaluate' (v4_1) is active.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def _cmd_rubric_legacy(args: argparse.Namespace) -> int:
     primary_spec, primary_reason = resolve_evaluator_spec(getattr(args, "model", "auto"))
     weak_override = (getattr(args, "allow_weak_model", None) or "").strip()
     model_devs = validate_model_gate([primary_spec])
@@ -1704,8 +1924,11 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         model=model,
         ensemble_model=ens,
         pipeline="v2",
+        prompt_version="auto",
+        no_escalate_c=False,
         no_vision=False,
         no_pairwise=False,
+        no_swap_pairwise=False,
         pairwise_alpha=0.35,
         pairwise_weights=None,
         no_noise_scaling=False,
@@ -1717,7 +1940,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         checkpoint="./p_accept_cache.jsonl",
         out=out_p,
     )
-    print("\nStarting blind P-Accept v2.5 evaluation...\n")
+    print("\nStarting blind P-Accept v4.1 evaluation...\n")
     return cmd_evaluate(ns)
 
 
@@ -1838,13 +2061,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory for isolated host-subagent tasks/assets (default: <out_dir>/.p_accept_subagent)",
     )
     p_eval.add_argument("--ensemble-model", default=None, help="Optional second offline evaluator for 2-model ensembling (e.g., codex:gpt-6.2-astra)")
-    p_eval.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Pipeline version: v2 (v2.5 70k + vision + veto + pairwise + noise scaling, default) or v1 (16k text-only)")
+    p_eval.add_argument("--pipeline", choices=["v2"], default="v2", help="Pipeline version: v2 only (v4_1 70k + vision + V/H isolation + dynamic Stage C + noise scaling)")
     p_eval.add_argument(
         "--prompt-version",
-        choices=["auto", "v3_full_veto", RUBRIC_PROMPT_VERSION, RULER_PROMPT_VERSION, "v2_forensic"],
+        choices=["auto", V41_PROMPT_VERSION],
         default="auto",
-        help="Stage A/B/C prompt engine: auto (v3_full_veto for v2, v2_forensic for v1), v4_rubric, or v4_ruler (scoreless comparative ruler)",
+        help="Stage A/B/C prompt engine: v4_1 only (auto resolves to v4_1; legacy routes are disabled)",
     )
+    p_eval.add_argument("--no-escalate-c", action="store_true", help="Disable automatic conflict-triggered Stage C isolated 3-step escalation (v4_1)")
     p_eval.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images in v2")
     p_eval.add_argument("--joint-dims", action="store_true", help="Rank all 6 aspects in one joint JSON call instead of default KV-cached independent aspect forks")
     p_eval.add_argument("--no-pairwise", action="store_true", help="Disable Stage C 3-anchor direct full-paper Advocate+Skeptic pairwise verification")
@@ -1876,37 +2100,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_eval.add_argument("--out", default=None, help="Output report path (.md or .pdf; writes .md, .json, and dashboard .pdf)")
     p_eval.set_defaults(func=cmd_evaluate)
-
-    p_rub = sub.add_parser(
-        "rubric",
-        help="Run standalone uncalibrated diagnostic rubric evaluation (use 'evaluate' for peer-anchored P(Accept))",
-    )
-    p_rub.add_argument("--candidate", required=True, help="Path to candidate PDF, Markdown, or text file")
-    p_rub.add_argument(
-        "--model",
-        default="auto",
-        help="Offline evaluator spec (default: auto — prefers host when agent session detected, then codex/API/claude/ollama/host)",
-    )
-    p_rub.add_argument(
-        "--codex-reasoning-effort",
-        choices=CODEX_REASONING_EFFORTS,
-        help="Reasoning effort for Codex CLI evaluations (default: medium, ignores user config)",
-    )
-    p_rub.add_argument("--max-chars", type=int, default=70000, help="Max body characters (default: 70000)")
-    p_rub.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images")
-    p_rub.add_argument("--no-blind", action="store_true", help="Evaluate already-sanitized text without running blind_paper()")
-    p_rub.add_argument("--subagent-dir", default=None, help="Directory for isolated host-subagent tasks/assets")
-    p_rub.add_argument("--checkpoint", default=None, help="Optional JSONL cache file")
-    p_rub.add_argument("--no-cache", action="store_true", help="Disable persistent content-hashed rubric cache")
-    p_rub.add_argument(
-        "--allow-weak-model",
-        default=None,
-        metavar="REASON",
-        help="Explicit user-approved reason required to use a lightweight/weak evaluator model",
-    )
-    p_rub.add_argument("--out", default=None, help="Optional output path (.json or .md)")
-    p_rub.add_argument("--json", action="store_true", help="Print full validated JSON to stdout")
-    p_rub.set_defaults(func=cmd_rubric)
 
     p_pdf = sub.add_parser("render-pdf", help="Render an existing P-Accept evaluation JSON into a dashboard PDF report")
     p_pdf.add_argument("input_json", help="Path to an evaluation .json report")

@@ -13,6 +13,7 @@ from p_accept.calibration import (
 from p_accept.oral import ordinal
 from p_accept.protocol import PEER_SOURCE_LABELS, format_peer_provenance
 from p_accept.ranking import DIMENSIONS, DIMENSIONS_V2, DirectPairwiseResult
+from p_accept.rubric import V41_PROMPT_VERSION
 
 
 def _unicode_bar(frac: float, width: int = 12) -> str:
@@ -312,6 +313,22 @@ def format_report_markdown(
             f"| **Signal Breakdown** | Listwise `{cal_pred['p_listwise']*100:.1f}%` · Direct Pairwise `{cal_pred['p_pairwise']*100:.1f}%` | "
             f"Fused with pairwise weight $\\alpha_{{pw}} = {cal_pred.get('alpha_pw', 0.35):.2f}$ |"
         )
+    if cal_pred.get("expected_scientific_contribution") is not None:
+        vh_val = float(cal_pred["expected_scientific_contribution"])
+        r_v = float(cal_pred.get("value_percentile", 0.5))
+        r_h = float(cal_pred.get("credibility_percentile", 0.5))
+        tg = cal_pred.get("toy_guard_factor")
+        tg_note = f" · anti-toy guard `{float(tg):.2f}`" if tg is not None and float(tg) < 0.999 else ""
+        lines.append(
+            f"| **Expected Scientific Contribution ($U_{{harm}}$)** | **`{vh_val*100:.1f}%`** ($V={r_v*100:.0f}\\%$, $H={r_h*100:.0f}\\%$) | "
+            f"Supermodular $V \\times H$ index preventing spotless zero-delta toys from outscoring imperfect real work{tg_note} |"
+        )
+    if cal_pred.get("support_warnings"):
+        lines.append(
+            f"| **Calibration Support Warning** | **Out-of-Support Input** | "
+            + "; ".join(str(w) for w in cal_pred["support_warnings"])
+            + " |"
+        )
     sanity_blk = (protocol_audit or {}).get("sanity_check") or {}
     align_blk = sanity_blk.get("alignment") or (protocol_audit or {}).get("peer_alignment") or {}
     if sanity_blk or align_blk:
@@ -388,8 +405,13 @@ def format_report_markdown(
     stat_lines = [
         "",
         f"- **Plackett-Luce Latent Margin ($\\Delta_{{PL}}$):** `{rank_res.pl_margin:+.3f}`",
-        f"- **Symmetric Borda Mean ($m$):** `{borda_m:.4f}`",
     ]
+    pl_w = getattr(rank_res, "pl_margin_weighted", None)
+    if pl_w is not None and abs(float(pl_w) - float(rank_res.pl_margin)) > 1e-4:
+        stat_lines.append(
+            f"- **Novelty-Prioritized Plackett-Luce Margin ($\\Delta_{{PL,w}}$):** `{float(pl_w):+.3f}`"
+        )
+    stat_lines.append(f"- **Symmetric Borda Mean ($m$):** `{borda_m:.4f}`")
     if has_rel_scores:
         stat_lines.append(
             f"- **Cohort-Anchored Relative Score Z-Score:** `{rank_res.rel_score_z:+.2f}` (candidate `{rank_res.rel_score_candidate:.2f}` vs. ref mean `{rank_res.rel_score_ref_mean:.2f}`)"
@@ -443,6 +465,15 @@ def format_report_markdown(
             reason = str(d.get("verdict_reason", "")).replace("\n", " ").replace("|", "/")
             cell = f"`{d['cand_margin']:+.1f}`" if has_margin_scale else f"`{order_margins(d)}`"
             lines.append(f"| `{d['ref_key']}` | **{outcome}** | {cell} | {reason} |")
+        if getattr(pairwise_res, "escalated", False) or getattr(pairwise_res, "cycle_diagnostics", None):
+            reasons_txt = "; ".join(getattr(pairwise_res, "escalation_reasons", None) or []) or "conflict-triggered isolation"
+            tri = getattr(pairwise_res, "cycle_diagnostics", None) or {}
+            curl_txt = f" · diagnostic triangle curl ratio `{float(tri.get('curl_energy_ratio', 0.0)):.2f}`" if tri else ""
+            lines.append("")
+            lines.append(
+                f"- **Context-Isolated 3-Step Arbitration (`Prosecutor → Defender → Judge`):** "
+                f"{'ACTIVE' if getattr(pairwise_res, 'escalated', False) else 'OFF'} ({reasons_txt}){curl_txt}"
+            )
 
     if oral_comparison and oral_comparison.get("status") == "scored":
         cohort_lbl = str(oral_comparison.get("cohort_label") or "Oral")
@@ -519,6 +550,39 @@ def format_report_markdown(
         if flaw_s:
             lines.append(f"- **Veto Risk / Fatal Flaw Audit (`{flaw_s}`):** {flaw_r or '—'}")
         lines.append("")
+
+    if cand_dossier.get("prompt_version") == V41_PROMPT_VERSION:
+        rt_h = cand_dossier.get("routing_hypotheses") or cand_dossier.get("routing") or {}
+        comps = cand_dossier.get("internal_counterfactual_comparisons") or []
+        apa = cand_dossier.get("assumption_perturbation_audit") or {}
+        abls = cand_dossier.get("causal_replacement_ablations") or []
+        vis = cand_dossier.get("visibility") or {}
+        p1_str = (
+            f"{comps[0].get('baseline_type', 'baseline')}: {comps[0].get('net_delta_summary', '—')}"
+            if comps
+            else "—"
+        )
+        p2_str = apa.get("relaxation_delta_vs_baseline", "—")
+        p3_str = (
+            f"[{abls[0].get('status', 'unsupported')}] {abls[0].get('target', '')}: {abls[0].get('observed_delta', '—')}"
+            if abls
+            else "—"
+        )
+        lines.extend(
+            [
+                f"### Stage A Factual Skeleton Audit (`{V41_PROMPT_VERSION}`)",
+                "",
+                f"- **Soft Routing Hypotheses (overridable in Stage C):** `{rt_h.get('contribution_type', 'N/A')}` · "
+                f"`{rt_h.get('evidence_paradigm', 'N/A')}` · `{rt_h.get('compute_regime', 'N/A')}`",
+                f"- **Core Claim:** {cand_dossier.get('paper_core_claim', '—')}",
+                f"- **P1 Minimal-Baseline Delta:** {p1_str}",
+                f"- **P2 Assumption Perturbation:** {p2_str}",
+                f"- **P3 Causal Replacement:** {p3_str}",
+                f"- **Input Visibility:** body `{vis.get('body_chars_kept', 'N/A')}`/`{vis.get('body_chars_raw', 'N/A')}` chars "
+                f"(truncated=`{vis.get('body_truncated', False)}`) · appendix `{vis.get('appendix_chars_kept', 0)}` chars",
+                "",
+            ]
+        )
 
     if cand_dossier.get("prompt_version") == "v4_ruler":
         rt = cand_dossier.get("routing") or {}

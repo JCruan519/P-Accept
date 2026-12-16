@@ -1074,7 +1074,7 @@ def test_end_to_end_ranking_borda_stage_c_and_report(tmp_path: Path) -> None:
 
 
 def test_fused_dev4_weighted_evaluate_with_v4_rubric_and_rigorous_verifiers(tmp_path: Path, monkeypatch) -> None:
-    """Cross-validate default weighted scoring + v4_rubric + rigorous verifiers & calibrate CLI."""
+    """Cross-validate default v4_1 weighted scoring + explicit Borda calibrator & calibrate CLI."""
     import pymupdf
     import p_accept.cli as cli_mod
     from p_accept.evaluators.base import BaseOfflineEvaluator, EvalResponse
@@ -1168,132 +1168,84 @@ def test_fused_dev4_weighted_evaluate_with_v4_rubric_and_rigorous_verifiers(tmp_
             is_oral_cohort = m_oral is not None
             peer_rank_idx = int(m_oral.group(1)) if m_oral else (int(m_peer.group(1)) if m_peer else None)
             is_strong = is_cand or is_oral_cohort or (peer_rank_idx is not None and peer_rank_idx < 3)
-            # 1) v4_rubric single-call Stage A
-            if "unified calibrated forensic evaluation" in sys_l:
-                nov_s = 9 if is_cand else (7 if is_strong else 5)
-                nov_algo = 2 if nov_s == 9 else 1
-                nov_p = 2 if nov_s >= 7 else 1
-                claim_tag = (
-                    "Candidate sparse kernel advance"
-                    if is_cand
-                    else (
-                        f"Oral {peer_rank_idx:02d} {oral_topics[peer_rank_idx]}"
-                        if is_oral_cohort
-                        else (f"Peer {peer_rank_idx:02d} {topics[peer_rank_idx]}" if peer_rank_idx is not None else "Peer baseline")
-                    )
+            claim_tag = (
+                "Candidate sparse kernel advance"
+                if is_cand
+                else (
+                    f"Oral {peer_rank_idx:02d} {oral_topics[peer_rank_idx]}"
+                    if is_oral_cohort
+                    else (f"Peer {peer_rank_idx:02d} {topics[peer_rank_idx]}" if peer_rank_idx is not None else "Peer baseline")
                 )
-                nov = {
-                    "is_benchmark_paper": False,
-                    "paper_core_claim": claim_tag,
-                    "slop_and_polish_trap_check": {
-                        "surface_rigor_vs_real_delta": "Genuine novelty delta",
-                        "is_mechanical_ab_or_patchwork": False,
-                        "hype_claims_debunked": "None",
+            )
+            # 1) v4_1 Stage C isolated Prosecutor / Defender (must precede routing_hypotheses check)
+            if "Blind Evidence Prosecutor" in system_prompt:
+                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={"charges": []})
+            if "Evidence-Bound Manuscript Defender" in system_prompt:
+                return EvalResponse(
+                    model=self.model,
+                    provider=self.provider,
+                    raw_text="{}",
+                    parsed={
+                        "resolutions": [],
+                        "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"},
                     },
-                    "core_axes_preliminary": {
-                        "new_problem": {"score": nov_p, "evidence": "Clear problem"},
-                        "new_paradigm": {"score": 2 if nov_s == 9 else 1, "evidence": "Clear paradigm"},
-                        "insight": {
-                            "score": 2 if nov_s >= 7 else 1,
-                            "prior_intuition": "Standard baseline.",
-                            "why_counter_intuitive_or_clever": "Non-trivial insight",
-                        },
-                    },
-                    "analytical_channel_gate_check": {
-                        "gate_a_three_axis_sum": 6 if nov_s == 9 else (5 if nov_s == 7 else 3),
-                        "gate_a_passed": nov_s >= 7,
-                        "gate_b_is_major_research_problem": False,
-                        "gate_b_justification": "Focused scope",
-                        "channel_unlocked": False,
-                    },
-                    "routing_mode": "strict_novelty_ruler",
-                    "route_specific_axes": {
-                        "new_scenario": {"score": 1, "evidence": "New target"},
-                        "new_algorithm": {"score": nov_algo, "evidence": "New kernel"},
-                        "field_impact": {"score": None, "evidence": None},
-                    },
-                    "pioneer_bonus": {"score": 0, "evidence": "None"},
-                    "novelty_penalties": {
-                        "textbook_assembly_exercise": {"deduction": 0, "evidence": "None"},
-                        "artificial_closed_assumption_tautology": {"deduction": 0, "evidence": "None"},
-                        "zero_gain_overcomplexity": {"deduction": 0, "evidence": "None"},
-                        "total_deduction": 0,
-                    },
-                    "fallback_default_assessment": None,
-                    "benchmark_axes": None,
-                    "total_novelty_score": nov_s,
-                    "novelty_tier": canonical_novelty_tier(nov_s, "strict_novelty_ruler"),
-                    "human_reviewer_verdict": f"Review verdict: {claim_tag}",
-                }
-                v = 2 if is_cand else 1
-                five: dict[str, Any] = {
-                    "routing_and_regime": {
-                        "evidence_paradigm": "empirical",
-                        "compute_regime": "light_or_medium_compute",
-                        "compute_regime_justification": "Fits light compute regime.",
-                    },
-                    "forensic_trap_scan": {
-                        "formula_intimidation_or_fragile_assumptions": "Checked",
-                        "table_stuffing_or_unfair_baselines": "Checked",
-                        "auto_slop_polish_illusion": "Checked",
-                    },
-                }
-                for d, subkeys in FIVE_DIM_SUBAXES.items():
-                    vals = [v, v, v, v, v]
-                    block: dict[str, Any] = {
-                        "sub_scores": {sk: {"score": val, "evidence": "Checked"} for sk, val in zip(subkeys, vals)},
-                        "total_score": sum(vals),
-                        "summary": f"{d} summary",
-                    }
-                    if d == "experiments":
-                        block["generalization_bonus"] = {"cross_arch_or_scale_bonus": 0, "cross_domain_dataset_bonus": 0, "evidence": "None"}
-                    if d == "veto_resistance":
-                        block["primary_veto_risks"] = ["None"] if is_cand else ["Minor ablation"]
-                    elif d == "overall":
-                        block.pop("summary")
-                        block["positioning_verdict"] = "Strong_Accept" if is_cand else "Accept"
-                        block["human_pc_chair_summary"] = "Clear verdict"
-                    five[d] = block
-                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={"novelty": nov, "five_dimensions": five})
-            # 1b) v3_full_veto Stage A (used when --prompt-version defaults to auto)
-            if "forensic technical audit" in sys_l or "fatal_flaw_severity" in user_prompt:
+                )
+            # 2) v4_1 Stage A
+            if "MANUSCRIPT TEXT:" in user_prompt or "routing_hypotheses" in sys_l or "routing_hypotheses" in user_prompt:
                 return EvalResponse(
                     model=self.model,
                     provider=self.provider,
                     raw_text="{}",
                     parsed={
                         "research_area": "ML Systems",
-                        "novelty_and_delta_audit": "Candidate sparse kernel advance" if is_cand else (
-                            f"Solid increment (Peer {peer_rank_idx:02d} {topics[peer_rank_idx]})" if peer_rank_idx is not None else "Solid increment"
-                        ),
-                        "methodology_and_soundness_audit": "Sound derivations",
-                        "full_evaluation_and_visual_audit": "Comprehensive ablations",
-                        "writing_and_presentation_audit": "Clear prose",
-                        "fatal_flaw_severity": "none" if is_cand else "minor",
-                        "fatal_flaw_reason": "None" if is_cand else "Minor gap",
-                        "champion_strength": "best_paper_caliber" if is_cand else "solid",
-                        "champion_reason": "Clear advance",
-                        "key_strengths": ["Fast kernel"],
-                        "key_weaknesses_and_gaps": ["Minor sweep"],
+                        "paper_core_claim": f"{claim_tag} advances sparse scheduling.",
+                        "routing_hypotheses": {
+                            "is_benchmark_paper": False,
+                            "contribution_type": "strict_novelty_ruler",
+                            "evidence_paradigm": "empirical",
+                            "compute_regime": "light_or_medium_compute",
+                            "rationale": f"Verified route for {claim_tag}.",
+                            "overridable_with_evidence": True,
+                        },
+                        "prior_baseline_context": {
+                            "prior_intuition": "Standard scheduler.",
+                            "claimed_breakthrough_delta": claim_tag,
+                        },
+                        "claims": [{"id": "C1", "statement": f"{claim_tag} holds.", "scope": "Benchmarks", "assumptions": ["Static batch"], "dependencies": [], "source_spans": ["Sec. 4"]}],
+                        "internal_counterfactual_comparisons": [{
+                            "claim_id": "C1", "baseline_type": "strong_prior", "baseline_description": claim_tag,
+                            "matched_constraints": "Equal VRAM", "metric": "latency", "baseline_value": "10ms", "proposed_value": "5ms",
+                            "net_delta_summary": f"2.0x ({claim_tag})",
+                            "pareto_axes": {"quality_delta": "+0.2 pp", "latency_log_ratio": "2x faster", "compute_delta": "0%", "memory_delta": "0%", "robustness_delta": "0%", "voi_exclusion_note": "N/A"},
+                            "source_spans": ["Table 1"],
+                        }],
+                        "assumption_perturbation_audit": {"applicable": True, "strictest_assumptions": ["Static batch"], "origin": "exogenous_reality", "relaxation_delta_vs_baseline": "Holds cleanly.", "boundary_scientific_value": "Genuine limit."},
+                        "causal_replacement_ablations": [{"claim_id": "C1", "target": "gate", "replacement_baseline": "none", "equivalent_budget_preserved": "yes", "observed_delta": "-5%", "status": "supported", "source_spans": ["Table 2"]}],
+                        "hype_and_scope_alignment": [{"claim_in_abstract": claim_tag, "supported_scope": "Benchmarks", "gap_evidence": "None observed", "status": "supported"}],
+                        "technical_validity_audit": {"proof_and_logic_status": "Sound.", "baseline_fairness_status": "Fair.", "leakage_or_circularity_check": "None observed.", "compute_and_artifact_status": "Disclosed.", "evidence_gaps": []},
+                        "visibility": {"body_truncated": False, "appendix_available": False, "appendix_included": False},
                     },
                 )
-            # 2) Stage C bidirectional pairwise
-            if "advocate_a" in sys_l or "advocate + skeptic" in user_prompt.lower():
-                cand_pos = user_prompt.index("CAND_FUSED_TOK")
-                peer_pos = next(
-                    user_prompt.index(t)
-                    for t in ([f"PEER_{i:02d}_TOK" for i in range(10)] + [f"ORAL_{i:02d}_TOK" for i in range(4)])
-                    if t in user_prompt
-                )
-                cand_a = cand_pos < peer_pos
+            # 3) v4_1 Stage C bidirectional pairwise
+            if "[Paper_A]" in user_prompt:
+                split_b = user_prompt.split("\n[Paper_B]\n", 1)
+                if "CAND_FUSED_TOK" in user_prompt:
+                    cand_a = "CAND_FUSED_TOK" in split_b[0]
+                    verdict_winner = "A" if cand_a else "B"
+                else:
+                    def _peer_score(txt: str) -> int:
+                        m = _re.search(r"(?:PEER|ORAL)_(\d+)_TOK", txt)
+                        return int(m.group(1)) if m else 99
+                    verdict_winner = "A" if _peer_score(split_b[0]) <= _peer_score(split_b[1] if len(split_b) > 1 else "") else "B"
                 return EvalResponse(
                     model=self.model,
                     provider=self.provider,
                     raw_text="{}",
                     parsed={
-                        "advocate_A": "Strong A", "advocate_B": "Strong B", "skeptic_A": "None", "skeptic_B": "Minor",
-                        "winner": "A" if cand_a else "B",
-                        "margin_A_minus_B": 2 if cand_a else -2,
+                        "value_comparison": "V compared",
+                        "credibility_comparison": "H compared",
+                        "routing_override_note": "None",
+                        "winner": verdict_winner,
                         "verdict_reason": "Candidate wins decisively.",
                     },
                 )
@@ -1311,21 +1263,16 @@ def test_fused_dev4_weighted_evaluate_with_v4_rubric_and_rigorous_verifiers(tmp_
                     tok = 50
                 blocks.append((aid, tok))
             order = [aid for aid, _ in sorted(blocks, key=lambda x: (-x[1], x[0]))]
-            return EvalResponse(
-                model=self.model,
-                provider=self.provider,
-                raw_text="{}",
-                parsed={
-                    "ranking": order,
-                    "rankings": {d: order for d in DIMENSIONS_V2},
-                    "relative_scores": {aid: round(4.0 + 5.0 * (len(order) - i) / max(len(order), 1), 2) for i, aid in enumerate(order)},
-                    "brief_rationales": {aid: "Ranked" for aid in order},
-                },
-            )
+            parsed: dict[str, Any] = {"ranking": order}
+            if "OVERALL MERIT" in user_prompt:
+                parsed["brief_rationales"] = {aid: "Ranked" for aid in order}
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=parsed)
 
     monkeypatch.setattr(cli_mod, "create_evaluator", lambda spec, **kw: _FusedEval())
     out_md = tmp_path / "fused_report.md"
     parser = cli_mod.build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["evaluate", "--candidate", str(cand_pdf), "--venue", "ICLR", "--prompt-version", "v4_rubric"])
     args = parser.parse_args([
         "evaluate",
         "--candidate", str(cand_pdf),
@@ -1337,7 +1284,7 @@ def test_fused_dev4_weighted_evaluate_with_v4_rubric_and_rigorous_verifiers(tmp_
         "--ref-year", "2025",
         "--k", "10",
         "--permutations", "3",
-        "--prompt-version", "v4_rubric",
+        "--prompt-version", "v4_1",
         "--model", "mock:gpt-6.2-sol",
         "--no-pdf",
         "--no-cache",
@@ -1348,31 +1295,28 @@ def test_fused_dev4_weighted_evaluate_with_v4_rubric_and_rigorous_verifiers(tmp_
 
     payload = json.loads(out_md.with_suffix(".json").read_text(encoding="utf-8"))
     cal = payload["calibration"]
-    # Must use v4-rubric weighted PriorAdjustedCalibrator + predict_fused_with_ci (NOT rigorous equal-mean Borda!)
     assert "p_oracle" in cal and "p_single_shot" in cal
     assert abs(cal["p_accept"] - cal["p_oracle"]) < 1e-12
     assert "borda_mean" in cal and 0.0 < cal["borda_mean"] <= 1.0
     assert "veto_capped" in cal["positioning"]
-    # Exact multiset-orbit sanity verdict & SRSWOR exact hypergeometric Stage C CI must both be active
     assert payload["sanity_check"]["alignment"]["exact_permutation"] is True
     assert payload["sanity_check"]["verdict"] == "POSITIVE_ALIGNMENT"
     assert payload["pairwise"]["ci_low"] is not None and payload["pairwise"]["ci_high"] is not None
-    # Stage 2 preserves recency_logit_offset = -0.7875
     assert payload["oral_comparison"]["recency_logit_offset"] == pytest.approx(-0.7875)
 
     md_text = out_md.read_text(encoding="utf-8")
     assert "Oracle Consensus Merit" in md_text
-    assert "Stage A Built-In Rubric Breakdown (`v4_rubric`)" in md_text
+    assert "Stage A Factual Skeleton Audit (`v4_1`)" in md_text
     assert "Symmetric Borda Mean" in md_text
-    assert "exact 90% hypergeometric CI" in md_text
 
-    # Explicit MonotoneBordaCalibrator weights + --protocol-offset still work cleanly on demand
+    # Explicit MonotoneBordaCalibrator weights + --protocol-offset under active v4_1 route
     borda_out = tmp_path / "borda_report.md"
     root = Path(__file__).resolve().parents[1]
     borda_args = parser.parse_args([
         "evaluate",
         "--candidate", str(cand_pdf),
         "--refs-dir", str(refs_dir),
+        "--prompt-version", "v4_1",
         "--no-oral",
         "--venue", "ICLR",
         "--year", "2026",

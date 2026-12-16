@@ -22,9 +22,15 @@ from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore
 from p_accept.evaluators.subagent import SubagentTasksPending
 from p_accept.rubric import (
     RULER_PROMPT_VERSION,
+    V41_PROMPT_VERSION,
     load_ruler_stage_b_system_prompt,
+    load_v41_prompt_text,
     render_ruler_stage_c_prompts,
+    render_v41_stage_c_prompts,
     ruler_prompt_digest,
+    v41_prompt_digest,
+    validate_v41_defender_payload,
+    validate_v41_prosecutor_payload,
 )
 
 DIMENSIONS: tuple[str, ...] = (
@@ -44,7 +50,7 @@ DIMENSIONS_V2: tuple[str, ...] = (
     "overall",
 )
 
-V2_PROMPT_VERSIONS: frozenset[str] = frozenset({"v3_full_veto", "v4_rubric", RULER_PROMPT_VERSION})
+V2_PROMPT_VERSIONS: frozenset[str] = frozenset({"v3_full_veto", "v4_rubric", RULER_PROMPT_VERSION, V41_PROMPT_VERSION})
 
 # Prefix-shared "Read -> Fork -> Ask" independent single-aspect prompts:
 # Placing the immutable system prompt + full cohort dossiers FIRST ensures byte-identical
@@ -143,6 +149,30 @@ RANKING_RULER_DIM_SUFFIX = """INDEPENDENT SINGLE-ASPECT EVALUATION — {dim_uppe
 Rank ALL {n_papers} papers STRICTLY and INDEPENDENTLY from BEST to WORST on `{dim}` ONLY (do NOT assign numbers or compensate across aspects):
 - {rubric}
 - Apply each peer's locked `[Route / Paradigm / Compute]` tags (`pure_theory` evaluated by proof closure/lower bounds; `heavy_compute` never penalized for `n_seeds=1` or single-backbone scope ceilings with honest cost accounting) and Single-Locus Q1-Q4 boundaries.
+
+Return ONLY a valid JSON object containing ALL {n_papers} IDs exactly once:
+{{
+  "ranking": ["best_id", "...", "worst_id"]
+}}"""
+
+RANKING_V41_OVERALL_SUFFIX = """INDEPENDENT SINGLE-ASPECT EVALUATION — OVERALL MERIT (SCORELESS COMPARATIVE RANKING):
+Compare ALL {n_papers} peers directly head-to-head and rank STRICTLY from BEST to WORST on `overall` acceptance priority:
+- {rubric}
+- Respect each peer's soft routing hypotheses (overridable_with_evidence=true), physical V/H channel facts (treat unobservable truncation strictly as neutral uncertainty), localized_caveat vs thesis_fatal severity separation, and Anti-Clarity-Tax.
+- STRICTLY NO NUMERIC SCORES OR RATINGS: compare and order peers directly using ONLY `"ranking"` and `"brief_rationales"`.
+
+Return ONLY a valid JSON object with these exact keys:
+{{
+  "ranking": ["best_id", "...", "worst_id"],
+  "brief_rationales": {{
+    "Paper_01": "1 blunt comparative sentence explaining why it sits in the top, middle, or bottom tier."
+  }}
+}}"""
+
+RANKING_V41_DIM_SUFFIX = """INDEPENDENT SINGLE-ASPECT EVALUATION — {dim_upper} ONLY (SCORELESS COMPARATIVE RANKING):
+Rank ALL {n_papers} papers STRICTLY and INDEPENDENTLY from BEST to WORST on `{dim}` ONLY (do NOT assign numbers or compensate across aspects):
+- {rubric}
+- Respect each peer's soft routing hypotheses (overridable_with_evidence=true; evaluate pure_theory by proof closure/lower bounds and heavy_compute fairly without penalizing single-seed scope ceilings, while treating unobservable truncation strictly as neutral uncertainty).
 
 Return ONLY a valid JSON object containing ALL {n_papers} IDs exactly once:
 {{
@@ -350,6 +380,7 @@ class ComparativeRankResult:
     dim_mean_ranks: dict[str, float]  # dim -> 1-based mean rank in [1, K+1]
     pl_theta_candidate: float = 0.0
     pl_margin: float = 0.0  # theta_cand - mean(theta_refs)
+    pl_margin_weighted: float = 0.0  # weighted Plackett-Luce margin (novelty > methodology > experiments > clarity > veto_resistance)
     rel_score_candidate: float = 0.0
     rel_score_ref_mean: float = 0.0
     rel_score_ref_std: float = 1.0
@@ -371,6 +402,7 @@ class ComparativeRankResult:
     total_latency_s: float = 0.0
     has_rel_scores: bool = True
     per_perm_borda_means: list[float] = field(default_factory=list)
+    cycle_diagnostics: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.borda_mean < 0.0 and self.dim_percentiles:
@@ -477,6 +509,7 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
         dim_mean_ranks=dim_ranks,
         pl_theta_candidate=float(np.mean([r.pl_theta_candidate for r in results])),
         pl_margin=float(np.mean([r.pl_margin for r in results])),
+        pl_margin_weighted=float(np.mean([getattr(r, "pl_margin_weighted", r.pl_margin) for r in results])),
         rel_score_candidate=(float(np.mean([r.rel_score_candidate for r in results])) if has_rel else 0.0),
         rel_score_ref_mean=(float(np.mean([r.rel_score_ref_mean for r in results])) if has_rel else 0.0),
         rel_score_ref_std=(float(np.mean([r.rel_score_ref_std for r in results])) if has_rel else 1.0),
@@ -500,7 +533,18 @@ def aggregate_rank_results(results: list[ComparativeRankResult]) -> ComparativeR
         total_latency_s=round(sum(r.total_latency_s for r in results), 3),
         has_rel_scores=has_rel,
         per_perm_borda_means=per_perm_borda,
+        cycle_diagnostics=dict(getattr(results[0], "cycle_diagnostics", {}) or {}),
     )
+
+
+V41_PL_DIM_WEIGHTS: dict[str, float] = {
+    "novelty": 0.34,
+    "overall": 0.22,
+    "methodology": 0.17,
+    "experiments": 0.13,
+    "clarity": 0.08,
+    "veto_resistance": 0.06,
+}
 
 
 def fit_plackett_luce(
@@ -510,25 +554,45 @@ def fit_plackett_luce(
     max_iter: int = 200,
     tol: float = 1e-7,
     prior_strength: float = 0.05,
+    weights: Sequence[float] | None = None,
 ) -> np.ndarray:
     """Fit Plackett-Luce latent log-strengths theta (zero-centered) via Hunter's MM algorithm.
 
     Uses a mild symmetric Dirichlet/Gamma prior (equivalent to weak pseudo-wins) so MLE
-    always remains finite even if an item wins or loses every permutation.
+    always remains finite even if an item wins or loses every permutation. Optional non-negative
+    per-ranking ``weights`` are normalized to unit mean so regularization strength scales consistently.
     """
     if not rankings or n_items <= 1:
         return np.zeros(n_items, dtype=float)
 
+    if weights is not None:
+        w_arr = np.asarray(list(weights), dtype=float)
+        if len(w_arr) != len(rankings):
+            raise ValueError(f"Plackett-Luce weights length {len(w_arr)} != rankings length {len(rankings)}.")
+        if not np.all(np.isfinite(w_arr)) or np.any(w_arr < 0.0):
+            raise ValueError("Plackett-Luce weights must be finite and non-negative.")
+        w_sum = float(np.sum(w_arr))
+        if w_sum <= 0.0:
+            raise ValueError("Plackett-Luce weights must have positive sum.")
+        w_arr = w_arr * (float(len(rankings)) / w_sum)
+    else:
+        w_arr = np.ones(len(rankings), dtype=float)
+
     gamma = np.ones(n_items, dtype=float)
-    # Count how many times item i appears before the last position (numerator in MM)
+    # Count weighted times item i appears before the last position (numerator in MM)
     wins = np.full(n_items, prior_strength, dtype=float)
-    for r in rankings:
+    for r, w in zip(rankings, w_arr):
+        if w <= 0.0:
+            continue
         for item in r[:-1]:
-            wins[item] += 1.0
+            wins[item] += float(w)
 
     for _ in range(max_iter):
         denom = np.full(n_items, prior_strength * 2.0, dtype=float)
-        for r in rankings:
+        for r, w in zip(rankings, w_arr):
+            if w <= 0.0:
+                continue
+            w_f = float(w)
             # Suffix sums of gamma[r[j:]] for j = 0 .. len(r)-2
             m = len(r)
             suffix_sum = 0.0
@@ -541,7 +605,7 @@ def fit_plackett_luce(
             for pos in range(m):
                 if pos < m - 1:
                     cum_inv += inv_sums[pos]
-                denom[r[pos]] += cum_inv
+                denom[r[pos]] += w_f * cum_inv
 
         gamma_new = wins / np.maximum(denom, 1e-12)
         gamma_new /= np.exp(np.mean(np.log(np.maximum(gamma_new, 1e-12))))
@@ -626,6 +690,95 @@ def _validate_stage_b_joint_payload(
     return {dim: _sanitize_ranking_list(rankings_obj.get(dim), expected_ids, strict=True) for dim in active_dims}
 
 
+def _v41_stage_b_rubric_text(dim: str) -> tuple[str, str]:
+    """Return `(dim_upper, rubric_text)` for v4_1 Stage B aspect ranking."""
+    if dim == "novelty":
+        return (
+            "NOVELTY & CONDITIONAL VALUE (V | H=1)",
+            "`novelty` (Human-Guided Multi-Angle Innovation Ruler | Assuming H=1): Rank FIRST by Gate 1 "
+            "(exogenous problem necessity advancing capability, representation, learning dynamics, control, generalization, or foundational theory vs. closed artificial micro-puzzles or static post-hoc archive bookkeeping), "
+            "then Gate 2 (new problem/scenario, causal paradigm shift & structural coupling with Anti-Decomposition Bias and Minimal Canonical Protection, pre-paper surprise without hindsight, cross-subfield synthesis, and net leverage over strongest B*). "
+            "Do NOT inflate pure implementation speedups or benchmark-bug cleanup over deep conceptual mechanisms.",
+        )
+    if dim == "methodology":
+        return (
+            "METHODOLOGY (DESIGN RIGOR)",
+            "`methodology`: Rank strictly by design-time & formal soundness: (1) logical/proof closure, (2) exogenous assumption realism vs. bespoke closed-world rules, "
+            "(3) compute/memory overhead proportionality (never cascade heavy_compute single-backbone scope limits here), "
+            "(4) causal mechanism parsimony (zero kitchen-sink bloat; concise mechanisms never penalized), and (5) hard-invariant & failure-boundary handling.",
+        )
+    if dim == "experiments":
+        return (
+            "EXPERIMENTS (VALIDATION RIGOR)",
+            "`experiments`: Rank strictly by evidence rigor under `evidence_paradigm` and `compute_regime` + Main-Experiment Scoping "
+            "(`pure_theory` by proof closure, lower bounds, & extremal constructions; `heavy_compute` 1-seed/Single-Locus fairness; auxiliary cross-arch sweeps exempt from multi-seed/full-baseline deductions). "
+            "Reward causal `w/o` ablations and realistic frontier stress-testing (Honest-Boundary Protection) over passive static-archive counting, tiny closed sandboxes, or raw workload count.",
+        )
+    if dim == "clarity":
+        return (
+            "CLARITY & REPRODUCIBILITY",
+            "`clarity`: Rank strictly by intuition-before-formalism & signal-to-noise ratio, structural clarity, definition/metric unambiguity, hyperparameter/pseudocode specification completeness, "
+            "and artifact availability (`public_repo` > `reconstructible_without_url` > `insufficient_spec`). Never reward writing polish as novelty or penalize `[UNOBSERVABLE]` truncation.",
+        )
+    if dim == "veto_resistance":
+        return (
+            "VETO RESISTANCE (KILL-SWITCH AUDIT)",
+            "`veto_resistance`: Reserve bottom ranks EXCLUSIVELY for verified `contradicted` `thesis_fatal` disqualifiers (refuted core proof defeating method, data leakage, main-regime collapse to trivial baseline, irreconcilable numerical contradiction) "
+            "or moot self-manufactured closed premises vanishing under relaxation. NEVER rank missing secondary ablations (`localized_caveat`), candid Q4 stress boundaries, or `[UNOBSERVABLE]` truncation below serious frontier work.",
+        )
+    if dim == "overall":
+        return (
+            "OVERALL",
+            "`overall` (Expected Scientific Contribution E[H * DeltaV] — Consequence-First Ceiling): Enforce priority order `novelty > methodology > experiments > clarity > veto_resistance`. "
+            "Novelty (exogenous consequence + conceptual depth + pre-paper surprise) sets the contribution ceiling; methodology and experiments determine how much of that ceiling is credibly realized. "
+            "NEVER sort by zero flaws first—an error-free closed micro-puzzle MUST lose to substantive breakthroughs carrying localized caveats.",
+        )
+    return (
+        f"{dim.upper()}",
+        f"`{dim}`: Compare peer credibility cleanly on {dim} while keeping [UNOBSERVABLE] truncation strictly neutral.",
+    )
+
+
+def _stage_b_template_digest(prompt_version: str, dim: str) -> str:
+    """Hash ALL Stage B prompts/rubrics/suffixes (markdown AND Python) to prevent stale cache hits."""
+    hasher = hashlib.sha256()
+    parts: list[str] = [prompt_version, dim, DIM_RUBRICS.get(dim, ""), RANKING_FORK_PREFIX_TEMPLATE]
+    if prompt_version == V41_PROMPT_VERSION:
+        if dim == "novelty":
+            parts.append(load_v41_prompt_text("v41_stage_b_value_system"))
+        elif dim == "overall":
+            parts.append(load_v41_prompt_text("v41_stage_b_overall_system"))
+        else:
+            parts.append(load_v41_prompt_text("v41_stage_b_credibility_system"))
+        dim_upper, v41_rubric_txt = _v41_stage_b_rubric_text(dim)
+        parts.extend([dim_upper, v41_rubric_txt])
+        parts.append(RANKING_V41_OVERALL_SUFFIX if dim == "overall" else RANKING_V41_DIM_SUFFIX)
+    elif prompt_version == RULER_PROMPT_VERSION:
+        parts.append(ruler_prompt_digest("ruler_stage_b_system"))
+        parts.append(RANKING_RULER_OVERALL_SUFFIX if dim == "overall" else RANKING_RULER_DIM_SUFFIX)
+    else:
+        parts.extend([RANKING_FORK_SYSTEM_PROMPT, RANKING_FORK_OVERALL_SUFFIX, RANKING_FORK_DIM_SUFFIX])
+    for part in parts:
+        hasher.update(part.encode("utf-8"))
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:12]
+
+
+def _render_v41_aspect_prefix(spec: dict[str, Any], aspect: str, n_items: int) -> tuple[str, str]:
+    """Render an evidence-isolated Stage B prefix and its block digest for one v4_1 aspect."""
+    cohort_ordered: list[TechnicalDossier] = spec["cohort_ordered_dossiers"]
+    anon_ids: list[str] = spec["anon_ids"]
+    blocks = [dos.render_for_comparison(aid, aspect=aspect) for dos, aid in zip(cohort_ordered, anon_ids)]
+    aspect_block = "\n\n".join(blocks)
+    aspect_sha = hashlib.sha256(aspect_block.encode("utf-8")).hexdigest()[:16]
+    prefix = RANKING_FORK_PREFIX_TEMPLATE.format(
+        n_papers=n_items,
+        id_list_str=", ".join(anon_ids),
+        dossiers_block=aspect_block,
+    )
+    return prefix, aspect_sha
+
+
 def _build_perm_specs(
     cohort: list[TechnicalDossier],
     ref_keys: list[str],
@@ -648,12 +801,15 @@ def _build_perm_specs(
         idx_to_anon: dict[int, str] = {}
         anon_ids: list[str] = []
         blocks: list[str] = []
+        cohort_ordered: list[TechnicalDossier] = []
         for pos, item_idx in enumerate(order, start=1):
             aid = f"Paper_{pos:02d}"
             anon_to_idx[aid] = item_idx
             idx_to_anon[item_idx] = aid
             anon_ids.append(aid)
-            blocks.append(cohort[item_idx].render_for_comparison(aid))
+            dos = cohort[item_idx]
+            cohort_ordered.append(dos)
+            blocks.append(dos.render_for_comparison(aid))
 
         dossiers_block = "\n\n".join(blocks)
         block_sha = hashlib.sha256(dossiers_block.encode("utf-8")).hexdigest()[:16]
@@ -662,13 +818,10 @@ def _build_perm_specs(
             id_list_str=", ".join(anon_ids),
             dossiers_block=dossiers_block,
         )
-        prompt_tag = (
-            f"{prompt_version}:{ruler_prompt_digest('ruler_stage_b_system')}"
-            if prompt_version == RULER_PROMPT_VERSION
-            else prompt_version
-        )
+        prompt_tag = _stage_b_template_digest(prompt_version, "joint")
         cache_key = CheckpointStore.make_key(
-            "rank_perm_v2",
+            "rank_perm_v3",
+            prompt_version,
             prompt_tag,
             *CheckpointStore.evaluator_key_parts(evaluator),
             block_sha,
@@ -680,6 +833,7 @@ def _build_perm_specs(
                 "anon_to_idx": anon_to_idx,
                 "idx_to_anon": idx_to_anon,
                 "anon_ids": anon_ids,
+                "cohort_ordered_dossiers": cohort_ordered,
                 "dossiers_block": dossiers_block,
                 "shared_prefix": shared_prefix,
                 "block_sha": block_sha,
@@ -700,24 +854,27 @@ def _run_dim_fork(
 ) -> tuple[dict[str, Any], int, int, float]:
     spec, dim = task
     is_ruler = prompt_version == RULER_PROMPT_VERSION
-    prompt_tag = (
-        f"{prompt_version}:{ruler_prompt_digest('ruler_stage_b_system')}"
-        if is_ruler
-        else prompt_version
-    )
+    is_v41 = prompt_version == V41_PROMPT_VERSION
+    is_scoreless = is_ruler or is_v41
+    if is_v41:
+        shared_prefix, block_sha = _render_v41_aspect_prefix(spec, dim, n_items)
+    else:
+        shared_prefix, block_sha = spec["shared_prefix"], spec["block_sha"]
+    prompt_tag = _stage_b_template_digest(prompt_version, dim)
     ck = CheckpointStore.make_key(
-        "rank_dim_fork_v1",
+        "rank_dim_fork_v2",
+        prompt_version,
         prompt_tag,
         dim,
         *CheckpointStore.evaluator_key_parts(evaluator),
-        spec["block_sha"],
+        block_sha,
         spec["perm_idx"],
     )
     cached = checkpoint.get(ck) if checkpoint is not None else None
     if cached is not None and isinstance(cached.get("parsed"), dict):
         try:
             _validate_stage_b_fork_payload(
-                cached["parsed"], dim, spec["anon_ids"], require_scoreless=is_ruler
+                cached["parsed"], dim, spec["anon_ids"], require_scoreless=is_scoreless
             )
             return (
                 cached["parsed"],
@@ -728,18 +885,37 @@ def _run_dim_fork(
         except ValueError:
             pass
 
-    sys_prompt = load_ruler_stage_b_system_prompt() if is_ruler else RANKING_FORK_SYSTEM_PROMPT
-    if dim == "overall":
-        overall_tpl = RANKING_RULER_OVERALL_SUFFIX if is_ruler else RANKING_FORK_OVERALL_SUFFIX
-        suffix = overall_tpl.format(n_papers=n_items, rubric=DIM_RUBRICS["overall"])
-        max_tok = 650 if is_ruler else 1600
+    if is_v41:
+        dim_upper, v41_rubric_txt = _v41_stage_b_rubric_text(dim)
+        if dim == "novelty":
+            sys_prompt = load_v41_prompt_text("v41_stage_b_value_system")
+            suffix = RANKING_V41_DIM_SUFFIX.format(
+                n_papers=n_items, dim=dim, dim_upper=dim_upper, rubric=v41_rubric_txt
+            )
+            max_tok = 400
+        elif dim == "overall":
+            sys_prompt = load_v41_prompt_text("v41_stage_b_overall_system")
+            suffix = RANKING_V41_OVERALL_SUFFIX.format(n_papers=n_items, rubric=v41_rubric_txt)
+            max_tok = 650
+        else:
+            sys_prompt = load_v41_prompt_text("v41_stage_b_credibility_system")
+            suffix = RANKING_V41_DIM_SUFFIX.format(
+                n_papers=n_items, dim=dim, dim_upper=dim_upper, rubric=v41_rubric_txt
+            )
+            max_tok = 400
     else:
-        dim_tpl = RANKING_RULER_DIM_SUFFIX if is_ruler else RANKING_FORK_DIM_SUFFIX
-        suffix = dim_tpl.format(
-            n_papers=n_items, dim=dim, dim_upper=dim.upper(), rubric=DIM_RUBRICS.get(dim, dim)
-        )
-        max_tok = 400
-    user_prompt = spec["shared_prefix"] + suffix
+        sys_prompt = load_ruler_stage_b_system_prompt() if is_ruler else RANKING_FORK_SYSTEM_PROMPT
+        if dim == "overall":
+            overall_tpl = RANKING_RULER_OVERALL_SUFFIX if is_ruler else RANKING_FORK_OVERALL_SUFFIX
+            suffix = overall_tpl.format(n_papers=n_items, rubric=DIM_RUBRICS["overall"])
+            max_tok = 650 if is_ruler else 1600
+        else:
+            dim_tpl = RANKING_RULER_DIM_SUFFIX if is_ruler else RANKING_FORK_DIM_SUFFIX
+            suffix = dim_tpl.format(
+                n_papers=n_items, dim=dim, dim_upper=dim.upper(), rubric=DIM_RUBRICS.get(dim, dim)
+            )
+            max_tok = 400
+    user_prompt = shared_prefix + suffix
 
     if getattr(evaluator, "is_host_subagent", False):
         evaluator.queue_task(
@@ -753,7 +929,7 @@ def _run_dim_fork(
                 "perm_idx": spec["perm_idx"],
                 "dim": dim,
                 "expected_ids": list(spec["anon_ids"]),
-                "scoreless": is_ruler,
+                "scoreless": is_scoreless,
                 "model": f"{evaluator.provider}:{evaluator.model}",
             },
         )
@@ -767,7 +943,7 @@ def _run_dim_fork(
         parsed_res = resp.parsed or {}
         try:
             _validate_stage_b_fork_payload(
-                parsed_res, dim, spec["anon_ids"], require_scoreless=is_ruler
+                parsed_res, dim, spec["anon_ids"], require_scoreless=is_scoreless
             )
             last_val_err = None
             break
@@ -935,9 +1111,13 @@ def _execute_joint_dims(
     checkpoint: CheckpointStore | None,
     workers: int,
 ) -> list[tuple[dict[str, Any], int, int, float]]:
-    is_ruler = prompt_version == RULER_PROMPT_VERSION
+    is_ruler = prompt_version in (RULER_PROMPT_VERSION, V41_PROMPT_VERSION)
     is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
-    if is_ruler:
+    if prompt_version == V41_PROMPT_VERSION:
+        sys_prompt = load_v41_prompt_text("v41_stage_b_overall_system")
+        usr_template = RANKING_RULER_USER_TEMPLATE
+        max_tok = 1600
+    elif is_ruler:
         sys_prompt = load_ruler_stage_b_system_prompt()
         usr_template = RANKING_RULER_USER_TEMPLATE
         max_tok = 1400
@@ -1054,8 +1234,10 @@ def run_comparative_ranking(
     k_refs = len(references)
     ref_keys = [r.paper_key for r in references]
 
-    is_ruler_prompt = prompt_version == RULER_PROMPT_VERSION
+    is_ruler_prompt = prompt_version in (RULER_PROMPT_VERSION, V41_PROMPT_VERSION)
     is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
+    if prompt_version == V41_PROMPT_VERSION and not independent_dims:
+        raise ValueError("prompt_version='v4_1' requires independent_dims=True to maintain V/H physical isolation.")
     requested_dims = DIMENSIONS_V2 if is_v2_prompt else DIMENSIONS
 
     perm_specs = _build_perm_specs(
@@ -1190,11 +1372,26 @@ def run_comparative_ranking(
         pl_margin = 0.0
         ref_pl_thetas = {}
 
-    # Order reference peers deterministically by blind overall mean rank ascending (tie-broken by key).
+    pl_margin_weighted = pl_margin
+    if prompt_version == V41_PROMPT_VERSION:
+        w_rankings: list[list[int]] = []
+        w_vals: list[float] = []
+        for dim in eval_dims:
+            w_dim = V41_PL_DIM_WEIGHTS.get(dim, 0.0)
+            if w_dim > 0.0 and dim in dim_rankings_idx:
+                for rk_idx in dim_rankings_idx[dim]:
+                    w_rankings.append(rk_idx)
+                    w_vals.append(w_dim)
+        if w_rankings:
+            theta_w = fit_plackett_luce(w_rankings, n_items=n_items, weights=w_vals)
+            pl_margin_weighted = float(theta_w[0] - np.mean(theta_w[1:])) if k_refs > 0 else 0.0
+
+    # Order reference peers deterministically by peer-only blind overall mean rank (strip candidate 0 first).
     ref_rank_source = dim_rankings_idx.get("overall") or next(iter(dim_rankings_idx.values()))
+    peer_only_perms = [[idx for idx in rk if idx != 0] for rk in ref_rank_source]
     ref_mean_ranks_overall = {
         references[i - 1].paper_key: round(
-            float(np.mean([rk.index(i) + 1 for rk in ref_rank_source])), 3
+            float(np.mean([p_rk.index(i) + 1 for p_rk in peer_only_perms])), 3
         )
         for i in range(1, n_items)
     }
@@ -1228,6 +1425,7 @@ def run_comparative_ranking(
         rel_z = float((rel_cand - rel_ref_mean) / max(rel_ref_std, 0.25))
 
     perm_std = float(np.std(per_perm_overall_pct, ddof=1)) if len(per_perm_overall_pct) > 1 else 0.0
+    cycle_diag = compute_stage_b_cycle_diagnostics(dim_rankings_idx, n_items)
 
     return ComparativeRankResult(
         candidate_key=candidate.paper_key,
@@ -1238,6 +1436,7 @@ def run_comparative_ranking(
         dim_mean_ranks=dim_mean_ranks,
         pl_theta_candidate=pl_theta_cand,
         pl_margin=pl_margin,
+        pl_margin_weighted=pl_margin_weighted,
         rel_score_candidate=rel_cand,
         rel_score_ref_mean=rel_ref_mean,
         rel_score_ref_std=rel_ref_std,
@@ -1259,6 +1458,7 @@ def run_comparative_ranking(
         total_latency_s=round(total_lat, 3),
         has_rel_scores=not is_ruler_prompt,
         per_perm_borda_means=per_perm_borda_means,
+        cycle_diagnostics=cycle_diag,
     )
 
 
@@ -1364,21 +1564,197 @@ Return ONLY a valid JSON object with these exact keys:
 """
 
 
-def _head_tail_excerpt(blind_text: str, head_chars: int = 24000, tail_chars: int = 12000) -> str:
-    """Keep up to 36,000 characters of main-body evidence with the default budget."""
+def _head_tail_excerpt(
+    blind_text: str,
+    head_chars: int = 24000,
+    tail_chars: int = 12000,
+    *,
+    preserve_technical_appendix: bool = False,
+) -> str:
+    """Keep up to `head_chars + tail_chars` characters with Main-Body-First priority."""
     txt = blind_text
     if txt.startswith("# ["):
         nl = txt.find("\n")
         if nl != -1:
             txt = txt[nl + 1 :].strip()
-    txt = _strip_terminal_sections(txt)
-    if len(txt) <= head_chars + tail_chars:
-        return txt
-    return (
-        txt[:head_chars].rstrip()
-        + "\n\n[... middle text omitted for uniform budget ...]\n\n"
-        + txt[len(txt) - tail_chars :].lstrip()
+
+    total_budget = max(400, int(head_chars) + int(tail_chars))
+    app_marker = "## Technical Appendix (Sanitized Proofs & Extended Results)"
+    app_part = ""
+    app_omitted_note = ""
+    if preserve_technical_appendix and app_marker in txt:
+        main_raw, app_raw = txt.split(app_marker, 1)
+        main_txt = _strip_terminal_sections(main_raw.strip())
+        # Main-Body-First priority: allocate full budget to main body before including appendix tail.
+        remaining = total_budget - len(main_txt)
+        app_clean = app_raw.strip()
+        avail_app_space = remaining - len(app_marker) - 4
+        if app_clean:
+            if avail_app_space >= min(len(app_clean), 200):
+                app_budget = min(len(app_clean), avail_app_space)
+                if len(app_clean) > app_budget:
+                    tail_notice = "\n\n[... appendix tail trimmed for Stage C budget ...]"
+                    keep_app = max(120, app_budget - len(tail_notice))
+                    app_trim = app_clean[:keep_app].rstrip() + tail_notice
+                else:
+                    app_trim = app_clean
+                app_part = f"\n\n{app_marker}\n{app_trim}"
+            else:
+                app_omitted_note = "\n\n[... technical appendix omitted for Stage C budget ...]"
+        txt = main_txt
+    else:
+        txt = _strip_terminal_sections(txt)
+
+    omission_marker = "\n\n[... middle text omitted for uniform budget ...]\n\n"
+    if len(txt) <= total_budget:
+        return f"{txt}{app_part or app_omitted_note}".strip()
+    if preserve_technical_appendix:
+        avail = max(400, total_budget - len(omission_marker) - len(app_omitted_note))
+        h_lim = max(200, int(round(avail * (head_chars / float(max(head_chars + tail_chars, 1))))))
+        t_lim = max(100, avail - h_lim)
+    else:
+        h_lim, t_lim = head_chars, tail_chars
+    core = (
+        txt[:h_lim].rstrip()
+        + omission_marker
+        + txt[len(txt) - t_lim :].lstrip()
     )
+    return f"{core.strip()}{app_omitted_note}".strip()
+
+
+def hodge_decompose(edges: Sequence[tuple[int, int, float]], n_nodes: int) -> dict[str, Any]:
+    """Compute exact discrete Hodge decomposition Y = D_0 s + D_1^T c + h on skew-symmetric edge flows."""
+    m = len(edges)
+    if n_nodes <= 1 or m == 0:
+        return {
+            "n_nodes": n_nodes,
+            "n_edges": m,
+            "n_triangles": 0,
+            "cycle_rank": 0,
+            "condorcet_3cycles": 0,
+            "grad_energy_ratio": 1.0,
+            "curl_energy_ratio": 0.0,
+            "harm_energy_ratio": 0.0,
+            "potential_scores": [0.0] * n_nodes,
+            "is_binary_flow": False,
+        }
+
+    edge_map: dict[tuple[int, int], tuple[int, float]] = {}
+    d0 = np.zeros((m, n_nodes), dtype=float)
+    y = np.zeros(m, dtype=float)
+    for idx, (u, v, w) in enumerate(edges):
+        a, b, sign = (u, v, 1.0) if u < v else (v, u, -1.0)
+        d0[idx, a] = -1.0
+        d0[idx, b] = 1.0
+        flow = float(w) * sign  # positive => b preferred over a if u->v had positive w=v>u
+        y[idx] = flow
+        edge_map[(a, b)] = (idx, flow)
+
+    s_hat, *_ = np.linalg.lstsq(d0, y, rcond=None)
+    s_hat = s_hat - float(np.mean(s_hat))
+    grad_flow = d0 @ s_hat
+
+    triangles: list[tuple[int, int, int]] = []
+    condorcet_3cycles = 0
+    for i in range(n_nodes):
+        for j in range(i + 1, n_nodes):
+            if (i, j) not in edge_map:
+                continue
+            for k in range(j + 1, n_nodes):
+                if (j, k) in edge_map and (i, k) in edge_map:
+                    triangles.append((i, j, k))
+                    w_ij = edge_map[(i, j)][1]  # j - i
+                    w_jk = edge_map[(j, k)][1]  # k - j
+                    w_ki = -edge_map[(i, k)][1]  # i - k
+                    if (w_ij > 0 and w_jk > 0 and w_ki > 0) or (w_ij < 0 and w_jk < 0 and w_ki < 0):
+                        condorcet_3cycles += 1
+
+    if triangles:
+        d1 = np.zeros((len(triangles), m), dtype=float)
+        for t_idx, (i, j, k) in enumerate(triangles):
+            e_ij, _ = edge_map[(i, j)]
+            e_jk, _ = edge_map[(j, k)]
+            e_ik, _ = edge_map[(i, k)]
+            d1[t_idx, e_ij] = 1.0
+            d1[t_idx, e_jk] = 1.0
+            d1[t_idx, e_ik] = -1.0
+        c_hat, *_ = np.linalg.lstsq(d1.T, y - grad_flow, rcond=None)
+        curl_flow = d1.T @ c_hat
+    else:
+        curl_flow = np.zeros(m, dtype=float)
+
+    harm_flow = y - grad_flow - curl_flow
+    tot_e = float(np.dot(y, y))
+    if tot_e <= 1e-12:
+        g_rat, c_rat, h_rat = 1.0, 0.0, 0.0
+    else:
+        g_rat = float(np.dot(grad_flow, grad_flow) / tot_e)
+        c_rat = float(np.dot(curl_flow, curl_flow) / tot_e)
+        h_rat = max(0.0, float(np.dot(harm_flow, harm_flow) / tot_e))
+
+    # Cycle rank for connected components
+    seen = set()
+    comps = 0
+    adj: dict[int, list[int]] = {v: [] for v in range(n_nodes)}
+    for u, v, _ in edges:
+        adj[u].append(v)
+        adj[v].append(u)
+    for start in range(n_nodes):
+        if start in seen:
+            continue
+        comps += 1
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            stack.extend(adj[cur])
+
+    is_bin = bool(all(abs(abs(float(w)) - 1.0) < 1e-6 or abs(float(w)) < 1e-6 for _, _, w in edges))
+    return {
+        "n_nodes": n_nodes,
+        "n_edges": m,
+        "n_triangles": len(triangles),
+        "cycle_rank": max(0, m - n_nodes + comps),
+        "condorcet_3cycles": condorcet_3cycles,
+        "grad_energy_ratio": round(g_rat, 4),
+        "curl_energy_ratio": round(c_rat, 4),
+        "harm_energy_ratio": round(h_rat, 4),
+        "potential_scores": [round(float(x), 4) for x in s_hat],
+        "is_binary_flow": is_bin,
+    }
+
+
+def compute_stage_b_cycle_diagnostics(
+    dim_rankings_idx: dict[str, list[list[int]]],
+    n_items: int,
+) -> dict[str, Any]:
+    """Zero-extra-call Stage B Condorcet 3-cycle and majority-flow Hodge diagnostics."""
+    out: dict[str, Any] = {}
+    for dim, perms in dim_rankings_idx.items():
+        if not perms or n_items < 3:
+            continue
+        m_perms = len(perms)
+        edges: list[tuple[int, int, float]] = []
+        disagreements = 0
+        total_pairs = 0
+        for i in range(n_items):
+            for j in range(i + 1, n_items):
+                votes = [1.0 if (rk.index(j) < rk.index(i)) else -1.0 for rk in perms]
+                avg_flow = float(sum(votes) / m_perms)
+                edges.append((i, j, avg_flow))
+                if abs(avg_flow) < 1.0 - 1e-6:
+                    disagreements += 1
+                total_pairs += 1
+        hd = hodge_decompose(edges, n_items)
+        out[dim] = {
+            "condorcet_3cycles": hd["condorcet_3cycles"],
+            "curl_energy_ratio": hd["curl_energy_ratio"],
+            "grad_energy_ratio": hd["grad_energy_ratio"],
+            "perm_pair_disagreement_rate": round(disagreements / max(total_pairs, 1), 4),
+        }
+    return out
 
 
 def select_pairwise_anchors(
@@ -1398,6 +1774,57 @@ def select_pairwise_anchors(
     return [(k, ref_blind_map[k]) for k in picked]
 
 
+def _partition_strata(items: Sequence[str], n_strata: int) -> list[list[str]]:
+    """Partition `items` contiguously into `n_strata` balanced strata (e.g., 3/4/3 for K=10, H=3)."""
+    k_items = len(items)
+    if n_strata <= 1 or k_items <= n_strata:
+        return [[it] for it in items]
+    q, rem = divmod(k_items, n_strata)
+    if n_strata == 3 and rem == 1:
+        sizes = [q, q + 1, q]
+    else:
+        sizes = [q + (1 if h < rem else 0) for h in range(n_strata)]
+    strata: list[list[str]] = []
+    pos = 0
+    for sz in sizes:
+        strata.append(list(items[pos : pos + sz]))
+        pos += sz
+    return strata
+
+
+def select_stratified_pairwise_anchors(
+    ordered_ref_keys: Sequence[str],
+    ref_blind_map: dict[str, str],
+    *,
+    n_anchors: int = 3,
+    seed: int = 42,
+) -> tuple[list[tuple[str, str]], list[int] | None]:
+    """Select 1 peer uniformly from each blind Stage B stratum; returns `(anchors, stratum_sizes)`."""
+    eligible = [k for k in ordered_ref_keys if k in ref_blind_map]
+    if not eligible:
+        eligible = sorted(ref_blind_map.keys())
+    if len(eligible) <= n_anchors:
+        return [(k, ref_blind_map[k]) for k in eligible], None
+    rng = random.Random(int(seed))
+    strata = _partition_strata(eligible, int(n_anchors))
+    picked = [rng.choice(s) for s in strata]
+    return [(k, ref_blind_map[k]) for k in picked], [len(s) for s in strata]
+
+
+def _parse_trinomial_outcomes(u_sample: Sequence[float]) -> list[int]:
+    """Map Stage C anchor outcomes `{0.0, 0.5, 1.0}` to exact half-units `{0, 1, 2}`."""
+    out: list[int] = []
+    for val in u_sample:
+        fval = float(val)
+        if not math.isfinite(fval):
+            raise ValueError(f"Expected outcome in {{0.0, 0.5, 1.0}}, got {val}.")
+        v2 = int(round(2.0 * fval))
+        if abs(2.0 * fval - v2) > 1e-6 or v2 not in (0, 1, 2):
+            raise ValueError(f"Expected outcome in {{0.0, 0.5, 1.0}}, got {val}.")
+        out.append(v2)
+    return out
+
+
 def exact_hypergeometric_ci(
     u_sample: Sequence[float],
     k_refs: int,
@@ -1414,20 +1841,10 @@ def exact_hypergeometric_ci(
     if a <= 0 or a > cap_k:
         raise ValueError(f"Invalid SRSWOR sample size a={a} for K={cap_k}.")
 
-    n0 = nh = n1 = 0
-    for val in u_sample:
-        fval = float(val)
-        if not math.isfinite(fval):
-            raise ValueError(f"Expected outcome in {{0.0, 0.5, 1.0}}, got {val}.")
-        v2 = int(round(2.0 * fval))
-        if abs(2.0 * fval - v2) > 1e-6 or v2 not in (0, 1, 2):
-            raise ValueError(f"Expected outcome in {{0.0, 0.5, 1.0}}, got {val}.")
-        if v2 == 0:
-            n0 += 1
-        elif v2 == 1:
-            nh += 1
-        else:
-            n1 += 1
+    obs_codes = _parse_trinomial_outcomes(u_sample)
+    n0 = obs_codes.count(0)
+    nh = obs_codes.count(1)
+    n1 = obs_codes.count(2)
 
     obs_num = 2 * n1 + nh
     q_hat = obs_num / float(2 * a)
@@ -1468,13 +1885,95 @@ def exact_hypergeometric_ci(
     }
 
 
+def exact_stratified_ci(
+    u_sample: Sequence[float],
+    stratum_sizes: Sequence[int],
+    *,
+    alpha: float = 0.10,
+) -> dict[str, Any]:
+    """Exact non-asymptotic (1 - alpha) CI inverting the stratified finite-population test (1 draw/stratum)."""
+    import itertools
+
+    obs_codes = _parse_trinomial_outcomes(u_sample)
+    sizes = [int(n_h) for n_h in stratum_sizes]
+    h_count = len(sizes)
+    if h_count == 0 or len(obs_codes) != h_count or any(n_h < 1 for n_h in sizes):
+        raise ValueError(f"Invalid stratified design: u_sample={len(obs_codes)}, stratum_sizes={sizes}.")
+
+    total_k = sum(sizes)
+    q_hat = sum(n_h * (code * 0.5) for n_h, code in zip(sizes, obs_codes)) / float(total_k)
+    obs_stat = sum(n_h * code for n_h, code in zip(sizes, obs_codes))
+    half_alpha = 0.5 * float(alpha)
+
+    per_stratum_comp: list[list[tuple[int, int, int]]] = []
+    n_total_states = 1
+    n_compat_states = 1
+    for n_h, obs_c in zip(sizes, obs_codes):
+        n_total_states *= (n_h + 2) * (n_h + 1) // 2
+        comps: list[tuple[int, int, int]] = []
+        for m0 in range(n_h + 1):
+            for m1 in range(n_h - m0 + 1):
+                m2 = n_h - m0 - m1
+                tup = (m0, m1, m2)
+                if tup[obs_c] >= 1:
+                    comps.append(tup)
+        per_stratum_comp.append(comps)
+        n_compat_states *= len(comps)
+
+    if n_compat_states <= 60000 and h_count <= 4:
+        outcomes = list(itertools.product((0, 1, 2), repeat=h_count))
+        outcome_stats = [sum(code * n_h for code, n_h in zip(vec, sizes)) for vec in outcomes]
+        denom = float(math.prod(sizes))
+        accepted_q: list[float] = []
+        for state in itertools.product(*per_stratum_comp):
+            p_le = p_ge = 0.0
+            for vec, stat in zip(outcomes, outcome_stats):
+                num_prod = 1
+                for h_idx, code in enumerate(vec):
+                    cnt = state[h_idx][code]
+                    if cnt == 0:
+                        num_prod = 0
+                        break
+                    num_prod *= cnt
+                if num_prod == 0:
+                    continue
+                prob = num_prod / denom
+                if stat <= obs_stat:
+                    p_le += prob
+                if stat >= obs_stat:
+                    p_ge += prob
+            if p_le > half_alpha - 1e-15 and p_ge > half_alpha - 1e-15:
+                pop_num = sum(2 * st[2] + st[1] for st in state)
+                accepted_q.append(pop_num / float(2 * total_k))
+        ci_low = float(min(accepted_q)) if accepted_q else q_hat
+        ci_high = float(max(accepted_q)) if accepted_q else q_hat
+        n_acc = len(accepted_q)
+    else:
+        # Hoeffding finite-sum conservative bound for unusually large stratum grids.
+        w_sq_sum = sum((n_h / float(total_k)) ** 2 for n_h in sizes if n_h > 1)
+        half_w = math.sqrt(0.5 * w_sq_sum * math.log(2.0 / max(float(alpha), 1e-9))) if w_sq_sum > 0 else 0.0
+        ci_low = max(0.0, q_hat - half_w)
+        ci_high = min(1.0, q_hat + half_w)
+        n_acc = 0
+
+    return {
+        "q_hat": q_hat,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "n_accepted_states": n_acc,
+        "n_total_states": n_total_states,
+        "obs_counts": (obs_codes.count(0), obs_codes.count(1), obs_codes.count(2)),
+    }
+
+
 def summarize_stage_c(
     u_sample: Sequence[float],
     k_refs: int,
     *,
     alpha: float = 0.10,
+    stratum_sizes: Sequence[int] | None = None,
 ) -> dict[str, Any]:
-    """Compute minimax SRSWOR direct mean, unbiased finite-population variance, and exact hypergeometric CI."""
+    """Compute Stage C win-rate estimate, finite-population variance, and exact discrete CI."""
     u = np.asarray(u_sample, dtype=float)
     a = len(u)
     eff_k = max(a, int(k_refs))
@@ -1487,6 +1986,24 @@ def summarize_stage_c(
             "n_accepted_states": 0,
             "n_total_states": 0,
         }
+    if stratum_sizes is not None and len(stratum_sizes) == a and all(int(n_h) >= 1 for n_h in stratum_sizes):
+        sizes = [int(n_h) for n_h in stratum_sizes]
+        total_k = sum(sizes)
+        weights = [n_h / float(total_k) for n_h in sizes]
+        q_hat = float(sum(w * val for w, val in zip(weights, u)))
+        if a > 1:
+            var_hat = 0.0
+            for h_idx, n_h in enumerate(sizes):
+                if n_h <= 1:
+                    continue
+                nbrs = [g for g in (h_idx - 1, h_idx + 1) if 0 <= g < a]
+                sigma_h_sq = sum(0.5 * float(u[h_idx] - u[g]) ** 2 for g in nbrs) / float(len(nbrs))
+                var_hat += (weights[h_idx] ** 2) * sigma_h_sq
+        else:
+            var_hat = 0.0
+        ci = exact_stratified_ci(u, sizes, alpha=alpha)
+        return {**ci, "q_hat": q_hat, "var_hat": float(var_hat)}
+
     q_hat = float(np.mean(u))
     var_hat = ((1.0 - a / float(eff_k)) * float(np.var(u, ddof=1)) / float(a)) if (a > 1 and eff_k > a) else 0.0
     ci = exact_hypergeometric_ci(u, eff_k, alpha=alpha)
@@ -1513,9 +2030,48 @@ class DirectPairwiseResult:
     ci_alpha: float = 0.10
     total_latency_s: float = 0.0
     has_margin_scale: bool = True
+    cycle_diagnostics: dict[str, Any] = field(default_factory=dict)
+    escalated: bool = False
+    escalation_reasons: list[str] = field(default_factory=list)
+    stratum_sizes: list[int] | None = None
+    defender_by_paper: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def should_escalate_v41_stage_c(
+    rank_res: ComparativeRankResult,
+    pairwise_res: DirectPairwiseResult | None = None,
+    *,
+    visibilities: Sequence[dict[str, Any]] | None = None,
+    gap_threshold: float = 0.30,
+) -> tuple[bool, list[str]]:
+    """Determine whether isolated 3-step Prosecutor -> Defender -> Judge arbitration should run."""
+    reasons: list[str] = []
+    dp = rank_res.dim_percentiles
+    r_v = float(dp.get("novelty", 0.5))
+    r_h = 0.5 * (float(dp.get("methodology", 0.5)) + float(dp.get("experiments", 0.5)))
+    if abs(r_v - r_h) >= gap_threshold:
+        reasons.append(f"value_credibility_gap(|r_V - r_H|={abs(r_v - r_h):.2f}>={gap_threshold:.2f})")
+    if float(rank_res.pl_margin) > 3.286:
+        reasons.append(f"pl_margin_extrapolation({rank_res.pl_margin:.2f}>3.286)")
+    ov_cycles = (rank_res.cycle_diagnostics.get("overall") or {}).get("condorcet_3cycles", 0)
+    val_cycles = (rank_res.cycle_diagnostics.get("novelty") or {}).get("condorcet_3cycles", 0)
+    if ov_cycles or val_cycles:
+        reasons.append(f"stage_b_condorcet_cycles(overall={ov_cycles},value={val_cycles})")
+    if visibilities and len(visibilities) >= 2:
+        cand_vis = visibilities[0] or {}
+        peer_trunc = sum(1 for v in visibilities[1:] if v and v.get("body_truncated"))
+        if (not cand_vis.get("body_truncated")) and peer_trunc >= max(3, len(visibilities) // 3):
+            reasons.append(f"visibility_asymmetry(cand_full_vs_{peer_trunc}_peers_truncated)")
+    if pairwise_res is not None:
+        if pairwise_res.swap_consistency_rate < 1.0:
+            reasons.append(f"stage_c_swap_conflict(consistency={pairwise_res.swap_consistency_rate:.2f})")
+        r_ov = float(dp.get("overall", 0.5))
+        if abs(r_ov - float(pairwise_res.pw_win_rate)) >= 0.35:
+            reasons.append(f"stage_b_c_disagreement(|r_ov - pw|={abs(r_ov - pairwise_res.pw_win_rate):.2f})")
+    return bool(reasons), reasons
 
 
 def run_direct_pairwise_verification(
@@ -1534,33 +2090,184 @@ def run_direct_pairwise_verification(
     ci_alpha: float = 0.10,
     binary_only: bool | None = None,
     locked_meta_map: dict[str, str] | None = None,
+    v41_brief_map: dict[str, str] | None = None,
+    v41_claims_context_map: dict[str, str] | None = None,
+    isolated_v41_arbitration: bool = False,
+    diagnostic_triangle: bool = False,
+    stratum_sizes: Sequence[int] | None = None,
 ) -> DirectPairwiseResult:
-    """Run parallel, position-debiased head-to-head Advocate+Skeptic duels against anchor peers.
-
-    When `bidirectional=True` (default), evaluates BOTH `(Cand=A, Ref=B)` and `(Ref=A, Cand=B)`
-    in parallel for every anchor so A/B position bias cancels to exact 0.0, averaging outcomes
-    and marking order-inconsistent flips as neutral ties (0.5 win credit, h_j = 0).
-    When `binary_only=True` (default for `v6_pw_ruler`/`v4_ruler`), strips the numeric `[-3, +3]`
-    margin scale completely and adjudicates purely via binary `{A, B}` swap-consistent wins.
-    """
-    is_binary = (prompt_version in ("v6_pw_ruler", RULER_PROMPT_VERSION)) if binary_only is None else bool(binary_only)
-    eff_prompt_version = (
-        f"v6_pw_ruler:{ruler_prompt_digest('ruler_stage_c_system', 'ruler_stage_c_user')}"
-        if is_binary
-        else prompt_version
-    )
+    """Run parallel, position-debiased head-to-head duels against Stage C anchors."""
+    is_v41 = prompt_version == V41_PROMPT_VERSION
+    is_binary = (prompt_version in ("v6_pw_ruler", RULER_PROMPT_VERSION, V41_PROMPT_VERSION)) if binary_only is None else bool(binary_only)
+    if is_v41:
+        eff_prompt_version = f"v41_pw:{v41_prompt_digest('v41_stage_c_judge_system', 'v41_stage_c_user')}"
+    elif is_binary:
+        eff_prompt_version = f"v6_pw_ruler:{ruler_prompt_digest('ruler_stage_c_system', 'ruler_stage_c_user')}"
+    else:
+        eff_prompt_version = prompt_version
     meta_lookup = dict(locked_meta_map or {})
+    brief_lookup = dict(v41_brief_map or {})
+    claims_ctx_lookup = dict(v41_claims_context_map or {})
     cand_meta = meta_lookup.get(candidate_key, "N/A")
 
-    cand_ex = _head_tail_excerpt(candidate_blind_text)
+    ex_head = 28000 if is_v41 else 24000
+    ex_tail = 14000 if is_v41 else 12000
+
+    def _with_stage_c_vis(brief: str, ex_text: str) -> str:
+        ex_trunc = (
+            "[... middle text omitted" in ex_text
+            or "[... middle section omitted" in ex_text
+            or "[... appendix tail trimmed" in ex_text
+            or "[... technical appendix omitted" in ex_text
+        )
+        if not ex_trunc or not is_v41:
+            return brief
+        if "Stage C Excerpt Visibility" in brief:
+            return brief
+        note = "- **Stage C Excerpt Visibility:** stage_c_truncated=True (do not penalize omitted tables/sections beyond Stage C excerpt)"
+        return f"{brief}\n{note}".strip()
+
+    def _neutral_defender_context(pk: str, pbrief: str, ex_text: str) -> str:
+        if pk in claims_ctx_lookup and claims_ctx_lookup[pk].strip():
+            return claims_ctx_lookup[pk].strip()
+        vis_notes: list[str] = []
+        if pk in meta_lookup:
+            vis_notes.append(f"Soft Routing: {meta_lookup[pk]}")
+        for ln in (pbrief or "").splitlines():
+            if ln.startswith(("Soft Routing:", "- **Manuscript Visibility:**", "- **Stage C Excerpt Visibility:**", "  - `C")):
+                vis_notes.append(ln)
+        if "[... technical appendix omitted" in ex_text or "[... middle text omitted" in ex_text or "[... appendix tail trimmed" in ex_text:
+            vis_notes.append("- Excerpt Status: truncated/appendix_omitted_for_budget=True")
+        return "\n".join(vis_notes) if vis_notes else "N/A"
+
+    cand_ex = _head_tail_excerpt(
+        candidate_blind_text, head_chars=ex_head, tail_chars=ex_tail, preserve_technical_appendix=is_v41
+    )
     cand_sha = hashlib.sha256(cand_ex.encode("utf-8")).hexdigest()[:16]
+    if candidate_key in brief_lookup or is_v41:
+        brief_lookup[candidate_key] = _with_stage_c_vis(brief_lookup.get(candidate_key, ""), cand_ex)
+
+    ref_ex_map: dict[str, str] = {}
+    for ref_key, ref_text in anchor_refs:
+        r_ex = _head_tail_excerpt(
+            ref_text, head_chars=ex_head, tail_chars=ex_tail, preserve_technical_appendix=is_v41
+        )
+        ref_ex_map[ref_key] = r_ex
+        if ref_key in brief_lookup or is_v41:
+            brief_lookup[ref_key] = _with_stage_c_vis(brief_lookup.get(ref_key, ""), r_ex)
+
+    # Optional context-isolated 3-step arbitration (C1 Prosecutor -> C2 Evidence-Bound Defender -> C3 Judge)
+    defender_brief_lookup: dict[str, str] = {}
+    defender_by_paper: dict[str, list[dict[str, Any]]] = {}
+    if is_v41 and isolated_v41_arbitration:
+        paper_items = [(candidate_key, cand_ex, brief_lookup.get(candidate_key, ""))] + [
+            (rk, ref_ex_map[rk], brief_lookup.get(rk, "")) for rk, _ in anchor_refs
+        ]
+        p_sys = load_v41_prompt_text("v41_stage_c_prosecutor_system")
+        d_sys = load_v41_prompt_text("v41_stage_c_defender_system")
+        p_dig = v41_prompt_digest("v41_stage_c_prosecutor_system")
+        d_dig = v41_prompt_digest("v41_stage_c_defender_system")
+
+        def _run_pd(item: tuple[str, str, str]) -> tuple[str, str, list[dict[str, Any]]]:
+            pk, pex, pbrief = item
+            p_usr = f"FACTUAL SKELETON DIGEST:\n{pbrief or 'N/A'}\n\nMANUSCRIPT EXCERPT:\n{pex}"
+            p_usr_sha = hashlib.sha256(p_usr.encode("utf-8")).hexdigest()[:16]
+            p_ck = CheckpointStore.make_key("v41_c1_pros", p_dig, *CheckpointStore.evaluator_key_parts(evaluator), p_usr_sha)
+            pros_parsed = None
+            if checkpoint is not None:
+                c_p = checkpoint.get(p_ck)
+                if isinstance(c_p, dict) and isinstance(c_p.get("parsed"), dict):
+                    try:
+                        pros_parsed = validate_v41_prosecutor_payload(c_p["parsed"])
+                    except ValueError:
+                        pros_parsed = None
+            if pros_parsed is None:
+                if getattr(evaluator, "is_host_subagent", False):
+                    evaluator.queue_task(
+                        cache_key=p_ck, stage="stage_c_prosecutor", result_field="parsed",
+                        system_prompt=p_sys, user_prompt=p_usr, max_tokens=700,
+                        record_template={"paper_key": pk, "model": f"{evaluator.provider}:{evaluator.model}"},
+                    )
+                    return pk, "", []
+                resp_p = evaluator.complete_json(p_sys, p_usr, temperature=0.0, max_tokens=700)
+                pros_parsed = validate_v41_prosecutor_payload(resp_p.parsed or {})
+                if checkpoint is not None:
+                    checkpoint.put(p_ck, {"paper_key": pk, "parsed": pros_parsed})
+
+            import json as _json
+            charges_str = _json.dumps(pros_parsed, ensure_ascii=False, indent=2)
+            def_ctx = _neutral_defender_context(pk, pbrief, pex)
+            d_usr = f"CLAIMS & VISIBILITY CONTEXT:\n{def_ctx}\n\nPROSECUTOR CHARGES:\n{charges_str}\n\nMANUSCRIPT EXCERPT:\n{pex}"
+            d_usr_sha = hashlib.sha256(d_usr.encode("utf-8")).hexdigest()[:16]
+            d_ck = CheckpointStore.make_key("v41_c2_def", d_dig, *CheckpointStore.evaluator_key_parts(evaluator), d_usr_sha)
+            def_parsed = None
+            if checkpoint is not None:
+                c_d = checkpoint.get(d_ck)
+                if isinstance(c_d, dict) and isinstance(c_d.get("parsed"), dict):
+                    try:
+                        def_parsed = validate_v41_defender_payload(c_d["parsed"])
+                    except ValueError:
+                        def_parsed = None
+            if def_parsed is None:
+                if getattr(evaluator, "is_host_subagent", False):
+                    evaluator.queue_task(
+                        cache_key=d_ck, stage="stage_c_defender", result_field="parsed",
+                        system_prompt=d_sys, user_prompt=d_usr, max_tokens=800,
+                        record_template={"paper_key": pk, "model": f"{evaluator.provider}:{evaluator.model}"},
+                    )
+                    return pk, "", []
+                resp_d = evaluator.complete_json(d_sys, d_usr, temperature=0.0, max_tokens=800)
+                def_parsed = validate_v41_defender_payload(resp_d.parsed or {})
+                if checkpoint is not None:
+                    checkpoint.put(d_ck, {"paper_key": pk, "parsed": def_parsed})
+
+            _imp_prio = {"thesis_fatal": 0, "undetermined": 1, "localized_caveat": 2, "none": 3}
+            _st_prio = {"contradicted": 0, "unsupported": 1, "scope_limited": 2, "unobservable": 3, "supported": 4, "not_applicable": 5}
+            sorted_res = sorted(
+                def_parsed["resolutions"],
+                key=lambda r: (
+                    _imp_prio.get(str(r.get("impact", "undetermined")).lower(), 4),
+                    _st_prio.get(str(r.get("verification_status", "")).lower(), 6),
+                ),
+            )
+            res_lines = [
+                (
+                    f"- [{r['verification_status'].upper()}"
+                    + (f" | {r['impact']}" if r.get("impact") and r.get("impact") != "undetermined" else "")
+                    + f"] `{r['charge_id']}` ({','.join(r['affected_claims'])}): "
+                    f"{r['resolution_note']} [{r['evidence_span']}]"
+                )
+                for r in sorted_res
+            ]
+            table_body = (
+                "\n".join(res_lines)
+                if res_lines
+                else "- No substantive defect charges raised by Blind Prosecutor; evaluate inherent exogenous consequence and ΔV vs B* strictly."
+            )
+            ro = def_parsed["routing_override"]
+            ro_txt = f"RoutingOverride={ro['new_contribution_type']}/{ro['new_evidence_paradigm']}: {ro['evidence_reason']}" if ro.get("override") else ""
+            combined = f"{pbrief}\n[Isolated Defender Verification Table]\n{table_body}" + (f"\n{ro_txt}" if ro_txt else "")
+            return pk, combined.strip(), list(def_parsed["resolutions"])
+
+        max_pd_w = min(max(1, int(workers)), len(paper_items))
+        if max_pd_w > 1 and len(paper_items) > 1:
+            with ThreadPoolExecutor(max_workers=max_pd_w) as ex:
+                pd_out = list(ex.map(_run_pd, paper_items))
+        else:
+            pd_out = [_run_pd(it) for it in paper_items]
+        if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
+            raise SubagentTasksPending("stage_c_isolated_pd", evaluator.consume_pending_tasks())
+        defender_brief_lookup = {pk: txt for pk, txt, _res in pd_out if txt}
+        defender_by_paper = {pk: res_list for pk, _txt, res_list in pd_out}
 
     # Build individual orientation jobs (2 per anchor if bidirectional, else 1 coin-flipped orientation)
     call_jobs: list[dict[str, Any]] = []
-    for idx, (ref_key, ref_text) in enumerate(anchor_refs):
-        ref_ex = _head_tail_excerpt(ref_text)
+    for idx, (ref_key, _) in enumerate(anchor_refs):
+        ref_ex = ref_ex_map[ref_key]
         ref_sha = hashlib.sha256(ref_ex.encode("utf-8")).hexdigest()[:16]
         ref_meta = meta_lookup.get(ref_key, "N/A")
+        c_brief = defender_brief_lookup.get(candidate_key) or brief_lookup.get(candidate_key, "")
+        r_brief = defender_brief_lookup.get(ref_key) or brief_lookup.get(ref_key, "")
         if bidirectional:
             orientations = [True, False]
         else:
@@ -1569,8 +2276,8 @@ def run_direct_pairwise_verification(
             )
             orientations = [(flip_seed % 2) == 0]
         for cand_is_a in orientations:
-            meta_tag = f"{cand_meta}|{ref_meta}" if cand_is_a else f"{ref_meta}|{cand_meta}"
-            meta_sha = hashlib.sha256(meta_tag.encode("utf-8")).hexdigest()[:8] if is_binary else "std"
+            meta_tag = f"{cand_meta}|{c_brief}|{ref_meta}|{r_brief}" if cand_is_a else f"{ref_meta}|{r_brief}|{cand_meta}|{c_brief}"
+            meta_sha = hashlib.sha256(meta_tag.encode("utf-8")).hexdigest()[:16] if is_binary else "std"
             ck = CheckpointStore.make_key(
                 "direct_pw_v2",
                 eff_prompt_version,
@@ -1586,6 +2293,8 @@ def run_direct_pairwise_verification(
                     "ref_key": ref_key,
                     "ref_ex": ref_ex,
                     "ref_meta": ref_meta,
+                    "c_brief": c_brief,
+                    "r_brief": r_brief,
                     "cand_is_a": cand_is_a,
                     "cache_key": ck,
                 }
@@ -1595,6 +2304,16 @@ def run_direct_pairwise_verification(
         if not strict:
             return
         winner = str(parsed.get("winner", "")).strip().upper()
+        if is_v41:
+            if "margin_A_minus_B" in parsed:
+                raise ValueError("v4_1 Stage C duel must not include 'margin_A_minus_B'.")
+            if winner not in ("A", "B"):
+                raise ValueError("Invalid winner in v4_1 Stage C duel (expected 'A' or 'B').")
+            for fkey in ("value_comparison", "credibility_comparison", "routing_override_note", "verdict_reason"):
+                fval = parsed.get(fkey)
+                if not isinstance(fval, str) or not fval.strip():
+                    raise ValueError(f"v4_1 Stage C duel missing or empty string field {fkey!r}.")
+            return
         if is_binary:
             if "margin_A_minus_B" in parsed:
                 raise ValueError("Scoreless Stage C binary duel must not include 'margin_A_minus_B'.")
@@ -1630,7 +2349,16 @@ def run_direct_pairwise_verification(
             text_a, text_b = job["ref_ex"], cand_ex
             meta_a, meta_b = job["ref_meta"], cand_meta
 
-        if is_binary:
+        if is_v41:
+            if job["cand_is_a"]:
+                brief_a, brief_b = job["c_brief"], job["r_brief"]
+            else:
+                brief_a, brief_b = job["r_brief"], job["c_brief"]
+            sys_p, pw_prompt = render_v41_stage_c_prompts(
+                text_a, text_b, meta_a=meta_a, meta_b=meta_b, v41_brief_a=brief_a, v41_brief_b=brief_b
+            )
+            max_tok = 900
+        elif is_binary:
             sys_p, pw_prompt = render_ruler_stage_c_prompts(text_a, text_b, meta_a=meta_a, meta_b=meta_b)
             max_tok = 850
         else:
@@ -1649,6 +2377,7 @@ def run_direct_pairwise_verification(
                 record_template={
                     "model": f"{evaluator.provider}:{evaluator.model}",
                     "binary_only": is_binary,
+                    "prompt_version": prompt_version,
                 },
             )
             return {}, 0.0
@@ -1747,6 +2476,14 @@ def run_direct_pairwise_verification(
                 cand_margin = 0.0  # Antisymmetric flip resolves to exact neutral 0.0
             u_vals.append(u_j)
             margins.append(cand_margin)
+            reason_ab = str(p_ab.get("verdict_reason", "") or "").strip()
+            reason_ba = str(p_ba.get("verdict_reason", "") or "").strip()
+            if consistent:
+                combined_reason = reason_ab or reason_ba
+            elif reason_ab and reason_ba:
+                combined_reason = f"[A-first: {reason_ab}] | [B-first: {reason_ba}]"
+            else:
+                combined_reason = reason_ab or reason_ba
             entry: dict[str, Any] = {
                 "ref_key": ref_key,
                 "bidirectional": True,
@@ -1754,10 +2491,16 @@ def run_direct_pairwise_verification(
                 "outcome": outcome,
                 "position_consistent": consistent,
                 "cand_margin": round(cand_margin, 3),
-                "advocate_cand": p_ab.get("advocate_A", ""),
-                "skeptic_cand": p_ab.get("skeptic_A", ""),
-                "verdict_reason": p_ab.get("verdict_reason", "") or p_ba.get("verdict_reason", ""),
+                "advocate_cand": p_ab.get("value_comparison" if is_v41 else "advocate_A", ""),
+                "skeptic_cand": p_ab.get("credibility_comparison" if is_v41 else "skeptic_A", ""),
+                "verdict_reason": combined_reason,
+                "winner_ab": str(p_ab.get("winner", "")).strip().upper(),
+                "winner_ba": str(p_ba.get("winner", "")).strip().upper(),
+                "verdict_reason_ab": reason_ab,
+                "verdict_reason_ba": reason_ba,
             }
+            if is_v41 and (p_ab.get("routing_override_note") or p_ba.get("routing_override_note")):
+                entry["routing_override_note"] = p_ab.get("routing_override_note") or p_ba.get("routing_override_note")
             if is_binary:
                 entry["vote_cand_first"] = "cand" if won_ab else "ref"
                 entry["vote_ref_first"] = "cand" if won_ba else "ref"
@@ -1789,7 +2532,42 @@ def run_direct_pairwise_verification(
 
     n_a = len(anchor_refs)
     eff_k = max(len(u_vals), int(k_refs if k_refs is not None else max(n_a, 1)))
-    summary = summarize_stage_c(u_vals, eff_k, alpha=ci_alpha)
+    eff_strata = list(stratum_sizes) if stratum_sizes is not None else None
+    summary = summarize_stage_c(u_vals, eff_k, alpha=ci_alpha, stratum_sizes=eff_strata)
+
+    cycle_diag: dict[str, Any] = {}
+    if diagnostic_triangle and len(anchor_refs) >= 2 and u_vals:
+        # Add +1 anchor0 vs anchor1 bidirectional diagnostic edge ONLY for cycle check (excluded from pw_win_rate)
+        ak0, rt0 = anchor_refs[0]
+        ak1, rt1 = anchor_refs[1]
+        tri_res = run_direct_pairwise_verification(
+            ak0,
+            rt0,
+            [(ak1, rt1)],
+            evaluator,
+            seed=seed + 777,
+            checkpoint=checkpoint,
+            prompt_version=prompt_version,
+            bidirectional=True,
+            workers=workers,
+            strict=strict,
+            k_refs=2,
+            ci_alpha=ci_alpha,
+            binary_only=binary_only,
+            locked_meta_map=locked_meta_map,
+            v41_brief_map=v41_brief_map,
+            v41_claims_context_map=v41_claims_context_map,
+            isolated_v41_arbitration=False,
+            diagnostic_triangle=False,
+        )
+        # Signed flow u->v means v>u (+1 if u_k < 0.5 else -1 for cand vs ak)
+        f_c_0 = 1.0 if u_vals[0] > 0.5 else (-1.0 if u_vals[0] < 0.5 else 0.0)
+        f_c_1 = 1.0 if u_vals[1] > 0.5 else (-1.0 if u_vals[1] < 0.5 else 0.0)
+        f_0_1 = 1.0 if tri_res.pw_win_rate > 0.5 else (-1.0 if tri_res.pw_win_rate < 0.5 else 0.0)
+        # Flow direction (u, v, flow) represents v preferred over u => negate cand-win
+        cycle_diag = hodge_decompose([(0, 1, -f_c_0), (0, 2, -f_c_1), (1, 2, -f_0_1)], 3)
+        cycle_diag["diagnostic_edge"] = [ak0, ak1, tri_res.pw_win_rate]
+
     return DirectPairwiseResult(
         candidate_key=candidate_key,
         model=f"{evaluator.provider}:{evaluator.model}",
@@ -1807,6 +2585,10 @@ def run_direct_pairwise_verification(
         ci_alpha=float(ci_alpha),
         total_latency_s=round(total_lat, 3),
         has_margin_scale=not is_binary,
+        cycle_diagnostics=cycle_diag,
+        escalated=isolated_v41_arbitration,
+        stratum_sizes=eff_strata,
+        defender_by_paper=defender_by_paper,
     )
 
 
@@ -1864,6 +2646,9 @@ def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPai
             "skeptic_cand": ds[0].get("skeptic_cand", ""),
             "verdict_reason": ds[0].get("verdict_reason", ""),
         }
+        for extra_k in ("winner_ab", "winner_ba", "verdict_reason_ab", "verdict_reason_ba"):
+            if extra_k in ds[0]:
+                entry[extra_k] = ds[0][extra_k]
         if all("margin_cand_first" in d and "margin_ref_first" in d for d in ds):
             entry["margin_cand_first"] = round(
                 float(np.mean([float(d["margin_cand_first"]) for d in ds])), 2
@@ -1876,7 +2661,12 @@ def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPai
     eff_k = max([int(getattr(r, "k_refs", 10) or 10) for r in results] + [len(merged_u), 1])
     ci_alpha = float(getattr(results[0], "ci_alpha", 0.10))
     has_margin = all(getattr(r, "has_margin_scale", True) for r in results)
-    summary = summarize_stage_c(merged_u, eff_k, alpha=ci_alpha)
+    eff_strata = getattr(results[0], "stratum_sizes", None)
+    summary = summarize_stage_c(merged_u, eff_k, alpha=ci_alpha, stratum_sizes=eff_strata)
+    merged_def_by_paper: dict[str, list[dict[str, Any]]] = {}
+    for res_obj in results:
+        for pk, r_list in (getattr(res_obj, "defender_by_paper", None) or {}).items():
+            merged_def_by_paper.setdefault(pk, []).extend(dict(item) for item in r_list)
     return DirectPairwiseResult(
         candidate_key=results[0].candidate_key,
         model=" + ".join(r.model for r in results),
@@ -1894,4 +2684,15 @@ def aggregate_pairwise_results(results: list[DirectPairwiseResult]) -> DirectPai
         ci_alpha=ci_alpha,
         total_latency_s=round(sum(r.total_latency_s for r in results), 3),
         has_margin_scale=has_margin,
+        cycle_diagnostics=dict(getattr(results[0], "cycle_diagnostics", {}) or {}),
+        escalated=any(bool(getattr(r, "escalated", False)) for r in results),
+        escalation_reasons=list(
+            dict.fromkeys(
+                reason
+                for r in results
+                for reason in (getattr(r, "escalation_reasons", None) or [])
+            )
+        ),
+        stratum_sizes=list(eff_strata) if eff_strata is not None else None,
+        defender_by_paper=merged_def_by_paper,
     )

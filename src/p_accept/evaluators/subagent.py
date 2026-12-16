@@ -27,8 +27,12 @@ STAGE_DESCRIPTIONS: dict[str, str] = {
     "stage_a": "Stage A blind forensic technical dossier extraction",
     "stage_a_rubric": "Stage A blind unified Novelty + 5-Dimension calibrated rubric extraction",
     "stage_a_ruler": "Stage A blind scoreless forensic audit & pre-comparison routing lock",
+    "stage_a_v41": "Stage A blind factual skeleton & perturbation probe extraction (v4_1)",
     "stage_b": "Stage B blind multi-permutation aspect & overall ranking",
     "stage_c": "Stage C blind bidirectional A/B + B/A pairwise duels",
+    "stage_c_prosecutor": "Stage C1 blind isolated auto-slop / triviality prosecutor",
+    "stage_c_defender": "Stage C2 evidence-bound defender resolution",
+    "stage_c_isolated_pd": "Stage C isolated Prosecutor -> Defender verification",
 }
 
 
@@ -184,10 +188,11 @@ def export_subagent_tasks(
         "model_spec": model_spec,
         "checkpoint_path": str(Path(checkpoint_path).resolve()),
         "offline_rules": [
-            "Spawn ONE fresh, isolated subagent per task (no shared history across tasks).",
+            "Prefer a single background `run_workflow` script (Semaphore(3~4), A -> B -> C1 -> C2 -> C3 -> finalize, disk validation) when `run_workflow` is available; never manually loop `invoke_subagent` in the main chat turn.",
+            "Without `run_workflow`, advise `/compact` or a new conversation first if context is heavy, then run bounded batches of <= 3-4 isolated subagents with no shared history.",
             "Do NOT pass candidate filenames, reference titles, refs_dir paths, or sealed manifests to subagents.",
             "Subagents MUST NOT use web search, browsing, or read any workspace files other than the task's listed masked image_paths.",
-            "Each subagent must return ONLY a single valid, pretty-printed multi-line JSON object matching the task's user_prompt schema (avoid minified single-line JSON; ensure nested objects like sub_scores close with '}}' before total_score).",
+            "Persist & schema-validate Stage A JSON on disk before advancing waves to prevent truncation of nested objects.",
         ],
         "tasks": exported,
     }
@@ -203,13 +208,24 @@ def _normalize_response_map(raw: Any) -> dict[str, Any]:
         return dict(raw)
     if isinstance(raw, list):
         out: dict[str, Any] = {}
+        seen_tids: set[str] = set()
         for item in raw:
             if not isinstance(item, dict):
                 continue
-            key = item.get("cache_key") or item.get("task_id")
+            ck = item.get("cache_key")
+            tid = item.get("task_id")
+            key = ck or tid
             if key is not None:
+                k_str = str(key)
+                if k_str in out:
+                    raise ValueError(f"Duplicate subagent response key {k_str!r}.")
+                if tid is not None:
+                    t_str = str(tid)
+                    if t_str in seen_tids:
+                        raise ValueError(f"Duplicate subagent task_id {t_str!r} in response list.")
+                    seen_tids.add(t_str)
                 val = item.get("response") if "response" in item else item.get("parsed", item)
-                out[str(key)] = val
+                out[k_str] = val
         return out
     raise ValueError("Responses JSON must be a dict keyed by cache_key/task_id or a list of {cache_key, response} objects.")
 
@@ -221,6 +237,11 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
     stage = str(task.get("stage") or "").lower()
     tpl = task.get("record_template") or {}
     if stage == "stage_a":
+        pv = tpl.get("prompt_version")
+        if pv:
+            from p_accept.dossier import validate_dossier_payload
+
+            validate_dossier_payload(parsed, prompt_version=str(pv))
         return
     if stage == "stage_a_rubric":
         from p_accept.rubric import validate_unified_rubric_payload
@@ -231,6 +252,21 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
         from p_accept.rubric import validate_ruler_stage_a_payload
 
         validate_ruler_stage_a_payload(parsed)
+        return
+    if stage == "stage_a_v41":
+        from p_accept.rubric import validate_v41_stage_a_payload
+
+        validate_v41_stage_a_payload(parsed)
+        return
+    if stage == "stage_c_prosecutor":
+        from p_accept.rubric import validate_v41_prosecutor_payload
+
+        validate_v41_prosecutor_payload(parsed)
+        return
+    if stage == "stage_c_defender":
+        from p_accept.rubric import validate_v41_defender_payload
+
+        validate_v41_defender_payload(parsed)
         return
     if stage == "stage_b":
         expected_ids = tpl.get("expected_ids")
@@ -262,7 +298,12 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
                 raise ValueError("Scoreless Stage C binary duel must not include 'margin_A_minus_B'.")
             if winner not in ("A", "B"):
                 raise ValueError("Stage C binary duel 'winner' must be 'A' or 'B'.")
-            for fkey in ("advocate_A", "advocate_B", "skeptic_A", "skeptic_B", "verdict_reason"):
+            expected_fields = (
+                ("value_comparison", "credibility_comparison", "routing_override_note", "verdict_reason")
+                if tpl.get("prompt_version") == "v4_1"
+                else ("advocate_A", "advocate_B", "skeptic_A", "skeptic_B", "verdict_reason")
+            )
+            for fkey in expected_fields:
                 fval = parsed.get(fkey)
                 if not isinstance(fval, str) or not fval.strip():
                     raise ValueError(f"Stage C binary duel missing or empty string field {fkey!r}.")
@@ -297,16 +338,24 @@ def submit_subagent_results(
 
     staged_records: list[tuple[str, dict[str, Any]]] = []
     missing: list[str] = []
+    seen_task_keys: set[str] = set()
     for task in tasks:
         ck = str(task["cache_key"])
         tid = str(task.get("task_id") or ck)
+        if ck in resp_map and tid in resp_map and tid != ck and resp_map[ck] != resp_map[tid]:
+            raise ValueError(f"Conflicting subagent responses provided for both cache_key {ck!r} and task_id {tid!r}.")
         if ck in resp_map:
             raw_val = resp_map[ck]
+            matched_key = f"ck:{ck}"
         elif tid in resp_map:
             raw_val = resp_map[tid]
+            matched_key = f"tid:{tid}"
         else:
             missing.append(f"{tid} ({ck})")
             continue
+        if matched_key in seen_task_keys:
+            raise ValueError(f"Duplicate subagent key {matched_key!r} matched multiple tasks.")
+        seen_task_keys.add(matched_key)
 
         if isinstance(raw_val, dict):
             parsed = raw_val

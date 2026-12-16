@@ -23,6 +23,129 @@ from p_accept.resources import bundled_path
 
 RUBRIC_PROMPT_VERSION = "v4_rubric"
 RULER_PROMPT_VERSION = "v4_ruler"
+V41_PROMPT_VERSION = "v4_1"
+
+V41_PROMPT_FILENAMES: dict[str, str] = {
+    "v41_stage_a_system": "v41_stage_a_system.md",
+    "v41_stage_a_user": "v41_stage_a_user.md",
+    "v41_stage_b_value_system": "v41_stage_b_value_system.md",
+    "v41_stage_b_credibility_system": "v41_stage_b_credibility_system.md",
+    "v41_stage_b_overall_system": "v41_stage_b_overall_system.md",
+    "v41_stage_c_prosecutor_system": "v41_stage_c_prosecutor_system.md",
+    "v41_stage_c_defender_system": "v41_stage_c_defender_system.md",
+    "v41_stage_c_judge_system": "v41_stage_c_judge_system.md",
+    "v41_stage_c_user": "v41_stage_c_user.md",
+}
+
+V41_VERIFICATION_STATUSES: frozenset[str] = frozenset(
+    {"supported", "contradicted", "unsupported", "unobservable", "scope_limited", "not_applicable"}
+)
+V41_GAP_IMPACTS: frozenset[str] = frozenset(
+    {"thesis_fatal", "localized_caveat", "none", "undetermined"}
+)
+V41_BASELINE_TYPES: frozenset[str] = frozenset(
+    {"naive_one_line", "strong_prior", "stripped_core", "same_budget", "analytical_bound"}
+)
+V41_PERTURBATION_ORIGINS: frozenset[str] = frozenset(
+    {"exogenous_reality", "canonical_testbed", "self_manufactured_cap"}
+)
+V41_CHARGE_TYPES: frozenset[str] = frozenset(
+    {
+        "trivial_vs_naive_baseline",
+        "artificial_non_impact",
+        "unablated_confounder",
+        "broken_proof_or_leakage",
+        "hype_overreach",
+        "unobservable_omission",
+    }
+)
+
+_V41_ZERO_IMPACT_STATUSES: frozenset[str] = frozenset({"supported", "unobservable", "not_applicable"})
+
+
+def _normalize_v41_gap_impact(raw_imp: Any, status: str, *, ctx: str) -> str:
+    """Normalize orthogonal v4_1 gap/resolution impact with strict thesis_fatal invariant.
+
+    Only verified ``contradicted`` findings may carry ``thesis_fatal`` impact;
+    ``unsupported`` or ``scope_limited`` gaps clamp ``thesis_fatal`` down to
+    ``localized_caveat``, and non-negative statuses force ``none``.
+    """
+    if raw_imp is None or str(raw_imp).strip() == "":
+        return "none" if status in _V41_ZERO_IMPACT_STATUSES else "undetermined"
+    imp = str(raw_imp).strip().lower()
+    if imp not in V41_GAP_IMPACTS:
+        raise ValueError(f"{ctx} invalid impact {imp!r}.")
+    if status in _V41_ZERO_IMPACT_STATUSES:
+        return "none"
+    if status in {"unsupported", "scope_limited"} and imp == "thesis_fatal":
+        return "localized_caveat"
+    return imp
+
+
+_V41_SEVERITY_ORDER: dict[str, int] = {"none": 0, "minor": 1, "major": 2, "fatal": 3}
+
+
+def _dedup_v41_gaps(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate Stage A gaps or Defender resolutions by claim/status/impact/detail."""
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for item in items:
+        st = str(item.get("status") or item.get("verification_status") or "").strip().lower()
+        imp = _normalize_v41_gap_impact(item.get("impact"), st, ctx="v4_1 dedup")
+        claim_sig = ",".join(
+            sorted(str(x).strip().upper() for x in (item.get("affected_claims") or [item.get("claim_id") or "C1"]) if str(x).strip())
+        )
+        detail = re.sub(r"\s+", " ", str(item.get("detail") or item.get("resolution_note") or "").strip().lower())
+        key = (claim_sig, st, imp, detail)
+        if key in seen:
+            continue
+        seen.add(key)
+        norm_item = dict(item)
+        norm_item["impact"] = imp
+        if "status" in norm_item:
+            norm_item["status"] = st
+        if "verification_status" in norm_item:
+            norm_item["verification_status"] = st
+        out.append(norm_item)
+    return out
+
+
+def _score_v41_findings(items: list[dict[str, Any]]) -> tuple[str, str]:
+    """Compute canonical fatal_flaw_severity and reason from deduplicated Stage A or C findings.
+
+    Invariant: ONLY verified ``contradicted`` with ``impact == 'thesis_fatal'`` may yield
+    ``'fatal'``. Unverified omissions (``unsupported``), narrow subsets (``scope_limited``),
+    or undetermined flags never escalate to ``'fatal'``, and ``unobservable`` truncation yields ``'none'``.
+    """
+    unique = _dedup_v41_gaps(items)
+
+    def _st(x: dict[str, Any]) -> str:
+        return str(x.get("status") or x.get("verification_status") or "").lower()
+
+    def _msg(x: dict[str, Any]) -> str:
+        return str(x.get("detail") or x.get("resolution_note") or "").strip()
+
+    thesis_fatal_contra = [g for g in unique if _st(g) == "contradicted" and g.get("impact") == "thesis_fatal"]
+    undetermined_contra = [g for g in unique if _st(g) == "contradicted" and g.get("impact", "undetermined") == "undetermined"]
+    undetermined_unsup = [g for g in unique if _st(g) == "unsupported" and g.get("impact", "undetermined") == "undetermined"]
+    localized_caveats = [
+        g
+        for g in unique
+        if _st(g) in {"contradicted", "unsupported", "scope_limited"} and g.get("impact") == "localized_caveat"
+    ]
+    undetermined_scope = [g for g in unique if _st(g) == "scope_limited" and g.get("impact", "undetermined") == "undetermined"]
+
+    if thesis_fatal_contra:
+        return "fatal", _msg(thesis_fatal_contra[0])
+    if undetermined_contra:
+        return "major", _msg(undetermined_contra[0])
+    if undetermined_unsup:
+        distinct_details = {re.sub(r"\s+", " ", _msg(g).lower()) for g in undetermined_unsup if _msg(g)}
+        return ("major" if len(distinct_details) >= 2 else "minor"), _msg(undetermined_unsup[0])
+    if localized_caveats or undetermined_scope:
+        pick = (localized_caveats or undetermined_scope)[0]
+        return "minor", _msg(pick)
+    return "none", "No verified contradiction or core evidence gap."
 
 PROMPT_FILENAMES: dict[str, str] = {
     "rubric_system": "rubric_system_prompt.md",
@@ -266,6 +389,65 @@ def render_ruler_stage_c_prompts(
             "meta_a": meta_a.strip() or "N/A",
             "text_a": text_a,
             "meta_b": meta_b.strip() or "N/A",
+            "text_b": text_b,
+        },
+    )
+
+
+def v41_prompt_path(key: str) -> Path:
+    """Resolve the bundled path for one of the built-in v4_1 prompts."""
+    if key not in V41_PROMPT_FILENAMES:
+        raise KeyError(f"Unknown v4_1 prompt key {key!r}; expected one of {sorted(V41_PROMPT_FILENAMES)}")
+    return bundled_path("prompts", V41_PROMPT_FILENAMES[key])
+
+
+def load_v41_prompt_text(key: str) -> str:
+    """Read a built-in v4_1 prompt markdown file verbatim."""
+    path = v41_prompt_path(key)
+    if not path.is_file():
+        raise FileNotFoundError(f"Built-in v4_1 prompt missing at {path}")
+    return path.read_text(encoding="utf-8")
+
+
+def v41_prompt_digest(*keys: str) -> str:
+    """Return a content hash of selected v4_1 prompts for deterministic cache busting."""
+    target_keys = keys if keys else ("v41_stage_a_system", "v41_stage_a_user")
+    hasher = hashlib.sha256()
+    for key in target_keys:
+        hasher.update(key.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(load_v41_prompt_text(key).encode("utf-8"))
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:12]
+
+
+def render_v41_stage_a_prompts(paper_text: str, *, use_vision: bool = False) -> tuple[str, str]:
+    """Return `(system_prompt, user_prompt)` for the v4_1 factual skeleton extraction."""
+    sys_prompt = load_v41_prompt_text("v41_stage_a_system")
+    usr_tpl = _inject_vision_addendum(load_v41_prompt_text("v41_stage_a_user"), use_vision=use_vision)
+    return sys_prompt, _substitute_placeholders(usr_tpl, {"paper_text": paper_text})
+
+
+def render_v41_stage_c_prompts(
+    text_a: str,
+    text_b: str,
+    *,
+    meta_a: str = "N/A",
+    meta_b: str = "N/A",
+    v41_brief_a: str = "",
+    v41_brief_b: str = "",
+) -> tuple[str, str]:
+    """Return `(system_prompt, user_prompt)` for the v4_1 decoupled E[H*DeltaV] Stage C duel."""
+    sys_prompt = load_v41_prompt_text("v41_stage_c_judge_system")
+    usr_tpl = load_v41_prompt_text("v41_stage_c_user")
+    return sys_prompt, _substitute_placeholders(
+        usr_tpl,
+        {
+            "meta_a": meta_a.strip() or "N/A",
+            "v41_brief_a": f"{v41_brief_a.strip()}\n" if v41_brief_a.strip() else "",
+            "text_a": text_a,
+            "meta_b": meta_b.strip() or "N/A",
+            "v41_brief_b": f"{v41_brief_b.strip()}\n" if v41_brief_b.strip() else "",
             "text_b": text_b,
         },
     )
@@ -1258,6 +1440,489 @@ def evaluate_paper_ruler(
         "paper_key": paper_key,
         "model": model_label,
         "dossier": ruler_to_dossier(ruler_data),
+        "usage": {
+            "prompt_tokens": int(pt),
+            "completion_tokens": int(ct),
+            "latency_s": round(float(lat), 3),
+            "vision_used": bool(actual_vis if eff_images else False),
+        },
+    }
+
+
+def _opt_str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(x).strip() for x in val if isinstance(x, str) and x.strip()]
+
+
+def validate_v41_stage_a_payload(parsed: Any) -> dict[str, Any]:
+    """Strictly validate a v4_1 Stage A factual skeleton JSON response (no evaluator scores)."""
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("v4_1 Stage A payload must be a non-empty JSON object.")
+    for forbidden in ("scores", "total_novelty_score", "total_score", "overall_score", "positioning_verdict", "p_accept"):
+        if forbidden in parsed:
+            raise ValueError(f"v4_1 Stage A payload must be scoreless; unexpected key {forbidden!r}.")
+
+    rt_raw = parsed.get("routing_hypotheses")
+    if not isinstance(rt_raw, dict):
+        raise ValueError("v4_1 routing_hypotheses must be a JSON object.")
+    is_bench = rt_raw.get("is_benchmark_paper")
+    if not isinstance(is_bench, bool):
+        raise ValueError("v4_1 routing_hypotheses.is_benchmark_paper must be boolean.")
+    ctype = _req_str(rt_raw, "contribution_type", ctx="v4_1 routing_hypotheses").lower()
+    if ctype not in NOVELTY_ROUTING_MODES:
+        raise ValueError(f"v4_1 invalid routing_hypotheses.contribution_type {ctype!r}.")
+    paradigm = _req_str(rt_raw, "evidence_paradigm", ctx="v4_1 routing_hypotheses").lower()
+    if paradigm not in EVIDENCE_PARADIGMS:
+        raise ValueError(f"v4_1 invalid routing_hypotheses.evidence_paradigm {paradigm!r}.")
+    compute = _req_str(rt_raw, "compute_regime", ctx="v4_1 routing_hypotheses").lower()
+    if compute not in RULER_COMPUTE_REGIMES:
+        raise ValueError(f"v4_1 invalid routing_hypotheses.compute_regime {compute!r}.")
+    routing_hyp = {
+        "is_benchmark_paper": is_bench,
+        "contribution_type": ctype,
+        "evidence_paradigm": paradigm,
+        "compute_regime": compute,
+        "rationale": _req_str(rt_raw, "rationale", ctx="v4_1 routing_hypotheses"),
+        "overridable_with_evidence": bool(rt_raw.get("overridable_with_evidence", True)),
+    }
+
+    pbc = parsed.get("prior_baseline_context")
+    if not isinstance(pbc, dict):
+        raise ValueError("v4_1 prior_baseline_context must be a JSON object.")
+    prior_ctx = {
+        "prior_intuition": _req_str(pbc, "prior_intuition", ctx="v4_1 prior_baseline_context"),
+        "claimed_breakthrough_delta": _req_str(pbc, "claimed_breakthrough_delta", ctx="v4_1 prior_baseline_context"),
+    }
+
+    raw_claims = parsed.get("claims")
+    if not isinstance(raw_claims, list) or not raw_claims:
+        raise ValueError("v4_1 claims must be a non-empty list.")
+    claims: list[dict[str, Any]] = []
+    for idx, c in enumerate(raw_claims, start=1):
+        if not isinstance(c, dict):
+            raise ValueError("v4_1 claims entries must be JSON objects.")
+        claims.append(
+            {
+                "id": str(c.get("id") or f"C{idx}").strip(),
+                "statement": _req_str(c, "statement", ctx=f"v4_1 claims[{idx}]"),
+                "scope": _req_str(c, "scope", ctx=f"v4_1 claims[{idx}]"),
+                "assumptions": _opt_str_list(c.get("assumptions")),
+                "dependencies": _opt_str_list(c.get("dependencies")),
+                "source_spans": _opt_str_list(c.get("source_spans")),
+            }
+        )
+
+    raw_comps = parsed.get("internal_counterfactual_comparisons")
+    if not isinstance(raw_comps, list) or not raw_comps:
+        raise ValueError("v4_1 internal_counterfactual_comparisons must be a non-empty list.")
+    comparisons: list[dict[str, Any]] = []
+    for idx, cp in enumerate(raw_comps, start=1):
+        if not isinstance(cp, dict):
+            raise ValueError("v4_1 comparison entries must be JSON objects.")
+        btype = _req_str(cp, "baseline_type", ctx=f"v4_1 comparisons[{idx}]").lower()
+        if btype not in V41_BASELINE_TYPES:
+            raise ValueError(f"v4_1 invalid baseline_type {btype!r}.")
+        pa = cp.get("pareto_axes") if isinstance(cp.get("pareto_axes"), dict) else {}
+        comparisons.append(
+            {
+                "claim_id": str(cp.get("claim_id") or claims[0]["id"]).strip(),
+                "baseline_type": btype,
+                "baseline_description": _req_str(cp, "baseline_description", ctx=f"v4_1 comparisons[{idx}]"),
+                "matched_constraints": str(cp.get("matched_constraints") or "unspecified").strip(),
+                "metric": _req_str(cp, "metric", ctx=f"v4_1 comparisons[{idx}]"),
+                "baseline_value": str(cp.get("baseline_value") if cp.get("baseline_value") is not None else "unknown").strip(),
+                "proposed_value": str(cp.get("proposed_value") if cp.get("proposed_value") is not None else "unknown").strip(),
+                "net_delta_summary": _req_str(cp, "net_delta_summary", ctx=f"v4_1 comparisons[{idx}]"),
+                "pareto_axes": {
+                    k: str(pa.get(k) or "N/A").strip()
+                    for k in ("quality_delta", "latency_log_ratio", "compute_delta", "memory_delta", "robustness_delta", "voi_exclusion_note")
+                },
+                "source_spans": _opt_str_list(cp.get("source_spans")),
+            }
+        )
+
+    apa = parsed.get("assumption_perturbation_audit")
+    if not isinstance(apa, dict):
+        raise ValueError("v4_1 assumption_perturbation_audit must be a JSON object.")
+    origin = _req_str(apa, "origin", ctx="v4_1 assumption_perturbation_audit").lower()
+    if origin not in V41_PERTURBATION_ORIGINS:
+        raise ValueError(f"v4_1 invalid assumption origin {origin!r}.")
+    perturbation = {
+        "applicable": bool(apa.get("applicable", True)),
+        "strictest_assumptions": _opt_str_list(apa.get("strictest_assumptions")),
+        "origin": origin,
+        "relaxation_delta_vs_baseline": _req_str(apa, "relaxation_delta_vs_baseline", ctx="v4_1 assumption_perturbation_audit"),
+        "boundary_scientific_value": _req_str(apa, "boundary_scientific_value", ctx="v4_1 assumption_perturbation_audit"),
+    }
+
+    ablations: list[dict[str, Any]] = []
+    raw_abls = parsed.get("causal_replacement_ablations")
+    if isinstance(raw_abls, list):
+        for idx, ab in enumerate(raw_abls, start=1):
+            if not isinstance(ab, dict):
+                continue
+            st = _req_str(ab, "status", ctx=f"v4_1 ablations[{idx}]").lower()
+            if st not in V41_VERIFICATION_STATUSES:
+                raise ValueError(f"v4_1 invalid ablation status {st!r}.")
+            ablations.append(
+                {
+                    "claim_id": str(ab.get("claim_id") or claims[0]["id"]).strip(),
+                    "target": _req_str(ab, "target", ctx=f"v4_1 ablations[{idx}]"),
+                    "replacement_baseline": _req_str(ab, "replacement_baseline", ctx=f"v4_1 ablations[{idx}]"),
+                    "equivalent_budget_preserved": str(ab.get("equivalent_budget_preserved") or "unknown").strip().lower(),
+                    "observed_delta": str(ab.get("observed_delta") or "unknown").strip(),
+                    "status": st,
+                    "source_spans": _opt_str_list(ab.get("source_spans")),
+                }
+            )
+
+    hype_items: list[dict[str, str]] = []
+    raw_hype = parsed.get("hype_and_scope_alignment")
+    if isinstance(raw_hype, list):
+        for idx, h in enumerate(raw_hype, start=1):
+            if not isinstance(h, dict):
+                continue
+            hst = _req_str(h, "status", ctx=f"v4_1 hype[{idx}]").lower()
+            if hst not in (V41_VERIFICATION_STATUSES - {"not_applicable"}):
+                raise ValueError(f"v4_1 invalid hype status {hst!r}.")
+            hype_items.append(
+                {
+                    "claim_in_abstract": _req_str(h, "claim_in_abstract", ctx=f"v4_1 hype[{idx}]"),
+                    "supported_scope": _req_str(h, "supported_scope", ctx=f"v4_1 hype[{idx}]"),
+                    "gap_evidence": str(h.get("gap_evidence") or "None observed").strip(),
+                    "status": hst,
+                }
+            )
+
+    tva = parsed.get("technical_validity_audit")
+    if not isinstance(tva, dict):
+        raise ValueError("v4_1 technical_validity_audit must be a JSON object.")
+    raw_gaps = tva.get("evidence_gaps")
+    if not isinstance(raw_gaps, list):
+        raise ValueError("v4_1 technical_validity_audit.evidence_gaps must be a list.")
+    gaps: list[dict[str, Any]] = []
+    for idx, g in enumerate(raw_gaps, start=1):
+        if not isinstance(g, dict):
+            continue
+        gst = _req_str(g, "status", ctx=f"v4_1 evidence_gaps[{idx}]").lower()
+        if gst not in {"contradicted", "unsupported", "unobservable", "scope_limited"}:
+            raise ValueError(f"v4_1 invalid evidence_gap status {gst!r}.")
+        imp = _normalize_v41_gap_impact(g.get("impact"), gst, ctx=f"v4_1 evidence_gaps[{idx}]")
+        gaps.append(
+            {
+                "claim_id": str(g.get("claim_id") or claims[0]["id"]).strip(),
+                "status": gst,
+                "impact": imp,
+                "causal_path": _req_str(g, "causal_path", ctx=f"v4_1 evidence_gaps[{idx}]"),
+                "detail": _req_str(g, "detail", ctx=f"v4_1 evidence_gaps[{idx}]"),
+                "source_spans": _opt_str_list(g.get("source_spans")),
+            }
+        )
+    validity = {
+        "proof_and_logic_status": _req_str(tva, "proof_and_logic_status", ctx="v4_1 technical_validity_audit"),
+        "baseline_fairness_status": _req_str(tva, "baseline_fairness_status", ctx="v4_1 technical_validity_audit"),
+        "leakage_or_circularity_check": _req_str(tva, "leakage_or_circularity_check", ctx="v4_1 technical_validity_audit"),
+        "compute_and_artifact_status": _req_str(tva, "compute_and_artifact_status", ctx="v4_1 technical_validity_audit"),
+        "evidence_gaps": gaps,
+    }
+    clarity_spec = tva.get("clarity_and_spec_status")
+    if isinstance(clarity_spec, str) and clarity_spec.strip():
+        validity["clarity_and_spec_status"] = clarity_spec.strip()
+
+    nl_raw = parsed.get("novelty_lenses")
+    novelty_lenses: dict[str, str] | None = None
+    if isinstance(nl_raw, dict) and nl_raw:
+        extracted_nl = {
+            k: str(nl_raw[k]).strip()
+            for k in (
+                "problem_necessity_and_consequence",
+                "paradigm_and_structural_coupling",
+                "pre_paper_insight_and_cross_synthesis",
+                "stress_frontier_vs_sandbox",
+            )
+            if isinstance(nl_raw.get(k), str) and str(nl_raw.get(k)).strip()
+        }
+        if extracted_nl:
+            novelty_lenses = extracted_nl
+
+    vis_raw = parsed.get("visibility") if isinstance(parsed.get("visibility"), dict) else {}
+    visibility = {
+        "body_truncated": bool(vis_raw.get("body_truncated", False)),
+        "appendix_available": bool(vis_raw.get("appendix_available", False)),
+        "appendix_included": bool(vis_raw.get("appendix_included", False)),
+    }
+
+    out = {
+        "research_area": _req_str(parsed, "research_area", ctx="v4_1 Stage A"),
+        "paper_core_claim": _req_str(parsed, "paper_core_claim", ctx="v4_1 Stage A"),
+        "routing_hypotheses": routing_hyp,
+        "prior_baseline_context": prior_ctx,
+        "claims": claims,
+        "internal_counterfactual_comparisons": comparisons,
+        "assumption_perturbation_audit": perturbation,
+        "causal_replacement_ablations": ablations,
+        "hype_and_scope_alignment": hype_items,
+        "technical_validity_audit": validity,
+        "visibility": visibility,
+    }
+    if novelty_lenses:
+        out["novelty_lenses"] = novelty_lenses
+    return out
+
+
+def v41_to_dossier(
+    validated: dict[str, Any],
+    *,
+    visibility_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Convert validated v4_1 Stage A skeleton into an isolated TechnicalDossier payload."""
+    rh = validated["routing_hypotheses"]
+    gaps = _dedup_v41_gaps(list(validated["technical_validity_audit"]["evidence_gaps"]))
+    sev, flaw_reason = _score_v41_findings(gaps)
+
+    strengths = [
+        f"[{c['claim_id']} vs {c['baseline_type']}] {c['metric']}: {c['net_delta_summary']}"
+        for c in validated["internal_counterfactual_comparisons"][:4]
+    ] or ["Extracted claims only; no verified comparative margin reported."]
+    _imp_order = {"thesis_fatal": 0, "undetermined": 1, "localized_caveat": 2, "none": 3}
+    _st_order = {"contradicted": 0, "unsupported": 1, "scope_limited": 2, "unobservable": 3}
+    weaknesses = [
+        f"[{g['status'].upper()} | {g.get('impact', 'undetermined')} | {g['claim_id']}] "
+        f"{g['detail']} (Path: {g['causal_path']})"
+        for g in sorted(
+            gaps,
+            key=lambda x: (_st_order.get(x["status"], 4), _imp_order.get(x.get("impact", "undetermined"), 4)),
+        )[:6]
+    ] or ["No concrete contradictions or missing controls observed in visible text."]
+
+    vis = dict(validated["visibility"])
+    if visibility_override:
+        vis.update(visibility_override)
+
+    dossier_out = {
+        "prompt_version": V41_PROMPT_VERSION,
+        "research_area": validated["research_area"],
+        "paper_core_claim": validated["paper_core_claim"],
+        "routing_hypotheses": dict(rh),
+        "routing": dict(rh),
+        "prior_baseline_context": dict(validated["prior_baseline_context"]),
+        "claims": list(validated["claims"]),
+        "internal_counterfactual_comparisons": list(validated["internal_counterfactual_comparisons"]),
+        "assumption_perturbation_audit": dict(validated["assumption_perturbation_audit"]),
+        "causal_replacement_ablations": list(validated["causal_replacement_ablations"]),
+        "hype_and_scope_alignment": list(validated["hype_and_scope_alignment"]),
+        "technical_validity_audit": dict(validated["technical_validity_audit"]),
+        "visibility": vis,
+        # Report / Stage D metadata ONLY — physically excluded from Stage B Conditional Value view
+        "key_strengths": strengths,
+        "key_weaknesses_and_gaps": weaknesses,
+        "fatal_flaw_severity": sev,
+        "fatal_flaw_reason": flaw_reason,
+        "champion_strength": "solid",
+        "champion_reason": validated["prior_baseline_context"]["claimed_breakthrough_delta"],
+    }
+    if validated.get("novelty_lenses"):
+        dossier_out["novelty_lenses"] = dict(validated["novelty_lenses"])
+    return dossier_out
+
+
+def reconcile_v41_fatal_flaw_severity(
+    dossier: dict[str, Any],
+    defender_resolutions: Any = None,
+    *,
+    paper_key: str | None = None,
+) -> tuple[str, str]:
+    """Reconcile candidate Stage A evidence gaps with candidate-only Stage C Defender resolutions.
+
+    Returns ``(severity, reason)`` without mutating ``dossier`` or any peer/anchor records.
+    """
+    gaps = list((dossier.get("technical_validity_audit") or {}).get("evidence_gaps") or [])
+    stage_a_sev, stage_a_reason = _score_v41_findings(gaps)
+
+    res_list: list[dict[str, Any]] = []
+    if isinstance(defender_resolutions, dict):
+        if paper_key and isinstance(defender_resolutions.get(paper_key), list):
+            res_list = [r for r in defender_resolutions[paper_key] if isinstance(r, dict)]
+    elif isinstance(defender_resolutions, (list, tuple)):
+        res_list = [r for r in defender_resolutions if isinstance(r, dict)]
+
+    if not res_list:
+        return stage_a_sev, stage_a_reason
+
+    def_sev, def_reason = _score_v41_findings(res_list)
+    if _V41_SEVERITY_ORDER.get(def_sev, 0) > _V41_SEVERITY_ORDER.get(stage_a_sev, 0):
+        return def_sev, (def_reason or stage_a_reason)
+    return stage_a_sev, stage_a_reason
+
+
+def validate_v41_dossier_payload(dossier: Any) -> dict[str, Any]:
+    """Validate a stored/cached v4_1 dossier dict."""
+    if not isinstance(dossier, dict) or dossier.get("prompt_version") != V41_PROMPT_VERSION:
+        raise ValueError("Expected a v4_1 dossier payload with prompt_version='v4_1'.")
+    validated = validate_v41_stage_a_payload(dossier)
+    return v41_to_dossier(validated, visibility_override=dossier.get("visibility"))
+
+
+def validate_v41_prosecutor_payload(parsed: Any) -> dict[str, Any]:
+    """Validate isolated Stage C1 Blind Prosecutor charges."""
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("charges"), list):
+        raise ValueError("v4_1 Stage C Prosecutor payload must include 'charges' list.")
+    charges: list[dict[str, str]] = []
+    for idx, ch in enumerate(parsed["charges"], start=1):
+        if not isinstance(ch, dict):
+            raise ValueError("v4_1 Prosecutor charge must be a JSON object.")
+        ct = _req_str(ch, "charge_type", ctx=f"v4_1 charges[{idx}]").lower()
+        if ct not in V41_CHARGE_TYPES:
+            raise ValueError(f"v4_1 invalid charge_type {ct!r}.")
+        charges.append(
+            {
+                "charge_id": str(ch.get("charge_id") or f"Q{idx}").strip(),
+                "claim_id": str(ch.get("claim_id") or "C1").strip(),
+                "charge_type": ct,
+                "manuscript_span": _req_str(ch, "manuscript_span", ctx=f"v4_1 charges[{idx}]"),
+                "challenge": _req_str(ch, "challenge", ctx=f"v4_1 charges[{idx}]"),
+            }
+        )
+    return {"charges": charges}
+
+
+def validate_v41_defender_payload(parsed: Any) -> dict[str, Any]:
+    """Validate isolated Stage C2 Evidence-Bound Defender resolutions."""
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("resolutions"), list):
+        raise ValueError("v4_1 Stage C Defender payload must include 'resolutions' list.")
+    resolutions: list[dict[str, Any]] = []
+    seen_charge_ids: set[str] = set()
+    for idx, res in enumerate(parsed["resolutions"], start=1):
+        if not isinstance(res, dict):
+            raise ValueError("v4_1 Defender resolution must be a JSON object.")
+        cid = str(res.get("charge_id") or f"Q{idx}").strip()
+        if not cid:
+            raise ValueError(f"v4_1 resolutions[{idx}] charge_id must be non-empty.")
+        if cid in seen_charge_ids:
+            raise ValueError(f"v4_1 duplicate defender charge_id {cid!r}.")
+        seen_charge_ids.add(cid)
+        vs = _req_str(res, "verification_status", ctx=f"v4_1 resolutions[{idx}]").lower()
+        if vs not in V41_VERIFICATION_STATUSES:
+            raise ValueError(f"v4_1 invalid verification_status {vs!r}.")
+        imp = _normalize_v41_gap_impact(res.get("impact"), vs, ctx=f"v4_1 resolutions[{idx}]")
+        resolutions.append(
+            {
+                "charge_id": cid,
+                "verification_status": vs,
+                "impact": imp,
+                "evidence_span": _req_str(res, "evidence_span", ctx=f"v4_1 resolutions[{idx}]"),
+                "affected_claims": _opt_str_list(res.get("affected_claims")) or ["C1"],
+                "resolution_note": _req_str(res, "resolution_note", ctx=f"v4_1 resolutions[{idx}]"),
+            }
+        )
+    ro = parsed.get("routing_override") if isinstance(parsed.get("routing_override"), dict) else {}
+    return {
+        "resolutions": resolutions,
+        "routing_override": {
+            "override": bool(ro.get("override", False)),
+            "new_contribution_type": ro.get("new_contribution_type"),
+            "new_evidence_paradigm": ro.get("new_evidence_paradigm"),
+            "evidence_reason": str(ro.get("evidence_reason") or "None").strip(),
+        },
+    }
+
+
+def evaluate_paper_v41(
+    paper_key: str,
+    paper_text: str,
+    evaluator: BaseOfflineEvaluator,
+    *,
+    checkpoint: CheckpointStore | None = None,
+    image_paths: list[str | Path] | None = None,
+    visibility_override: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Run scoreless v4_1 Stage A factual skeleton extraction on one blind manuscript."""
+    eval_supports_vision = bool(getattr(evaluator, "supports_vision", True))
+    eff_images: list[str | Path] | None = (
+        [p for p in image_paths if Path(p).exists()] if (image_paths and eval_supports_vision) else None
+    )
+    use_vision = bool(eff_images)
+    image_hashes: list[str] | str = (
+        [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in eff_images] if eff_images else "txt"
+    )
+    text_sha = hashlib.sha256(paper_text.encode("utf-8")).hexdigest()[:16]
+    prompt_digest = v41_prompt_digest("v41_stage_a_system", "v41_stage_a_user")
+    cache_key = CheckpointStore.make_key(
+        "v41_stage_a_v1",
+        V41_PROMPT_VERSION,
+        prompt_digest,
+        image_hashes,
+        *CheckpointStore.evaluator_key_parts(evaluator),
+        text_sha,
+    )
+    txt_cache_key = (
+        CheckpointStore.make_key(
+            "v41_stage_a_v1",
+            V41_PROMPT_VERSION,
+            prompt_digest,
+            "txt",
+            *CheckpointStore.evaluator_key_parts(evaluator),
+            text_sha,
+        )
+        if use_vision
+        else cache_key
+    )
+    model_label = f"{evaluator.provider}:{evaluator.model}"
+
+    loaded: tuple[dict[str, Any], int, int, float, bool] | None = None
+    if checkpoint is not None:
+        cached = checkpoint.get(cache_key)
+        if isinstance(cached, dict) and isinstance(cached.get("v41"), dict):
+            try:
+                loaded = (
+                    validate_v41_stage_a_payload(cached["v41"]),
+                    int(cached.get("prompt_tokens", 0)),
+                    int(cached.get("completion_tokens", 0)),
+                    float(cached.get("latency_s", 0.0)),
+                    bool(cached.get("vision_used", use_vision)),
+                )
+            except ValueError:
+                loaded = None
+
+    if loaded is None:
+        sys_prompt, user_prompt = render_v41_stage_a_prompts(paper_text, use_vision=use_vision)
+        if getattr(evaluator, "is_host_subagent", False):
+            evaluator.queue_task(
+                cache_key=cache_key,
+                stage="stage_a_v41",
+                result_field="v41",
+                system_prompt=sys_prompt,
+                user_prompt=user_prompt,
+                image_paths=eff_images,
+                max_tokens=2600,
+                record_template={"model": model_label, "vision_used": use_vision},
+            )
+            return None
+        req = _RubricPromptRequest(sys_prompt, user_prompt, eff_images, 2600)
+        loaded = _run_validated_step(req, evaluator, validate_v41_stage_a_payload, "v41_stage_a")
+        if checkpoint is not None:
+            skeleton_data, pt, ct, lat, actual_vis = loaded
+            save_ck = txt_cache_key if (use_vision and not actual_vis) else cache_key
+            checkpoint.put(
+                save_ck,
+                {
+                    "paper_key": paper_key,
+                    "model": model_label,
+                    "v41": skeleton_data,
+                    "prompt_tokens": pt,
+                    "completion_tokens": ct,
+                    "latency_s": lat,
+                    "vision_used": actual_vis,
+                },
+            )
+
+    skeleton_data, pt, ct, lat, actual_vis = loaded
+    return {
+        "schema_version": V41_PROMPT_VERSION,
+        "paper_key": paper_key,
+        "model": model_label,
+        "dossier": v41_to_dossier(skeleton_data, visibility_override=visibility_override),
         "usage": {
             "prompt_tokens": int(pt),
             "completion_tokens": int(ct),

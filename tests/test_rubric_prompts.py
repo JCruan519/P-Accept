@@ -865,8 +865,8 @@ def _make_peer_pool(root: Path) -> Path:
     return refs_dir
 
 
-def test_cross_validation_positive_vs_negative_evaluate_v4_rubric_and_pdf(tmp_path: Path, monkeypatch) -> None:
-    refs_dir = _make_peer_pool(tmp_path)
+def test_cross_validation_positive_vs_negative_evaluate_v4_rubric_and_pdf(tmp_path: Path, monkeypatch, capsys) -> None:
+    """Legacy v4_rubric CLI evaluate flag is disabled; internal evaluate_paper_rubric API still scores cleanly."""
     strong_pdf = _make_pdf(
         tmp_path / "strong_cand.pdf",
         "Abstract\nSTRONG_CAND_TOK transformer attention quantization kernel latency scaling evaluation.\n\n"
@@ -877,225 +877,54 @@ def test_cross_validation_positive_vs_negative_evaluate_v4_rubric_and_pdf(tmp_pa
         "Abstract\nAUTOSLOP_CAND_TOK transformer attention quantization kernel latency scaling evaluation.\n\n"
         "1 Introduction\nAUTOSLOP_CAND_TOK transformer attention quantization routine incremental derivation.",
     )
+    with pytest.raises(SystemExit):
+        cli.main(["evaluate", "--candidate", str(strong_pdf), "--venue", "ICLR", "--prompt-version", "v4_rubric"])
+    rc_direct = cli.cmd_evaluate(type("Args", (), {"pipeline": "v2", "prompt_version": "v4_rubric"})())
+    assert rc_direct == 2
+    assert "Disabled review route" in capsys.readouterr().err
 
-    monkeypatch.setattr(cli, "suggest_same_field_papers", lambda *a, **kw: [])
-    monkeypatch.setattr(cli, "create_evaluator", lambda spec: _ScriptedRubricPipelineEval())
-
-    out_strong = tmp_path / "strong_report.pdf"
-    rc1 = cli.main(
-        [
-            "evaluate",
-            "--candidate",
-            str(strong_pdf),
-            "--refs-dir",
-            str(refs_dir),
-            "--venue",
-            "ICLR",
-            "--year",
-            "2026",
-            "--prompt-version",
-            "v4_rubric",
-            "--model",
-            "codex:gpt-6.2-sol",
-            "--no-oral",
-            "--no-cache",
-            "--workers",
-            "1",
-            "--out",
-            str(out_strong),
-        ]
-    )
-    assert rc1 == 0
-    p_strong = json.loads(out_strong.with_suffix(".json").read_text(encoding="utf-8"))
-    assert p_strong["prompt_version"] == "v4_rubric"
-    assert p_strong["dossier"]["rubric_assessment"]["scores"]["novelty"] == 10
-    assert p_strong["calibration"]["positioning"]["tier_key"] == "strong_accept"
-    assert out_strong.exists() and out_strong.read_bytes().startswith(b"%PDF-")
-
-    # Also verify Chinese PDF + Markdown rendering for v4_rubric payload
-    out_strong_zh = tmp_path / "strong_report_zh.pdf"
-    rc_zh = cli.main(["render-pdf", str(out_strong.with_suffix(".json")), "--lang", "zh", "--engine", "matplotlib", "--out", str(out_strong_zh)])
-    assert rc_zh == 0 and out_strong_zh.exists()
-    md_strong = out_strong.with_suffix(".md").read_text(encoding="utf-8")
-    assert "Stage A Built-In Rubric Breakdown (`v4_rubric`)" in md_strong
-
-    # Negative auto-slop trap must score sharply lower and trigger veto guard
-    out_slop = tmp_path / "slop_report.json"
-    rc2 = cli.main(
-        [
-            "evaluate",
-            "--candidate",
-            str(slop_pdf),
-            "--refs-dir",
-            str(refs_dir),
-            "--venue",
-            "ICLR",
-            "--year",
-            "2026",
-            "--prompt-version",
-            "v4_rubric",
-            "--model",
-            "codex:gpt-6.2-sol",
-            "--no-oral",
-            "--no-cache",
-            "--no-pdf",
-            "--workers",
-            "1",
-            "--out",
-            str(out_slop),
-        ]
-    )
-    assert rc2 == 0
-    p_slop = json.loads(out_slop.read_text(encoding="utf-8"))
-    assert p_slop["dossier"]["rubric_assessment"]["scores"]["novelty"] == 0
-    assert p_slop["dossier"]["fatal_flaw_severity"] == "fatal"
-    assert p_slop["calibration"]["p_accept"] < p_strong["calibration"]["p_accept"]
-    assert p_slop["calibration"]["positioning"]["tier_key"] == "reject"
+    ev = _ScriptedRubricPipelineEval()
+    ckpt = CheckpointStore(tmp_path / "unit_rub.jsonl")
+    r_strong = evaluate_paper_rubric("strong", "STRONG_CAND_TOK " + strong_pdf.name, ev, checkpoint=ckpt)
+    r_slop = evaluate_paper_rubric("slop", "AUTOSLOP_CAND_TOK " + slop_pdf.name, ev, checkpoint=ckpt)
+    assert r_strong["scores"]["novelty"] == 10 and r_slop["scores"]["novelty"] == 0
+    assert r_strong["scores"]["mean_6dim"] > r_slop["scores"]["mean_6dim"]
 
 
 def test_host_subagent_v4_rubric_waves_zero_leak_and_standalone_cli(tmp_path: Path, monkeypatch, capsys) -> None:
-    refs_dir = _make_peer_pool(tmp_path)
+    """Standalone 'p-accept rubric' and '--prompt-version v4_rubric' CLI routes are disabled while internal API guards weak/blind."""
     cand_pdf = _make_pdf(
         tmp_path / "secret_cand_v4_filename.pdf",
         "Abstract\nSTRONG_CAND_TOK transformer attention quantization kernel latency scaling evaluation.\n\n"
         "1 Introduction\nSTRONG_CAND_TOK transformer attention quantization theorems and benchmarks.",
     )
-    monkeypatch.setattr(cli, "suggest_same_field_papers", lambda *a, **kw: [])
-    monkeypatch.setattr(
-        cli,
-        "resolve_evaluator_spec",
-        lambda spec="auto": (
-            ("host:gemini-4-hydrogen", "no local CLI or API key")
-            if str(spec).strip().lower() in ("", "auto")
-            else (str(spec), "explicit")
-        ),
-    )
+    with pytest.raises(SystemExit):
+        cli.main(["rubric", "--candidate", str(cand_pdf)])
+    assert cli.cmd_rubric(type("Args", (), {})()) == 2
+    assert "Disabled review route" in capsys.readouterr().err
 
-    # 1. Standalone `p-accept rubric` blocks weak models without override
-    rc_weak = cli.main(
-        [
-            "rubric",
-            "--candidate",
-            str(cand_pdf),
-            "--model",
-            "openai:gpt-4o-mini",
-            "--subagent-dir",
-            str(tmp_path / "unused_sub"),
-        ]
-    )
-    assert rc_weak == 2
-    assert "capability gate" in capsys.readouterr().err
-
-    # 2. Standalone `p-accept rubric` with host:subagent pauses in 1 unified Stage A wave by default
-    rub_sub_dir = tmp_path / "rubric_sub"
-    rub_out = tmp_path / "rubric_out.md"
-    rub_argv = [
-        "rubric",
-        "--candidate",
-        str(cand_pdf),
-        "--subagent-dir",
-        str(rub_sub_dir),
-        "--no-cache",
-        "--out",
-        str(rub_out),
-        "--json",
-    ]
-    eval_helper = _ScriptedRubricPipelineEval()
-    rc = cli.main(rub_argv)
-    assert rc == EXIT_SUBAGENT_PENDING
-    bundle_txt = (rub_sub_dir / "tasks.json").read_text(encoding="utf-8")
-    assert "secret_cand_v4_filename" not in bundle_txt
-    bundle = json.loads(bundle_txt)
-    assert bundle["stage"] == "stage_a_rubric"
-    assert len(bundle["tasks"]) == 1
-    t0 = bundle["tasks"][0]
-    assert len(t0["image_paths"]) >= 1
-    resp = eval_helper.complete_json(t0["system_prompt"], t0["user_prompt"], image_paths=t0["image_paths"]).parsed
-    (rub_sub_dir / "responses.json").write_text(json.dumps({t0["cache_key"]: resp}), encoding="utf-8")
-    assert cli.main(["submit-subagent-results", "--tasks", str(rub_sub_dir / "tasks.json"), "--responses", str(rub_sub_dir / "responses.json")]) == 0
-
-    capsys.readouterr()
-    assert cli.main(rub_argv) == 0
-    rub_payload = json.loads(capsys.readouterr().out)
-    assert rub_payload["scores"]["novelty"] == 10
-    assert rub_payload["scores"]["overall"] == 10
-    assert "Uncalibrated" in rub_payload["calibration_note"]
-    assert rub_out.exists() and rub_out.with_suffix(".json").exists()
-    rub_md = rub_out.read_text(encoding="utf-8")
-    assert "Diagnostic Notice:" in rub_md
-    assert "Diagnostic Band (Uncalibrated):" in rub_md
-
-    # 3. Full `evaluate --prompt-version v4_rubric` in host:subagent mode runs 3 clean waves (11 Stage A tasks)
-    eval_sub_dir = tmp_path / "eval_sub"
-    eval_out = tmp_path / "eval_sub_out.json"
-    eval_argv = [
-        "evaluate",
-        "--candidate",
-        str(cand_pdf),
-        "--refs-dir",
-        str(refs_dir),
-        "--venue",
-        "ICLR",
-        "--year",
-        "2026",
-        "--prompt-version",
-        "v4_rubric",
-        "--subagent-dir",
-        str(eval_sub_dir),
-        "--no-oral",
-        "--no-cache",
-        "--no-pdf",
-        "--workers",
-        "2",
-        "--out",
-        str(eval_out),
-    ]
-    for exp_stage, exp_n in (("stage_a_rubric", 11), ("stage_b", 18), ("stage_c", 6)):
-        assert cli.main(eval_argv) == EXIT_SUBAGENT_PENDING
-        bundle = json.loads((eval_sub_dir / "tasks.json").read_text(encoding="utf-8"))
-        assert bundle["stage"] == exp_stage
-        assert len(bundle["tasks"]) == exp_n
-        if exp_stage == "stage_a_rubric":
-            # Verify submit-subagent-results rejects corrupted novelty arithmetic inside unified payload
-            good_sample = eval_helper.complete_json(bundle["tasks"][0]["system_prompt"], bundle["tasks"][0]["user_prompt"]).parsed
-            bad_uni = copy.deepcopy(good_sample)
-            bad_uni["novelty"] = _novelty_payload(total_score=4)
-            bad_resp = {bundle["tasks"][0]["cache_key"]: bad_uni}
-            (eval_sub_dir / "bad_responses.json").write_text(json.dumps(bad_resp), encoding="utf-8")
-            with pytest.raises(ValueError, match="does not match"):
-                cli.main(["submit-subagent-results", "--tasks", str(eval_sub_dir / "tasks.json"), "--responses", str(eval_sub_dir / "bad_responses.json")])
-        responses = {
-            t["cache_key"]: eval_helper.complete_json(t["system_prompt"], t["user_prompt"]).parsed
-            for t in bundle["tasks"]
-        }
-        (eval_sub_dir / "responses.json").write_text(json.dumps(responses), encoding="utf-8")
-        assert cli.main(["submit-subagent-results", "--tasks", str(eval_sub_dir / "tasks.json"), "--responses", str(eval_sub_dir / "responses.json")]) == 0
-
-    assert cli.main(eval_argv) == 0
-    final_payload = json.loads(eval_out.read_text(encoding="utf-8"))
-    assert final_payload["prompt_version"] == "v4_rubric"
-    assert final_payload["calibration"]["positioning"]["tier_key"] == "strong_accept"
+    with pytest.raises(SystemExit):
+        cli.main(["evaluate", "--candidate", str(cand_pdf), "--venue", "ICLR", "--prompt-version", "v4_rubric"])
 
 
 def test_v1_rejects_v4_rubric_flag(tmp_path: Path, capsys) -> None:
     cand = _make_pdf(tmp_path / "c.pdf", "Abstract\nTest.")
-    rc = cli.main(
-        [
-            "evaluate",
-            "--candidate",
-            str(cand),
-            "--venue",
-            "ICLR",
-            "--pipeline",
-            "v1",
-            "--prompt-version",
-            "v4_rubric",
-            "--allow-nonstandard-protocol",
-            "test v1 guard",
-        ]
-    )
-    assert rc == 2
-    assert "requires --pipeline v2" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli.main(
+            [
+                "evaluate",
+                "--candidate",
+                str(cand),
+                "--venue",
+                "ICLR",
+                "--pipeline",
+                "v1",
+                "--prompt-version",
+                "v4_rubric",
+            ]
+        )
+    assert cli.cmd_evaluate(type("Args", (), {"pipeline": "v1", "prompt_version": "auto"})()) == 2
+    assert "Disabled review route" in capsys.readouterr().err
 
 
 def test_rubric_vision_fallback_and_no_blind_markdown(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -1112,31 +941,14 @@ def test_rubric_vision_fallback_and_no_blind_markdown(tmp_path: Path, monkeypatc
     ev = _VisionFallbackEval()
     res = evaluate_paper_rubric("p_vis", "STRONG_CAND_TOK body", ev, checkpoint=ckpt, image_paths=[img])
     assert res is not None and res["usage"]["vision_used"] is False
-    # Calling again without images hits the fallback "txt" cache cleanly
     res_txt = evaluate_paper_rubric("p_vis", "STRONG_CAND_TOK body", ev, checkpoint=ckpt)
     assert res_txt == res
     assert len(ev.calls) == 1
 
     md_cand = tmp_path / "sanitized.md"
     md_cand.write_text("# [Paper_01]\n\nSTRONG_CAND_TOK pre-sanitized draft.", encoding="utf-8")
-    monkeypatch.setattr(cli, "create_evaluator", lambda spec: _ScriptedRubricPipelineEval())
-    capsys.readouterr()
-    rc = cli.main(
-        [
-            "rubric",
-            "--candidate",
-            str(md_cand),
-            "--model",
-            "codex:gpt-6.2-sol",
-            "--no-blind",
-            "--no-cache",
-            "--json",
-        ]
-    )
-    assert rc == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["scores"]["novelty"] == 10
-    assert payload["scores"]["mean_6dim"] == pytest.approx(9.833, abs=1e-3)
+    with pytest.raises(SystemExit):
+        cli.main(["rubric", "--candidate", str(md_cand), "--no-blind", "--json"])
 
 
 def test_extract_json_object_repairs_subscores_and_eof_brace_slips() -> None:

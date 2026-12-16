@@ -314,11 +314,47 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
     markers = [f"PEER_TOK_{i:02d}" for i in range(10)]
     cand_pdf, refs_dir = _setup_10_peer_dir(tmp_path, topics, markers)
 
-    # 1) Host-subagent 3-wave test under --prompt-version v4_ruler
+    def _v41_stage_a(tag: str) -> dict:
+        return {
+            "research_area": f"neural systems ({tag})",
+            "paper_core_claim": f"{tag} solves bandwidth bottlenecks cleanly.",
+            "routing_hypotheses": {
+                "is_benchmark_paper": False,
+                "contribution_type": "strict_novelty_ruler",
+                "evidence_paradigm": "empirical",
+                "compute_regime": "light_or_medium_compute",
+                "rationale": f"Verified route for {tag}.",
+                "overridable_with_evidence": True,
+            },
+            "prior_baseline_context": {
+                "prior_intuition": "Static eviction prior.",
+                "claimed_breakthrough_delta": f"{tag} cuts tail latency by 2.1x.",
+            },
+            "claims": [{"id": "C1", "statement": f"{tag} reduces stalls.", "scope": "Long context", "assumptions": ["Bounded batch"], "dependencies": [], "source_spans": ["Sec. 4"]}],
+            "internal_counterfactual_comparisons": [{
+                "claim_id": "C1", "baseline_type": "strong_prior", "baseline_description": f"Prior ({tag})",
+                "matched_constraints": "Equal VRAM", "metric": "latency", "baseline_value": "10ms", "proposed_value": "4.8ms",
+                "net_delta_summary": f"2.1x faster ({tag})",
+                "pareto_axes": {"quality_delta": "+0.1 pp", "latency_log_ratio": "2.1x faster", "compute_delta": "0%", "memory_delta": "0%", "robustness_delta": "0%", "voi_exclusion_note": "N/A"},
+                "source_spans": ["Table 1"],
+            }],
+            "assumption_perturbation_audit": {"applicable": True, "strictest_assumptions": ["Bounded batch"], "origin": "exogenous_reality", "relaxation_delta_vs_baseline": "Holds cleanly.", "boundary_scientific_value": "Real boundary."},
+            "causal_replacement_ablations": [{"claim_id": "C1", "target": "gate", "replacement_baseline": "none", "equivalent_budget_preserved": "yes", "observed_delta": "-10%", "status": "supported", "source_spans": ["Table 2"]}],
+            "hype_and_scope_alignment": [{"claim_in_abstract": f"{tag} speedup", "supported_scope": "Long context", "gap_evidence": "None observed", "status": "supported"}],
+            "technical_validity_audit": {"proof_and_logic_status": "Sound.", "baseline_fairness_status": "Fair.", "leakage_or_circularity_check": "None observed.", "compute_and_artifact_status": "Disclosed.", "evidence_gaps": []},
+            "visibility": {"body_truncated": False, "appendix_available": False, "appendix_included": False},
+        }
+
+    # 0) CLI evaluate rejects legacy --prompt-version v4_ruler
+    parser = cli_mod.build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["evaluate", "--candidate", str(cand_pdf), "--venue", "ICLR", "--prompt-version", "v4_ruler"])
+    assert cli_mod.cmd_evaluate(SimpleNamespace(pipeline="v2", prompt_version="v4_ruler")) == 2
+
+    # 1) Host-subagent 3-wave test under default active v4_1 CLI
     sub_dir = tmp_path / "sub_waves"
     ckpt_sub = tmp_path / "sub_ckpt.jsonl"
     out_sub = tmp_path / "sub_out.md"
-    parser = cli_mod.build_parser()
     sub_argv = [
         "evaluate",
         "--candidate", str(cand_pdf),
@@ -329,7 +365,6 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
         "--ref-year", "2025",
         "--k", "10",
         "--permutations", "3",
-        "--prompt-version", "v4_ruler",
         "--model", "host:subagent",
         "--subagent-dir", str(sub_dir),
         "--checkpoint", str(ckpt_sub),
@@ -338,16 +373,16 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
     ]
     assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == EXIT_SUBAGENT_PENDING
     bundle1 = json.loads((sub_dir / "tasks.json").read_text(encoding="utf-8"))
-    assert bundle1["stage"] == "stage_a_ruler"
+    assert bundle1["stage"] == "stage_a_v41"
     assert len(bundle1["tasks"]) == 11
     resp1 = {}
     for t in bundle1["tasks"]:
         up = t["user_prompt"]
         if "CAND_SPARSITY_TOK" in up:
-            resp1[t["cache_key"]] = _sample_ruler_stage_a_payload(paper_tag="CAND", champ_str="best_paper_caliber")
+            resp1[t["cache_key"]] = _v41_stage_a("CAND")
         else:
             idx_m = next((int(m.group(1)) for m in [re.search(r"PEER_TOK_(\d+)", up)] if m), 9)
-            resp1[t["cache_key"]] = _sample_ruler_stage_a_payload(paper_tag=f"PEER_{idx_m:02d}", champ_str="solid")
+            resp1[t["cache_key"]] = _v41_stage_a(f"PEER_{idx_m:02d}")
     resp1_path = tmp_path / "resp1.json"
     resp1_path.write_text(json.dumps(resp1), encoding="utf-8")
     assert submit_subagent_results(sub_dir / "tasks.json", resp1_path) == 11
@@ -363,7 +398,7 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
         for chunk in t["user_prompt"].split("[Paper_")[1:]:
             aid = "Paper_" + chunk[:2]
             if "CAND" in chunk:
-                sc = 100
+                sc = 77.5
             elif (m_p := re.search(r"PEER_(\d+)", chunk)):
                 sc = 80 - int(m_p.group(1))
             else:
@@ -385,12 +420,13 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
     resp3 = {}
     for t in bundle3["tasks"]:
         up = t["user_prompt"]
-        assert "Locked Tags:" in up
+        assert "Expected Scientific Contribution" in up
         assert "margin_A_minus_B" not in up
         cand_a = up.index("CAND_SPARSITY_TOK") < up.index("PEER_TOK_")
         resp3[t["cache_key"]] = {
-            "advocate_A": "Strong A", "advocate_B": "Strong B",
-            "skeptic_A": "No fatal flaws", "skeptic_B": "Incremental B",
+            "value_comparison": "Candidate wins on value.",
+            "credibility_comparison": "Candidate verified cleanly.",
+            "routing_override_note": "None",
             "winner": "A" if cand_a else "B",
             "verdict_reason": "Candidate solves exogenous bottleneck cleanly.",
         }
@@ -400,19 +436,24 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
 
     assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == 0
     payload = json.loads(out_sub.with_suffix(".json").read_text(encoding="utf-8"))
-    assert payload["prompt_version"] == "v4_ruler"
+    assert payload["prompt_version"] == "v4_1"
     assert payload["ranking"]["has_rel_scores"] is False
     assert payload["pairwise"]["has_margin_scale"] is False
     assert payload["calibration"]["p_oracle"] > 0.5
     md = out_sub.read_text(encoding="utf-8")
-    assert "Stage A Scoreless Ruler Audit (`v4_ruler`)" in md
+    assert "Stage A Factual Skeleton Audit (`v4_1`)" in md
     assert "Cohort-Anchored Relative Score Z-Score" not in md
     assert "scoreless binary adjudication" in md
     html_out = build_report_html(payload)
     duel_heads = re.findall(r'<div class="duel-head">.*?</div>', html_out, flags=re.S)
     assert duel_heads and all("(-" not in dh and "(+" not in dh for dh in duel_heads)
 
-    # 2) Prove Stage C anchor selection is invariant to arbitrary Stage B rank permutations
+    # 2) Internal v4_ruler pipeline keeps Stage C anchor selection invariant to Stage B rank flips
+    from p_accept.fetchers import load_local_pdf_dir
+
+    cand_raw = cli_mod._load_candidate(cand_pdf)
+    refs_raw = load_local_pdf_dir(refs_dir)
+
     def _run_api_with_flip(flip_ref_order: bool, out_path: Path) -> list[str]:
         class _FlipEval(BaseOfflineEvaluator):
             provider, model = "mock", "gpt-6.2-sol"
@@ -439,8 +480,6 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
                         sc = 100
                     elif (m_p := re.search(r"PEER_(\d+)", chunk)):
                         idx_v = int(m_p.group(1))
-                        # Keep oral peers (0, 1) ahead of poster peers (2..9) to pass sanity gate,
-                        # while completely reversing the poster order on flip_ref_order=True.
                         sc = (80 - idx_v) if (not flip_ref_order or idx_v < 2) else (40 + idx_v)
                     else:
                         sc = 0
@@ -452,12 +491,27 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
                 return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=res)
 
         monkeypatch.setattr(cli_mod, "create_evaluator", lambda spec, **kw: _FlipEval())
-        args_list = list(sub_argv)
-        args_list[args_list.index("host:subagent")] = "mock:gpt-6.2-sol"
-        args_list[args_list.index(str(out_sub))] = str(out_path)
-        args_list.append("--no-cache")
-        assert cli_mod.cmd_evaluate(parser.parse_args(args_list)) == 0
-        return json.loads(out_path.with_suffix(".json").read_text(encoding="utf-8"))["pairwise"]["anchor_keys"]
+        _, _, _, pw_res = cli_mod._run_blind_cohort_pipeline(
+            cand=cand_raw,
+            cand_path=cand_pdf,
+            refs=refs_raw,
+            venue="ICLR",
+            models_to_run=["mock:gpt-6.2-sol"],
+            primary_model="mock:gpt-6.2-sol",
+            use_v2=True,
+            prompt_ver=RULER_PROMPT_VERSION,
+            max_chars=70000,
+            use_vision=False,
+            use_indep=True,
+            use_pairwise=True,
+            use_bidir=True,
+            permutations=3,
+            seed=42,
+            workers=1,
+            ckpt=None,
+        )
+        assert pw_res is not None
+        return pw_res.anchor_keys
 
     anchors_a = _run_api_with_flip(False, tmp_path / "flip_false.md")
     anchors_b = _run_api_with_flip(True, tmp_path / "flip_true.md")

@@ -204,6 +204,7 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
         "oral": payload.get("oral_comparison") or {},
         "sanity": (audit or {}).get("sanity_check") or payload.get("sanity_check") or {},
         "recency_offset": float(cal.get("recency_logit_offset") or 0.0),
+        "support_warnings": list(cal.get("support_warnings") or []),
     }
 
 
@@ -1089,6 +1090,13 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
                 f'<div class="override-note" style="border-color:{b_col};color:{b_col};">'
                 f"<strong>{b_lbl}</strong> {banner_msg}</div>"
             )
+    if vm.get("support_warnings"):
+        sw_msg = html.escape("; ".join(str(w) for w in vm["support_warnings"]))
+        sw_lbl = "外推告警：" if is_zh else "Calibration Support Warning:"
+        override_note += (
+            f'<div class="override-note" style="border-color:{INK["ochre"]};color:{INK["ochre"]};">'
+            f"<strong>{sw_lbl}</strong> {sw_msg}</div>"
+        )
 
     # Brief, human-readable 2-sentence Review Card summary
     pw = vm["pairwise"]
