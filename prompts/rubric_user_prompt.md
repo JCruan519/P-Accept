@@ -23,9 +23,9 @@ Return ONLY a single valid JSON object with these exact keys:
   "analytical_channel_gate_check": {
    "gate_a_three_axis_sum": <int 0-6 == new_problem + new_paradigm + insight (null if benchmark)>,
    "gate_a_passed": <bool: true ONLY if sum >= 5>,
-   "gate_b_is_major_research_problem": <bool: true ONLY if central problem reshapes a core foundational pillar>,
-   "gate_b_justification": "Foundational vs sub-field significance justification.",
-   "channel_unlocked": <bool: true ONLY if !is_benchmark_paper AND gate_a_passed AND gate_b_is_major_research_problem AND analytical/diagnostic paradigm>
+   "gate_b_is_major_research_problem": <bool: true ONLY if problem answers a primary-track/area foundational question (myth-busting, governing law, impossibility, orthodoxy reversal), NOT minor refinements>,
+   "gate_b_justification": "Area-foundational vs sub-field significance justification.",
+   "channel_unlocked": <bool: true ONLY if !is_benchmark_paper AND gate_a_passed AND gate_b_is_major_research_problem AND analytical/diagnostic/canonical-law paradigm (allowed with minimal takeaway fix)>
   },
   "routing_mode": "<'fallback_default' if is_benchmark_paper; else 'analytical_diagnostic_route' if channel_unlocked; else 'strict_novelty_ruler'>",
   "route_specific_axes": {
@@ -64,7 +64,7 @@ Return ONLY a single valid JSON object with these exact keys:
    "sub_scores": {
     "internal_rigor": {"score": <0|1|2>, "evidence": "Proofs, definitions, notation consistency, and algorithmic closure."},
     "assumption_realism": {"score": <0|1|2>, "evidence": "Do core assumptions hold realistically or omit dominant variance sources?"},
-    "overhead_honesty": {"score": <0|1|2>, "evidence": "Compute/memory/latency accounting and proportionality to gains."},
+    "overhead_honesty": {"score": <0|1|2>, "evidence": "Compute/memory/latency accounting & proportionality (no cascade from heavy_compute scale caps)."},
     "mechanism_parsimony": {"score": <0|1|2>, "evidence": "Causally indispensable components vs bloated/inactive stacking (brevity not penalized, no free closed-form bonus)."},
     "boundary_and_failure_handling": {"score": <0|1|2>, "evidence": "Hard invariants, feasibility guarantees, or degenerate/truncation safeguards."}
    },
@@ -73,9 +73,9 @@ Return ONLY a single valid JSON object with these exact keys:
   },
   "experiments": {
    "sub_scores": {
-    "claim_evidence_alignment": {"score": <0|1|2>, "evidence": "Experiments/proofs verify headline claims?"},
+    "claim_evidence_alignment": {"score": <0|1|2>, "evidence": "Experiments/proofs verify causal headline claims (Static-Accounting Cap applies)?"},
     "baseline_and_tightness_fairness": {"score": <0|1|2>, "evidence": "Legal SOTA baselines under matched budgets on MAIN exp (or matching/tighter bounds for pure theory)."},
-    "ablation_and_constructive_rigor": {"score": <0|1|2>, "evidence": "Controlled w/o ablations on MAIN exp (or tight extremal constructions for pure theory)."},
+    "ablation_and_constructive_rigor": {"score": <0|1|2>, "evidence": "Controlled w/o causal ablations on MAIN exp (or extremal proofs; Static-Accounting Cap applies)."},
     "scale_and_realism": {"score": <0|1|2>, "evidence": "Realistic diversity + stress-tested frontier (Q4); passive static-archive counting alone != 2."},
     "statistical_rigor_and_honesty": {"score": <0|1|2>, "evidence": "UQ on MAIN exp (heavy_compute 1-seed ok), runtime, negative disclosures."}
    },
@@ -102,9 +102,9 @@ Return ONLY a single valid JSON object with these exact keys:
    "sub_scores": {
     "premise_and_motivation_validity": {"score": <0|1|2>, "evidence": "Consequential premise vs moot/artificial."},
     "claim_calibration_and_anti_hype": {"score": <0|1|2>, "evidence": "Title/abstract match proven scope."},
-    "fatal_flaw_absence": {"score": <0|1|2>, "evidence": "No unfixable single-point veto flaws."},
+    "fatal_flaw_absence": {"score": <0|1|2>, "evidence": "No unfixable single-point veto flaws (no cascade from heavy_compute single-backbone/length bounds)."},
     "anti_slop_substance_threshold": {"score": <0|1|2>, "evidence": "Substantive weight clears conference bar vs auto-slop."},
-    "practical_viability_and_integrity": {"score": <0|1|2>, "evidence": "Feasibility, safety/legality, eval integrity."}
+    "practical_viability_and_integrity": {"score": <0|1|2>, "evidence": "Feasibility/safety/integrity (no cascade from heavy_compute scale bounds if honestly disclosed)."}
    },
    "total_score": <int 0-10 exact sum>,
    "primary_veto_risks": ["1-3 sharpest veto triggers worst-first (or ['None'])"],

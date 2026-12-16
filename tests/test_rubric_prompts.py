@@ -303,6 +303,10 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     assert "Causal / Generative Mechanism vs. Retrospective Accounting" in uni_sys
     assert "Anti-Decomposition Bias" in uni_sys
     assert "Honest-Boundary Protection" in uni_sys
+    assert "Anti-Hindsight" in uni_sys
+    assert "Minimal Canonical Protection" in uni_sys
+    assert "Static-Accounting Cap" in uni_sys
+    assert "SINGLE-LOCUS GUARD" in uni_sys
     assert "Cross-Subfield Pioneer" in uni_sys
     assert "Macro-Field Pioneer" in uni_sys
     assert "Benchmark Novelty Ruler" in uni_sys
@@ -321,6 +325,8 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     assert "Exogenous Necessity vs. Endogenous Toy Puzzle" in nov_sys
     assert "Anti-Decomposition Bias" in nov_sys
     assert "Honest-Boundary Protection" in nov_sys
+    assert "Anti-Hindsight" in nov_sys
+    assert "Minimal Canonical Protection" in nov_sys
     assert "Shock Value" in nov_sys
     assert "Cross-Subfield Pioneer" in nov_sys
     assert "Macro-Field Pioneer" in nov_sys
@@ -339,6 +345,8 @@ def test_prompt_files_load_and_render_safely_with_latex_braces() -> None:
     )
     assert "5 Orthogonal Non-Novelty Dimensions" in five_sys
     assert "Static-Archive Guard" in five_sys
+    assert "STATIC-ACCOUNTING CAP" in five_sys
+    assert "SINGLE-LOCUS GUARD" in five_sys
     assert "Single-Locus Rule" in five_sys
     assert "Honest-Boundary Protection" in five_sys
     assert "ATTACHED VISUAL PAGES:" not in five_usr

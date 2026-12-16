@@ -28,9 +28,9 @@ Return ONLY a single valid JSON object with these exact keys:
   "analytical_channel_gate_check": {
     "gate_a_three_axis_sum": <integer 0-6 equal to new_problem + new_paradigm + insight (null if is_benchmark_paper is true)>,
     "gate_a_passed": <boolean: true ONLY if gate_a_three_axis_sum >= 5>,
-    "gate_b_is_major_research_problem": <boolean: true ONLY if after deep reflection the central problem reshapes a major foundational pillar of the field, NOT a narrow sub-problem or routine refinement>,
-    "gate_b_justification": "Rigorous justification for why the problem does or does not reach field-foundational significance.",
-    "channel_unlocked": <boolean: true ONLY if !is_benchmark_paper AND gate_a_passed AND gate_b_is_major_research_problem AND paper primarily operates as an analytical/diagnostic/structural paradigm shift lacking traditional new_scenario+new_algorithm>
+    "gate_b_is_major_research_problem": <boolean: true ONLY if the central problem answers a primary-track/area foundational question (myth-busting, governing law, impossibility, orthodoxy reversal), NOT minor refinements>,
+    "gate_b_justification": "Rigorous justification for why the problem reaches or misses track/area-foundational significance.",
+    "channel_unlocked": <boolean: true ONLY if !is_benchmark_paper AND gate_a_passed AND gate_b_is_major_research_problem AND analytical/diagnostic/canonical-law paradigm (allowed even with a minimal takeaway fix)>
   },
   "routing_mode": "<'fallback_default' if is_benchmark_paper is true; else 'analytical_diagnostic_route' if channel_unlocked is true; else 'strict_novelty_ruler'>",
   "route_specific_axes": {

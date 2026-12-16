@@ -71,8 +71,10 @@ DIMENSION 2 — EXPERIMENTS (`experiments`, 5 x 2 = 10 pts + up to +2 Generaliza
 
 - **CRITICAL MAIN-EXPERIMENT SCOPING RULE (BASELINE, ABLATION & MULTI-SEED FAIRNESS)**:
   Baseline comparisons, ablations, and multi-seed rigor are evaluated **strictly on the paper's main experimental setup**. When a paper additionally runs **cross-architecture**, **cross-scale**, or **cross-domain** generalization checks, omitting full baseline sweeps or multiple random seeds on those auxiliary extension runs **MUST NOT cause any deduction**.
-- **HEAVY-COMPUTE SINGLE-BACKBONE SUPPLEMENT**:
-  When prohibitive compute limits the main setup to **one representative frozen large backbone**, verifying core properties across **multiple realistic tasks/benchmarks** together with **cross-transfer / generalization checks** **MUST NOT be downgraded as a "thin toy experiment"** under `scale_and_realism`.
+- **HEAVY-COMPUTE SINGLE-BACKBONE & SINGLE-LOCUS GUARD**:
+  Under `heavy_compute` (multi-B LLM/foundation training or RL), when prohibitive compute limits validation to **one representative large backbone** or bounded rollout/context length (and tests multiple real tasks + transfer checks), apply the **Single-Locus Rule** strictly: deduct **at most once** in `scale_and_realism` (and omit `cross_arch_or_scale_bonus` if untested), and NEVER downgrade such work as a "thin toy experiment" or cascade that compute-scale ceiling into `methodology.overhead_honesty`, `veto_resistance.fatal_flaw_absence`, or `veto_resistance.practical_viability_and_integrity` when per-step overhead is honestly disclosed.
+- **STATIC-ACCOUNTING CAP (Q2 -> EXPERIMENTS LINK)**:
+  If `evidence_paradigm != "pure_theory"` and experiments perform only passive retrospective counting, bounding, or tabulation over static archives/logs without causal intervention, behavioral system change, or prospective stress-testing, `claim_evidence_alignment` and `ablation_and_constructive_rigor` **MUST NOT both score `2`** (at least one caps at `<= 1`), and `scale_and_realism` caps at `<= 1` (keeping `experiments <= 7`).
 
 1. **`claim_evidence_alignment` (0/1/2)**
    - `2`: Experiments and/or formal proofs directly test and establish the exact causal headline claims in the title and abstract.
@@ -129,7 +131,7 @@ DIMENSION 3 — CLARITY & REPRODUCIBILITY (`clarity`, 5 x 2 = 10 pts)
 DIMENSION 4 — VETO RESISTANCE (`veto_resistance`, 5 x 2 = 10 pts)
 ----------------------------------------------------------------
 *Focus: Adversarial Kill-Switch Survival against a hostile Reviewer #2 / PC Chair. Higher = safer against outright rejection; ANY `0` signals an active veto target.*
-- **Strict `0`-Score Floor, Single-Locus Rule, & Honest-Boundary Protection (Q4)**: Reserve `0` strictly for fatal proof/logic errors, data leakage/fabrication, blatant auto-slop/moot artificial premise, or severe unsubstantiated hype. **NEVER** penalize `veto_resistance` for failure boundaries discovered via proactive stress-testing when claims stay calibrated to proven scope, and NEVER stack cascading deductions for assumptions already penalized elsewhere.
+- **Strict `0`-Score Floor, Single-Locus Rule, & Honest-Boundary Protection (Q4)**: Reserve `0` strictly for fatal proof/logic errors, data leakage/fabrication, blatant auto-slop/moot artificial premise, or severe unsubstantiated hype. **NEVER** penalize `veto_resistance` for failure boundaries discovered via proactive stress-testing when claims stay calibrated to proven scope, and NEVER cascade `heavy_compute` single-backbone/bounded-length limits or assumptions already penalized in `experiments`/`methodology` into `veto_resistance`.
 
 1. **`premise_and_motivation_validity` (0/1/2)**
    - `2`: Solves a genuinely consequential problem grounded in exogenous necessity (Q1); no PC member would ask *"Why does this matter?"*

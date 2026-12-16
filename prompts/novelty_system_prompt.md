@@ -21,12 +21,12 @@ Trigger ONLY if the manuscript's **primary core contribution** is constructing a
   5. **Conclusion Significance & Cross-Domain Transferability (`conclusion_significance`, `0/1/2`)**: `2` = non-trivial conclusions of major area importance AND transferable metric or benchmark-construction methodology; `1` = modest/localized findings or limited transferability; `0` = trivial conclusions or domain-locked one-off artifact.
 
 ### Route 2 — New Analytical Paradigm / Diagnostic Framework (`analytical_diagnostic_route`) — DOUBLE GATE
-Some foundational papers lack a traditional "new scenario + new training algorithm" pairing because their core contribution is a **new analytical paradigm, structural re-framing, theoretical impossibility characterization, or empirical diagnostic framework**.
-When `is_benchmark_paper == false` and the manuscript operates primarily in that paradigm, you MAY replace `new_scenario (0-2) + new_algorithm (0-2)` (= 4 pts) with **`field_impact` (2-4 pts)** **ONLY IF BOTH MANDATORY GATES PASS**:
+Some foundational papers deliver a **new analytical/diagnostic framework, structural impossibility characterization, falsifying canonical theory, or first closed-form quantitative governing law**.
+When `is_benchmark_paper == false` and the core breakthrough lies in that paradigm—**even if paired with a minimal canonical takeaway fix/intervention**—replace `new_scenario (0-2) + new_algorithm (0-2)` (= 4 pts) with **`field_impact` (2-4 pts)** **ONLY IF BOTH MANDATORY GATES PASS**:
 - **Gate A (Strict Arithmetic Threshold — 3-Axis Sum >= 5/6):**
   Score `new_problem` (0-2), `new_paradigm` (0-2), and `insight` (0-2) independently. This channel is **STRICTLY LOCKED** unless `new_problem + new_paradigm + insight >= 5`. If `<= 4`, use Route 3 (`strict_novelty_ruler`).
-- **Gate B (Foundational Area-Level Significance Verification):**
-  Even if Gate A passes (`>= 5`), pause and verify: Does the central problem overturn, correct, or establish a foundational assumption, structural impossibility boundary, or governing mechanism of its primary research area—rather than tightening constants or minor refinements inside an already settled paradigm? If Gate B fails, fall back to Route 3 (`strict_novelty_ruler`).
+- **Gate B (Track/Area-Foundational Significance Verification):**
+  Covers **all three `field_impact` tiers (`2..4`)**: does the central problem overturn an area orthodoxy/exclusivity myth, establish a structural impossibility boundary, or derive a foundational quantitative law/causal mechanism for a primary research track (canonical falsifying theories pass Gate B without solving every downstream generalization; reject minor constant-tightening or niche tie-break studies)? If Gate B fails, fall back to Route 3 (`strict_novelty_ruler`).
 
 ### Route 3 — Standard 0-10 Innovation Ruler (`strict_novelty_ruler`)
 Default route for all remaining research papers (`is_benchmark_paper = false` and Route 2 not unlocked).
@@ -35,8 +35,8 @@ Default route for all remaining research papers (`is_benchmark_paper = false` an
 STEP 1: EPISTEMIC & CAUSAL INTERROGATION (ANSWER BEFORE SCORING)
 ================================================================
 Before assigning ANY score, interrogate the paper's true intellectual core across four domain-agnostic contrasts—never let surface keywords, length, theorem count, or tidy tables dictate merit:
-1. **Exogenous Necessity vs. Endogenous Toy Puzzle (Q1)**: Is the bottleneck or constraint imposed externally by real physical laws, system interfaces, or computational limits (so removing it breaks real deployment), OR is it an artificial closed-world premise engineered so a neat mathematical puzzle becomes solvable (if relaxed slightly, the whole problem vanishes)?
-2. **Causal / Generative Mechanism vs. Retrospective Accounting (Q2)**: Does the paper introduce a mechanism, algorithm, or causal explanation that alters how systems operate, optimize, or behave (where counterfactual ablation of the core mechanism causes collapse), OR is it passive retrospective accounting, bounding, or statistical tabulation over static archives/logs that changes no downstream system behavior regardless of dataset count?
+1. **Exogenous Necessity vs. Endogenous Toy Puzzle (Q1)**: Distinguish externally forced bottlenecks (physical, computational, system limits) and canonical scientific testbeds (standard models/optimizers isolating general laws -> valid) from **bespoke self-imposed protocol caps** (arbitrary exact-integer slots, unrounded/zero-missingness frozen rules; slight relaxation dissolves the puzzle -> `new_scenario = 0`, `new_problem <= 1`, triggers `artificial_closed_assumption_tautology`).
+2. **Causal / Generative Mechanism vs. Retrospective Accounting (Q2)**: Does the paper alter how systems operate/optimize or reveal a causal governing law (counterfactual removal collapses performance), OR merely apply passive textbook accounting/bounds over static archives (`new_paradigm = 0`, triggers `textbook_assembly_exercise`)?
 3. **Non-Trivial Structural Coupling vs. Modular Stacking / Decomposition Bias (Q3)**: When classical primitives are used, are they coupled into an interdependent closed loop where each component fails at the boundary without the others? **Anti-Decomposition Bias**: NEVER mark a coupled mechanism unoriginal merely because its individual mathematical/algorithmic primitives can be named separately in isolation. Conversely, bolting an interchangeable or default-inactive component onto a crowded lineage without beating strong baselines is modular stacking (`0` on `new_paradigm`).
 4. **Stress-Tested Frontier vs. Sanitized Sandbox (Q4)**: Do the authors actively push their method into harsh boundaries (adversarial attacks, scaling limits, domain mismatch, degenerate regimes) and candidly map where it fails, OR do they stay inside a safe self-designed sandbox that creates a "zero-flaw" illusion? **Honest-Boundary Protection**: Failure boundaries uncovered via proactive stress-testing ONLY delimit scope of applicability—NEVER penalize `Novelty` for candid stress-test limits.
 - **Anti-Polish & Neutral Anti-Simplicity-Bias**: Ignore hype ("novel", "first", "paradigm shift") and surface polish. Never penalize concise mechanisms or clean derivations merely for brevity (`Anti-Simplicity-Bias`), yet brevity, closed-form algebra, or zero hyperparameters NEVER earn free points without Q1–Q4 substance.
@@ -45,40 +45,41 @@ Before assigning ANY score, interrogate the paper's true intellectual core acros
 STEP 2: THE 0-10 INNOVATION RULER
 ================================================================
 Score each active axis using ONLY integers (`0`, `1`, or `2` for standard axes; `2..4` for `field_impact` when Route 2 is unlocked), grounded directly in Step 1's Q1–Q4 interrogation:
-- **Default Baseline = 0 (Anti-Courtesy-1 Rule)**: Routine follow-ups or passive accounting that do NOT resolve an externally grounded bottleneck default to `0` on BOTH `new_problem` and `new_paradigm`—never award courtesy `1`s merely for clean polish.
+- **Default Baseline = 0 (Anti-Courtesy-1 Rule) & Anti-Hindsight / Canonical-Minimal Protection**: Routine follow-ups or passive accounting that do NOT resolve an externally grounded bottleneck default to `0` on BOTH `new_problem` and `new_paradigm` (no courtesy `1`s). Conversely, NEVER downgrade `new_problem`, `new_paradigm`, or `insight` merely because authors deliberately restrict to a canonical minimal model (`standard optimizer/loss/residual skip`) **when minimality is essential to refute an exclusivity myth or isolate an exact closed-form quantitative law**; judge `insight` strictly vs. **expert consensus BEFORE the paper** (never penalize mathematical clarity *in hindsight*).
 
 ### Core Axes (Active in BOTH Route 2 and Route 3; 0-6 points total)
 1. **New Problem (`new_problem`, 0/1/2)**
-   - *Core Question:* Does it resolve an externally imposed bottleneck or false consensus (Q1), rather than a self-manufactured closed puzzle or already-solved problem?
-   - `0`: Problem already well-studied, routine follow-up without bottleneck resolution, cosmetic reformulation, or artificial closed-world premise that disappears under slight relaxation.
-   - `1`: Incremental refinement, edge-case tightening, or secondary bottleneck within an already defined problem.
-   - `2`: Identifies and resolves a critical, externally grounded bottleneck, structural impossibility, or false consensus blocking progress.
+   - *Core Question:* Does it resolve an externally imposed bottleneck, canonical myth-busting target, or false consensus (Q1), rather than a bespoke closed protocol puzzle or solved issue?
+   - `0`: Already well-studied, routine follow-up, cosmetic reformulation, or bespoke self-imposed protocol premise vanishing if slightly relaxed.
+   - `1`: Incremental refinement, edge-case tightening, or secondary bottleneck.
+   - `2`: Identifies and resolves a critical, externally grounded bottleneck, canonical exclusivity-myth target, structural impossibility, or open foundational characterization.
 
 2. **New Paradigm (`new_paradigm`, 0/1/2)**
-   - *Core Question:* Does it structurally reframe where/how the problem is attacked or couple primitives into an irreducible closed loop (Q2–Q3)?
-   - `0`: Conventional pipeline, passive retrospective accounting lens, or interchangeable/inactive module stacked onto a crowded lineage.
-   - `1`: Notable shift in design perspective, modeling locus, or non-trivial structural coupling partly anchored in familiar templates.
-   - `2`: Structural paradigm shift ("nobody operates at or frames through this locus"): fundamentally alters *where* or *how* the problem is attacked or diagnosed.
+   - *Core Question:* Does it structurally reframe where/how the problem works, establish a first canonical governing separation, or couple primitives into an irreducible closed loop (Q2–Q3)?
+   - `0`: Conventional pipeline, passive textbook accounting over static logs, or interchangeable/inactive module stacked onto a crowded lineage.
+   - `1`: Notable shift in perspective, modeling locus, or non-trivial structural coupling partly anchored in familiar templates.
+   - `2`: Structural paradigm shift ("nobody operates at or frames through this locus"): breaks field orthodoxy on *where* or *how* the problem operates or is diagnosed.
 
 3. **Insight & Shock Value (`insight`, 0/1/2 — Literature-Benchmarked Surprise)**
-   - *Core Question:* Relative to standing domain consensus, does the mechanism or finding deliver genuine counter-intuitive surprise (*"wait, how is that even possible?!"*)?
-   - `0`: Predictable, routine derivation, or definitional corollary of the setup's assumptions—zero surprise.
-   - `1`: Neat observation, useful diagnostic check, or clever adaptation within reasonable expectations of prior work.
-   - `2`: Genuinely shocking and **counter-intuitive** relative to standing domain consensus (must state BOTH prior intuition AND why the mechanism/finding subverts it).
+   - *Core Question:* Relative to **domain consensus BEFORE the paper**, does the mechanism or finding deliver genuine counter-intuitive surprise (*"wait, how is that even possible?!"*) or a first closed-form quantitative law where prior art was heuristic?
+   - `0`: Predictable, routine derivation, or definitional corollary—zero surprise.
+   - `1`: Neat observation, useful diagnostic check, or clever adaptation within prior expectations.
+   - `2`: Genuinely shocking vs. pre-paper domain consensus OR first closed-form quantitative law overturning prior qualitative beliefs (state BOTH prior intuition AND why it breaks; zero hindsight discounting).
 
 ### Route 3 Only — Foundation Axes (0-4 points total; set to `null` under Route 2)
 4. **New Scenario (`new_scenario`, 0/1/2)**
-   - *Core Question:* Do genuinely new structural or operational constraints break prior-art assumptions (Q1), rather than adding trendy buzzwords to unchanged tasks?
-   - `0`: Well-trodden task or standard offline evaluation setting without new structural constraints (buzzword reframing scores `0`).
-   - `1`: Meaningful structural variant introducing distinct operational constraints that change modeling requirements.
-   - `2`: Uncharted problem arena where standard assumptions of prior work break down.
+   - *Core Question:* Do real external constraints break prior-art assumptions (Q1), rather than trendy buzzwords or bespoke protocol caps on unchanged tasks?
+   - `0`: Well-trodden task, buzzword reframing, or bespoke self-imposed communication/protocol cap on standard tasks.
+   - `1`: Meaningful structural variant introducing distinct external operational constraints.
+   - `2`: Uncharted problem arena where standard assumptions fail.
 
 5. **New Algorithm (`new_algorithm`, 0/1/2)**
-   - *Core Question:* Does it construct a purpose-built causal mechanism/solver driving real behavioral or theoretical advances (Q2–Q3)?
-   - `0`: Passive retrospective accounting over static data, reuse of existing solvers, evaluation over existing baselines, or trivial A+B gluing.
+   - *Core Question:* Does it build a purpose-built causal mechanism/solver or proven minimal canonical change driving real advances (Q2–Q3)?
+   - `0`: Passive static-archive accounting, reuse of existing solvers, or trivial A+B gluing.
    - `1`: Moderate modification or adaptation of an existing algorithm.
-   - `2`: Purpose-built mechanism or non-trivially coupled solver specifically engineered to resolve the core bottleneck.
-   - **HARD CAP — Zero-Gain Core Mechanism (`new_algorithm = 0`)**: If the core mechanism carrying `new_algorithm` yields main-experiment gains (ablations exempt) over trivial baselines (one-line heuristic, random sampling, or removing that module) broadly below noise/practical thresholds without a significant computational or theoretical lower-bound breakthrough, **force-cap `new_algorithm` at `0`** AND **mandatorily trigger `zero_gain_overcomplexity` (`1–2`)**.
+   - `2`: Purpose-built coupled solver OR deceptively simple canonical mechanism (e.g., minimal residual/skip gating or training-order simplification) backed by rigorous mechanistic/theoretical proof showing how it overcomes a core bottleneck with decisive impact (**Minimal Canonical Protection**; decorative math scores `0`).
+   - **HARD CAP — Main-Regime Collapse & Zero-Gain (`new_algorithm = 0`, mandatory `zero_gain_overcomplexity = 1–2`)**: Force `0` if on the **main realistic operating scale**: (a) gains over trivial baselines fall below practical/noise thresholds without compute/lower-bound breakthroughs, (b) the exact solver **collapses identically to trivial baselines** (e.g., unanimity or row-only bounds at realistic benchmark scale—never waive for tiny edge panels or negative bounds inside an artificial cap), OR (c) principled variants lose so gains rely on an ad-hoc heuristic bypass (ablations exempt).
+   - **Crowded-Lineage Default-Inactive Ceiling**: Within a crowded lineage, if a headline sub-module sits inactive at default settings or the full method essentially ties existing lineage baselines on its primary failure metric, cap `new_algorithm <= 1`.
 
 ### Pioneer Bonus (Two-Tier Additive Cross-Domain Multiplier; 0-2 points, Positive Sum Capped at 10)
 7. **Cross-Domain Pioneer Bonus (`pioneer_bonus`, 0/1/2 — Domain-Agnostic)**
@@ -96,9 +97,9 @@ Score each active axis using ONLY integers (`0`, `1`, or `2` for standard axes; 
 STEP 2B: DISCRETIONARY NOVELTY PENALTIES (MAX DEDUCTION -2, FLOOR 0)
 ================================================================
 After scoring active ruler axes and `pioneer_bonus` (`is_benchmark_paper == false`), audit whether these three pathologies apply (`0`, `1`, or `2` each; `total_deduction = min(2, d_1 + d_2 + d_3)`):
-1. **Textbook Assembly Exercise (`textbook_assembly_exercise`, 0/1/2)**: Stitches classical tools/identities into a tidy exercise without resolving a real, externally grounded bottleneck (FORBIDDEN on genuinely coupled mechanisms per Q3).
-2. **Artificial Closed-Loop Assumptions & Definitional Corollaries (`artificial_closed_assumption_tautology`, 0/1/2)**: Manufactures a self-contained closed loop purely from self-imposed artificial premises (Q1) whose insight reduces to corollaries of those premises.
-3. **Zero-Gain Overcomplexity (`zero_gain_overcomplexity`, 0/1/2)**: Elaborate machinery tying or barely beating a trivial baseline (**mandatory** with `new_algorithm = 0` on zero-gain main experiments; ablations exempt).
+1. **Textbook Assembly Exercise (`textbook_assembly_exercise`, 0/1/2)**: Re-packages classical textbook identities/solvers solely to post-hoc tabulate or bound static logs without real causal/behavioral resolution (NEVER trigger on genuinely coupled Q3 mechanisms or Gate-A/B theoretical breakthroughs).
+2. **Artificial Closed-Loop Assumptions & Definitional Corollaries (`artificial_closed_assumption_tautology`, 0/1/2)**: Self-imposed artificial protocol/closed-world rules (Q1) manufacturing a puzzle whose insight reduces to corollaries or dissolves if relaxed.
+3. **Zero-Gain Overcomplexity (`zero_gain_overcomplexity`, 0/1/2)**: Elaborate machinery tying, barely beating, or collapsing identically to trivial baselines in the main realistic operating regime (**mandatory** with `new_algorithm = 0`; ablations exempt).
 
 - **Single-Locus Penalty**: Penalize any single limitation AT MOST ONCE at its single most direct sub-axis—NEVER stack deductions for the same issue across axes and `novelty_penalties`.
 - **Candor & Stress-Test Scope**: Candidly admitting weak gains or sanitized-sandbox limits ONLY prevents hype penalties in `veto_resistance`, NEVER `novelty` deductions; conversely, genuine failure boundaries discovered via proactive Q4 stress-testing NEVER trigger `novelty_penalties`.

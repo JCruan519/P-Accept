@@ -25,7 +25,7 @@ Return ONLY a single valid JSON object with these exact keys:
       },
       "overhead_honesty": {
         "score": <integer 0, 1, or 2>,
-        "evidence": "Explicit compute/memory/latency accounting and proportionality to gains."
+        "evidence": "Explicit compute/memory/latency accounting and proportionality (no cascade from heavy_compute single-backbone/length scale bounds)."
       },
       "mechanism_parsimony": {
         "score": <integer 0, 1, or 2>,
@@ -43,7 +43,7 @@ Return ONLY a single valid JSON object with these exact keys:
     "sub_scores": {
       "claim_evidence_alignment": {
         "score": <integer 0, 1, or 2>,
-        "evidence": "Do experiments/proofs directly verify the headline claims?"
+        "evidence": "Do experiments/proofs directly verify the causal headline claims (Static-Accounting Cap applies for non-pure-theory retrospective counting)?"
       },
       "baseline_and_tightness_fairness": {
         "score": <integer 0, 1, or 2>,
@@ -51,7 +51,7 @@ Return ONLY a single valid JSON object with these exact keys:
       },
       "ablation_and_constructive_rigor": {
         "score": <integer 0, 1, or 2>,
-        "evidence": "Controlled w/o causal ablations on the MAIN experiment isolating core claims (or tight extremal constructions / counterexamples for pure theory)."
+        "evidence": "Controlled w/o causal ablations on MAIN exp (or extremal proofs; Static-Accounting Cap forbids 2+2 with claim_evidence_alignment on static archive scripts)."
       },
       "scale_and_realism": {
         "score": <integer 0, 1, or 2>,
@@ -108,7 +108,7 @@ Return ONLY a single valid JSON object with these exact keys:
       },
       "fatal_flaw_absence": {
         "score": <integer 0, 1, or 2>,
-        "evidence": "Presence or absence of unfixable single-point veto flaws (proof break, leakage, confounder, missing critical SOTA)."
+        "evidence": "Presence or absence of unfixable single-point veto flaws (no cascade from heavy_compute single-backbone/length scale bounds)."
       },
       "anti_slop_substance_threshold": {
         "score": <integer 0, 1, or 2>,
@@ -116,7 +116,7 @@ Return ONLY a single valid JSON object with these exact keys:
       },
       "practical_viability_and_integrity": {
         "score": <integer 0, 1, or 2>,
-        "evidence": "Deployment feasibility, safety/legality compliance, and evaluation integrity."
+        "evidence": "Deployment feasibility, safety/integrity (no cascade from honestly disclosed heavy_compute scale ceilings)."
       }
     },
     "total_score": <integer 0-10 exact sum of the 5 veto_resistance sub_scores>,
