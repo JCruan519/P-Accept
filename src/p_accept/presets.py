@@ -72,7 +72,7 @@ _OPENREVIEW_HEADERS = {
     "Referer": "https://openreview.net/",
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
 }
-_FEATURED_TIERS = {"oral", "spotlight"}
+_FEATURED_TIERS = {"award", "oral", "spotlight"}
 _HTTP_ERRORS = (OSError, ValueError, http.client.HTTPException)
 _HEADERS = {"User-Agent": "P-Accept (academic research tool)"}
 
@@ -179,24 +179,46 @@ def search_preset_peers(
     else:
         scores = (vectorizer.transform([query]) @ matrix.T).toarray().ravel()
 
-    tiers = {paper.get("tier") for paper in papers}
-    cap = max(3, int(round(0.30 * top_k))) if (
-        balanced_tiers and "poster" in tiers and tiers & _FEATURED_TIERS
-    ) else top_k
+    tiers = {str(paper.get("tier") or "").lower() for paper in papers}
+    mixed_tiers = balanced_tiers and "poster" in tiers and bool(tiers & _FEATURED_TIERS)
+    cap = max(3, int(round(0.30 * top_k))) if mixed_tiers else top_k
+    min_feat = min(cap, max(1, int(round(0.20 * top_k)))) if (mixed_tiers and top_k >= 5) else 0
     candidate_tokens = title_tokens(candidate_title)
-    matches = []
-    featured = 0
+
+    ranked_pool: list[tuple[dict, float]] = []
     for i in np.argsort(-scores, kind="stable"):
         paper = papers[i]
         if candidate_tokens and title_jaccard(candidate_tokens, title_tokens(paper.get("title") or "")) >= 0.80:
             continue
-        if paper.get("tier") in _FEATURED_TIERS:
+        ranked_pool.append((paper, float(scores[i])))
+
+    selected_idx: set[int] = set()
+    featured = 0
+    if min_feat > 0:
+        for idx, (paper, sim) in enumerate(ranked_pool):
+            if sim <= 0.0:
+                continue
+            if str(paper.get("tier") or "").lower() in _FEATURED_TIERS:
+                selected_idx.add(idx)
+                featured += 1
+                if featured >= min_feat:
+                    break
+
+    for idx, (paper, _sim) in enumerate(ranked_pool):
+        if len(selected_idx) >= top_k:
+            break
+        if idx in selected_idx:
+            continue
+        if str(paper.get("tier") or "").lower() in _FEATURED_TIERS:
             if featured >= cap:
                 continue
             featured += 1
-        matches.append({**paper, "similarity": round(float(scores[i]), 4)})
-        if len(matches) == top_k:
-            break
+        selected_idx.add(idx)
+
+    matches = [
+        {**ranked_pool[idx][0], "similarity": round(ranked_pool[idx][1], 4)}
+        for idx in sorted(selected_idx)
+    ]
     return preset, matches
 
 
@@ -468,7 +490,18 @@ def download_preset_peers(
     seen_preprints = set()
     preprint_paths = set()
     ranked = sorted(matches, key=lambda paper: paper.get("similarity", 0), reverse=True)
-    for paper in ranked[:max(0, max_attempts)]:
+    has_non_featured = any(str(p.get("tier") or "").lower() not in _FEATURED_TIERS for p in ranked)
+    if has_non_featured and k >= 5:
+        min_feat = max(1, min(2, int(round(0.20 * k))))
+        feat_head = [
+            p for p in ranked
+            if str(p.get("tier") or "").lower() in _FEATURED_TIERS and float(p.get("similarity", 0.0)) > 0.0
+        ][:min_feat]
+        head_ids = {id(p) for p in feat_head}
+        attempt_list = feat_head + [p for p in ranked if id(p) not in head_ids]
+    else:
+        attempt_list = ranked
+    for paper in attempt_list[:max(0, max_attempts)]:
         if len(confirmed) >= k:
             break
         dest = _cache_path(paper, cache_dir)

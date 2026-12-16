@@ -315,6 +315,9 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
         bundle = json.loads(bundle_raw)
         assert bundle["stage"] == expected_stage
         assert len(bundle["tasks"]) == expected_count
+        rules_text = json.dumps(bundle.get("offline_rules", ""))
+        assert "run_workflow" in rules_text
+        assert "Semaphore" in rules_text
         if expected_stage == "stage_a":
             for t in bundle["tasks"]:
                 assert len(t["image_paths"]) >= 1
@@ -350,3 +353,334 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
 
     md_text = out_pdf.with_suffix(".md").read_text(encoding="utf-8")
     assert "Host subagent isolated mode" in md_text
+
+
+def _load_workflow_helpers():
+    """Compile and load `.agents/skills/p-accept/scripts/host_subagent_workflow.py` helpers."""
+    import ast
+
+    wf_path = (
+        Path(__file__).resolve().parents[1]
+        / ".agents"
+        / "skills"
+        / "p-accept"
+        / "scripts"
+        / "host_subagent_workflow.py"
+    )
+    src = wf_path.read_text(encoding="utf-8")
+    ast.parse(src)
+    compile(src, str(wf_path), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    marker = "await _agi_workflow_main()"
+    assert src.rstrip().endswith(marker)
+    module_src = src[: src.rfind(marker)]
+    ns: dict = {"__name__": "host_subagent_workflow_test", "__file__": str(wf_path)}
+    exec(compile(module_src, str(wf_path), "exec"), ns)
+    return wf_path, ns
+
+
+def test_host_subagent_workflow_syntax_and_concurrency_clamp():
+    wf_path, ns = _load_workflow_helpers()
+    assert wf_path.is_file()
+    clamp = ns["_clamp_concurrency"]
+    assert clamp(None) == 3
+    assert clamp(0) == 1
+    assert clamp(-5) == 1
+    assert clamp(3) == 3
+    assert clamp(4) == 4
+    assert clamp(99) == 4
+    assert clamp("bad") == 3
+    resolve_path = ns["_resolve_path"]
+    base = wf_path.parent
+    assert resolve_path("rel/tasks.json", base) == base / "rel/tasks.json"
+
+
+def test_host_subagent_workflow_waves_semaphore_and_stage_a_retry(tmp_path):
+    import asyncio
+    import re
+    import sys
+    from p_accept.dossier import _V3_REQUIRED_STR_FIELDS
+    from p_accept.evaluators.subagent import _validate_subagent_payload
+
+    wf_path, ns = _load_workflow_helpers()
+    run_pipeline = ns["run_host_subagent_pipeline"]
+    extract_obj = ns["_extract_balanced_json_object"]
+    validate_disk_fn = ns["_validate_disk_task_json"]
+
+    sub_dir = tmp_path / ".p_accept_subagent"
+    sub_dir.mkdir(parents=True)
+    tasks_path = sub_dir / "tasks.json"
+
+    def _valid_stage_a_payload(pid: str) -> dict:
+        base = {k: f"stub_{k}_{pid}" for k in _V3_REQUIRED_STR_FIELDS}
+        base.update(
+            {
+                "paper_id": pid,
+                "title": f"Title {pid}",
+                "venue": "ICLR 2027",
+                "fatal_flaw_severity": "minor",
+                "champion_strength": "strong_champion",
+                "key_strengths": ["Strong ablations", "Clear math"],
+                "key_weaknesses_and_gaps": ["Limited OOD stress test"],
+            }
+        )
+        return base
+
+    # Exercise real subprocess-backed disk validator directly on valid vs truncated JSON.
+    repo_root = Path(__file__).resolve().parents[1]
+    direct_task = {
+        "task_id": "t_direct",
+        "cache_key": "direct_ck",
+        "stage": "stage_a",
+        "record_template": {"paper_id": "item_0", "prompt_version": "v3_full_veto"},
+    }
+    direct_file = tmp_path / "direct_stage_a.json"
+    direct_file.write_text('{"paper_id": "item_0", "title": "cut_off', encoding="utf-8")
+    with pytest.raises(ValueError):
+        asyncio.run(
+            validate_disk_fn(
+                direct_file,
+                direct_task,
+                python_exe=Path(sys.executable),
+                repo_root=repo_root,
+            )
+        )
+    # Syntactically valid JSON with missing Stage A fields must also fail subprocess validation cleanly.
+    direct_file.write_text('{"paper_id": "item_0"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="ValueError: Stage A dossier"):
+        asyncio.run(
+            validate_disk_fn(
+                direct_file,
+                direct_task,
+                python_exe=Path(sys.executable),
+                repo_root=repo_root,
+            )
+        )
+    direct_file.write_text(json.dumps(_valid_stage_a_payload("item_0")), encoding="utf-8")
+    direct_ok = asyncio.run(
+        validate_disk_fn(
+            direct_file,
+            direct_task,
+            python_exe=Path(sys.executable),
+            repo_root=repo_root,
+        )
+    )
+    assert direct_ok["paper_id"] == "item_0"
+
+    wave_specs = [
+        ("stage_a", 4),
+        ("stage_b", 4),
+        ("stage_c_prosecutor", 2),
+        ("stage_c_defender", 2),
+        ("stage_c", 2),
+    ]
+    wave_cursor = {"idx": 0, "committed": []}
+    in_flight = {"cur": 0, "peak": 0}
+    attempts: dict[str, int] = {}
+
+    async def fake_cli_runner(cmd, cwd, repo_root):
+        if "submit-subagent-results" in cmd:
+            resp_path = Path(cmd[cmd.index("--responses") + 1])
+            committed = json.loads(resp_path.read_text(encoding="utf-8"))
+            wave_cursor["committed"].append((wave_specs[wave_cursor["idx"]][0], committed))
+            wave_cursor["idx"] += 1
+            return 0, "Committed.", ""
+
+        if wave_cursor["idx"] >= len(wave_specs):
+            return 0, "Finalized report.", ""
+
+        stage, count = wave_specs[wave_cursor["idx"]]
+        tasks = []
+        for idx in range(count):
+            ck = f"{stage}_ck_{idx}"
+            if stage == "stage_a":
+                tpl = {"paper_id": f"item_{idx}", "prompt_version": "v3_full_veto"}
+            else:
+                tpl = {"stage": stage, "idx": idx}
+            tasks.append(
+                {
+                    "task_id": f"t_{idx}",
+                    "cache_key": ck,
+                    "stage": stage,
+                    "system_prompt": f"Sys {stage}",
+                    "user_prompt": f"User {stage} {idx}",
+                    "record_template": tpl,
+                }
+            )
+        tasks_path.write_text(json.dumps({"stage": stage, "tasks": tasks}), encoding="utf-8")
+        stdout = f"Exported {count} isolated blind task(s) to:\n  {tasks_path}\n"
+        return 3, stdout, ""
+
+    async def fake_agent_fn(prompt, *, schema, role, type_name, model):
+        assert type_name == "self"
+        in_flight["cur"] += 1
+        in_flight["peak"] = max(in_flight["peak"], in_flight["cur"])
+        try:
+            await asyncio.sleep(0.01)
+            m_out = re.search(r"directly to `([^`]+)` using `write_file`", prompt)
+            assert m_out is not None
+            out_path = Path(m_out.group(1))
+            key = out_path.stem
+            attempts[key] = attempts.get(key, 0) + 1
+            if key == "stage_a_ck_0" and attempts[key] == 1:
+                # Truncated Stage A JSON must fail validation and trigger cleanup + retry.
+                out_path.write_text('{"paper_id": "item_0", "title": "truncated', encoding="utf-8")
+            elif key.startswith("stage_a_"):
+                assert not out_path.exists()
+                idx_str = key.rsplit("_", 1)[-1]
+                out_path.write_text(
+                    json.dumps(_valid_stage_a_payload(f"item_{idx_str}"), indent=2),
+                    encoding="utf-8",
+                )
+            elif key.startswith("stage_b_"):
+                out_path.write_text(
+                    json.dumps({"ranking": [{"paper_id": "item_0", "rank": 1}]}),
+                    encoding="utf-8",
+                )
+            elif key.startswith("stage_c_prosecutor_"):
+                out_path.write_text(json.dumps({"charges": []}), encoding="utf-8")
+            elif key.startswith("stage_c_defender_"):
+                out_path.write_text(json.dumps({"resolutions": []}), encoding="utf-8")
+            else:
+                out_path.write_text(
+                    json.dumps(
+                        {
+                            "winner": "A",
+                            "margin_A_minus_B": 2,
+                            "verdict_reason": f"Decisive {role}",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+            return {"status": "ok", "output_path": str(out_path)}
+        finally:
+            in_flight["cur"] -= 1
+
+    async def fake_disk_validator(out_path: Path, task: dict):
+        parsed = extract_obj(out_path.read_text(encoding="utf-8"))
+        _validate_subagent_payload(task, parsed)
+        return parsed
+
+    res = asyncio.run(
+        run_pipeline(
+            {
+                "evaluate_args": [
+                    "evaluate",
+                    "--candidate",
+                    "cand.pdf",
+                    "--out",
+                    str(tmp_path / "out.pdf"),
+                    "--subagent-dir",
+                    str(sub_dir),
+                ],
+                "concurrency": 99,  # Must be clamped to <= 4
+            },
+            agent_fn=fake_agent_fn,
+            phase_fn=lambda _label: None,
+            log_fn=lambda _msg: None,
+            workspaces=(str(tmp_path),),
+            cli_runner=fake_cli_runner,
+            disk_validator=fake_disk_validator,
+        )
+    )
+    assert res["status"] == "completed"
+    assert len(res["waves"]) == 5
+    assert [w["stage"] for w in res["waves"]] == [s for s, _ in wave_specs]
+    assert in_flight["peak"] <= 4
+    assert attempts["stage_a_ck_0"] == 2
+    assert len(wave_cursor["committed"]) == 5
+
+
+def test_host_subagent_workflow_halts_on_rc2_and_quota_429(tmp_path):
+    import asyncio
+
+    _, ns = _load_workflow_helpers()
+    run_pipeline = ns["run_host_subagent_pipeline"]
+
+    async def rc2_cli(_cmd, _cwd, _repo_root):
+        return 2, "", "Sanity gate failed"
+
+    dispatched = {"count": 0}
+
+    async def never_agent(*_args, **_kwargs):
+        dispatched["count"] += 1
+        return {}
+
+    with pytest.raises(RuntimeError, match="exit 2"):
+        asyncio.run(
+            run_pipeline(
+                {"evaluate_args": ["--candidate", "a.pdf", "--out", str(tmp_path / "o.pdf")]},
+                agent_fn=never_agent,
+                phase_fn=lambda _: None,
+                log_fn=lambda _: None,
+                workspaces=(str(tmp_path),),
+                cli_runner=rc2_cli,
+            )
+        )
+    assert dispatched["count"] == 0
+
+    sub_dir = tmp_path / ".p_accept_subagent"
+    sub_dir.mkdir(parents=True)
+    tasks_path = sub_dir / "tasks.json"
+    tasks = [
+        {
+            "task_id": f"t_{i}",
+            "cache_key": f"ck_{i}",
+            "stage": "stage_b",
+            "system_prompt": "sys",
+            "user_prompt": "usr",
+            "record_template": {},
+        }
+        for i in range(6)
+    ]
+    tasks_path.write_text(json.dumps({"stage": "stage_b", "tasks": tasks}), encoding="utf-8")
+
+    async def rc3_cli(_cmd, _cwd, _repo_root):
+        return 3, f"Exported 6 isolated blind task(s) to:\n  {tasks_path}\n", ""
+
+    quota_calls = {"count": 0}
+
+    async def quota_agent(*_args, **_kwargs):
+        quota_calls["count"] += 1
+        await asyncio.sleep(0.01)
+        raise RuntimeError("429 RESOURCE_EXHAUSTED: rate limit exceeded")
+
+    with pytest.raises(RuntimeError, match="Quota/rate limit"):
+        asyncio.run(
+            run_pipeline(
+                {
+                    "evaluate_args": ["--candidate", "a.pdf", "--out", str(tmp_path / "o.pdf"), "--subagent-dir", str(sub_dir)],
+                    "concurrency": 2,
+                },
+                agent_fn=quota_agent,
+                phase_fn=lambda _: None,
+                log_fn=lambda _: None,
+                workspaces=(str(tmp_path),),
+                cli_runner=rc3_cli,
+            )
+        )
+    assert quota_calls["count"] <= 3
+
+
+def test_validate_stage_a_payload_and_routing_guidance():
+    from p_accept.evaluators.subagent import _validate_subagent_payload
+
+    with pytest.raises(ValueError):
+        _validate_subagent_payload(
+            {"stage": "stage_a", "record_template": {"prompt_version": "v3_full_veto"}},
+            {},
+        )
+    with pytest.raises(ValueError):
+        _validate_subagent_payload(
+            {"stage": "stage_a", "record_template": {"prompt_version": "v3_full_veto"}},
+            {"paper_id": "item_0", "title": "Only partial"},
+        )
+    # Without prompt_version in record_template, legacy stage_a unit mocks remain compatible.
+    _validate_subagent_payload({"stage": "stage_a", "record_template": {}}, {"ok": True})
+
+    repo_root = Path(__file__).resolve().parents[1]
+    skill_md = (repo_root / ".agents" / "skills" / "p-accept" / "SKILL.md").read_text(encoding="utf-8")
+    assert "run_workflow" in skill_md
+    assert "host_subagent_workflow.py" in skill_md
+    assert "Semaphore(3~4)" in skill_md
+    assert "/compact" in skill_md
+

@@ -51,6 +51,14 @@ RANK5_FEATURE_COLUMNS: tuple[str, ...] = (
     "r_overall", "r_novelty", "r_experiments", "r_min_core", "pl_margin",
 )
 
+V41_FEATURE_COLUMNS: tuple[str, ...] = (
+    "r_overall",
+    "r_V",
+    "u_vh_harm",
+    "r_experiments",
+    "pl_margin",
+)
+
 PW_WINRATE_COLUMNS: tuple[str, ...] = ("pw_win_rate",)
 
 FEATURE_COLUMNS_V25: tuple[str, ...] = (
@@ -1580,6 +1588,361 @@ def predict_fused_with_ci(
         "p_listwise_single_shot": p_lw,
         "p_pairwise_single_shot": p_pw,
         "alpha_pw": alpha_pw,
+        "positioning": classify_positioning(
+            p_orac,
+            pi_v,
+            p_single_shot=point,
+            venue_noise_ratio=eff_v,
+            venue_n_reviewers=eff_m,
+            ai_noise_var=listwise_cal.ai_noise_var,
+        ),
+    }
+
+
+def compute_vh_contribution_features(features: dict[str, float]) -> dict[str, float]:
+    """Derive strictly monotone Value x Credibility (V, H, U_harm, U_geom) features from ranking metrics."""
+    r_v = float(np.clip(features.get("r_V", features.get("r_novelty", 0.5)), 0.01, 0.99))
+    r_m = float(np.clip(features.get("r_methodology", features.get("r_H", 0.5)), 0.01, 0.99))
+    r_e = float(np.clip(features.get("r_experiments", features.get("r_H", 0.5)), 0.01, 0.99))
+    r_h = float(np.clip(features.get("r_H", 0.5 * (r_m + r_e)), 0.01, 0.99))
+    r_vt = float(np.clip(features.get("r_veto_resistance", r_h), 0.01, 0.99))
+    low, mid, _ = sorted((r_v, r_m, r_e))
+    r_min_core = 0.5 * low + 0.5 * mid
+    u_harm = float(2.0 * r_v * r_h / max(r_v + r_h, 1e-6))
+    u_geom = float(np.sqrt(r_v * r_h))
+    return {
+        **features,
+        "r_overall": float(features.get("r_overall", 0.5)),
+        "r_V": r_v,
+        "r_H": r_h,
+        "r_methodology": r_m,
+        "r_experiments": r_e,
+        "r_veto_resistance": r_vt,
+        "r_min_core": float(features.get("r_min_core", r_min_core)),
+        "u_vh_harm": u_harm,
+        "u_vh_geom": u_geom,
+        "u_vh_prod": float(r_v * r_h),
+        "value_credibility_gap": abs(r_v - r_h),
+        "pl_margin": float(features.get("pl_margin", 0.0)),
+    }
+
+
+def compute_feature_support(
+    X: np.ndarray,
+    feature_names: Sequence[str],
+) -> dict[str, dict[str, float]]:
+    """Summarize min/max and quantile support bounds from training feature matrix X."""
+    arr = np.asarray(X, dtype=float)
+    out: dict[str, dict[str, float]] = {}
+    for idx, fname in enumerate(feature_names):
+        col = arr[:, idx]
+        out[str(fname)] = {
+            "min": float(np.min(col)),
+            "max": float(np.max(col)),
+            "q05": float(np.quantile(col, 0.05)),
+            "q95": float(np.quantile(col, 0.95)),
+        }
+    return out
+
+
+DEFAULT_V41_FEATURE_SUPPORT: dict[str, dict[str, float]] = {
+    "r_overall": {"min": 0.0, "max": 1.0, "q05": 0.0, "q95": 1.0},
+    "r_V": {"min": 0.01, "max": 0.99, "q05": 0.01, "q95": 0.99},
+    "u_vh_harm": {"min": 0.01, "max": 0.99, "q05": 0.05, "q95": 0.90},
+    "r_experiments": {"min": 0.0, "max": 1.0, "q05": 0.0, "q95": 1.0},
+    "pl_margin": {"min": -6.849, "max": 3.286, "q05": -3.15, "q95": 2.10},
+}
+
+
+_BOUNDED_01_FEATURES: frozenset[str] = frozenset(
+    {
+        "r_overall",
+        "r_novelty",
+        "r_methodology",
+        "r_experiments",
+        "r_clarity",
+        "r_veto_resistance",
+        "r_min_core",
+        "r_V",
+        "r_H",
+        "u_vh_harm",
+        "u_vh_geom",
+        "u_vh_prod",
+        "pw_win_rate",
+    }
+)
+
+
+def check_calibration_support(
+    features: dict[str, float],
+    support_bounds: dict[str, dict[str, float]] | None = None,
+) -> list[str]:
+    """Return human-readable warnings when input features extrapolate outside training support."""
+    bounds = support_bounds or DEFAULT_V41_FEATURE_SUPPORT
+    warnings: list[str] = []
+    for fname, lims in bounds.items():
+        if fname not in features:
+            continue
+        val = float(features[fname])
+        if fname in _BOUNDED_01_FEATURES:
+            lo, hi = 0.0, 1.0
+        else:
+            lo = float(lims.get("min", -float("inf")))
+            hi = float(lims.get("max", float("inf")))
+        if val < lo - 1e-6:
+            warnings.append(f"{fname}={val:.3f} < train min {lo:.3f} (extrapolation)")
+        elif val > hi + 1e-6:
+            warnings.append(f"{fname}={val:.3f} > train max {hi:.3f} (extrapolation)")
+    return warnings
+
+
+V41_TOY_GUARD_LAMBDA: float = 4.0
+V41_TOY_GUARD_FUSED_CAP: float = 0.65
+
+
+def compute_v41_toy_guard(
+    r_V: float,
+    r_H: float,
+    *,
+    lam: float = V41_TOY_GUARD_LAMBDA,
+) -> float:
+    """C^1-smooth Hermite scissor-gap damping factor for Safe-Toy inflation in v4_1.
+
+    Identically ``1.0`` whenever ``r_V >= 0.55`` or ``r_H - r_V <= 0.25``. As ``r_V`` drops below
+    ``0.55`` with high cleanliness-minus-value excess ``r_H - r_V > 0.25``, smoothly decays using
+    a cubic Hermite ramp ``t^2 * (3 - 2*t)`` on ``t = clip((0.55 - r_V) / 0.15, 0, 1)``.
+    """
+    rv = float(np.clip(r_V, 0.0, 1.0))
+    rh = float(np.clip(r_H, 0.0, 1.0))
+    t = float(np.clip((0.55 - rv) / 0.15, 0.0, 1.0))
+    smooth_ramp = t * t * (3.0 - 2.0 * t)
+    scissor_excess = max(0.0, rh - rv - 0.25)
+    return float(np.exp(-float(lam) * smooth_ramp * (1.0 - rv) * scissor_excess))
+
+
+def fuse_v41_llrs(
+    llr_lw: float,
+    llr_pw: float,
+    *,
+    r_V: float,
+    r_H: float,
+    alpha_pw_eff: float,
+    recency_logit_offset: float = 0.0,
+    lam: float = V41_TOY_GUARD_LAMBDA,
+    c_max: float = V41_TOY_GUARD_FUSED_CAP,
+) -> tuple[float, float, float]:
+    """Fuse listwise and pairwise v4_1 log-likelihood ratios with smooth Safe-Toy protection.
+
+    Returns ``(llr_fused, llr_pw_eff, toy_guard_factor)``.
+    """
+    toy_guard = compute_v41_toy_guard(r_V, r_H, lam=lam)
+    lp = float(llr_pw)
+    llr_pw_eff = lp * toy_guard if lp > 0.0 else lp
+    a_pw = float(np.clip(alpha_pw_eff, 0.0, 1.0))
+    raw_fused = (1.0 - a_pw) * float(llr_lw) + a_pw * llr_pw_eff
+    if raw_fused > 0.0 and c_max > 0.0 and toy_guard < 1.0:
+        eff_fused = raw_fused * (1.0 - float(c_max) * (1.0 - toy_guard))
+    else:
+        eff_fused = raw_fused
+    return float(eff_fused + float(recency_logit_offset)), float(llr_pw_eff), float(toy_guard)
+
+
+def predict_v41_fused_with_ci(
+    listwise_cal: PriorAdjustedCalibrator,
+    pairwise_cal: PriorAdjustedCalibrator,
+    listwise_features: dict[str, float],
+    pairwise_features: dict[str, float],
+    *,
+    venue_accept_rate: float,
+    alpha_pw: float = 0.35,
+    venue_noise_ratio: float | None = None,
+    venue_n_reviewers: float | None = None,
+    recency_logit_offset: float = 0.0,
+    k_refs: int = 10,
+    perm_std_overall: float = 0.0,
+    swap_consistency_rate: float = 1.0,
+    cycle_diagnostics: dict[str, Any] | None = None,
+    escalated: bool = False,
+    escalation_reasons: Sequence[str] | None = None,
+    alpha: float = 0.10,
+    n_mc: int = 1000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """V x H interaction & conflict-aware Bayesian fusion for v4_1 with CI inflation and support guards."""
+    vh = compute_vh_contribution_features(listwise_features)
+    support_meta = (listwise_cal.metadata or {}).get("feature_support") or DEFAULT_V41_FEATURE_SUPPORT
+    support_warnings = check_calibration_support(vh, support_meta)
+
+    pi_v = float(np.clip(venue_accept_rate, 1e-4, 1.0 - 1e-4))
+    logit_pi_v = float(logit(pi_v))
+
+    x_lw = np.array([[float(vh[f]) for f in listwise_cal.feature_names]], dtype=float)
+    x_pw = np.array([[float(pairwise_features[f]) for f in pairwise_cal.feature_names]], dtype=float)
+
+    llr_lw = float(
+        listwise_cal.predict_log_likelihood_ratio(
+            x_lw, venue_noise_ratio=venue_noise_ratio, venue_n_reviewers=venue_n_reviewers
+        )[0]
+    )
+    llr_pw = float(
+        pairwise_cal.predict_log_likelihood_ratio(
+            x_pw, venue_noise_ratio=venue_noise_ratio, venue_n_reviewers=venue_n_reviewers
+        )[0]
+    )
+
+    swap_cons = float(np.clip(swap_consistency_rate, 0.0, 1.0))
+    alpha_pw_base = float(np.clip(alpha_pw, 0.0, 1.0))
+    alpha_pw_eff = alpha_pw_base * (0.5 + 0.5 * swap_cons)
+
+    rec_off = float(recency_logit_offset)
+    llr_fused, llr_pw_eff, toy_guard_factor = fuse_v41_llrs(
+        llr_lw,
+        llr_pw,
+        r_V=vh["r_V"],
+        r_H=vh["r_H"],
+        alpha_pw_eff=alpha_pw_eff,
+        recency_logit_offset=rec_off,
+    )
+    point = float(expit(logit_pi_v + llr_fused))
+    p_lw = float(expit(logit_pi_v + llr_lw + rec_off))
+    p_pw = float(expit(logit_pi_v + llr_pw_eff + rec_off))
+
+    gamma_lw = listwise_cal.venue_noise_gamma(venue_noise_ratio, venue_n_reviewers)
+    gamma_pw = pairwise_cal.venue_noise_gamma(venue_noise_ratio, venue_n_reviewers)
+
+    ov_cycles = int(((cycle_diagnostics or {}).get("overall") or {}).get("condorcet_3cycles", 0))
+    val_cycles = int(((cycle_diagnostics or {}).get("novelty") or {}).get("condorcet_3cycles", 0))
+    llr_gap = abs(llr_lw - llr_pw)
+    ci_inflation = 1.0 + 0.35 * (1.0 - swap_cons) + (0.15 if llr_gap > 1.2 else 0.0) + (0.12 if (ov_cycles + val_cycles) > 0 else 0.0)
+
+    r_ov = float(np.clip(vh.get("r_overall", 0.5), 0.05, 0.95))
+    sigma_k = float(np.sqrt(r_ov * (1.0 - r_ov) / max(k_refs, 1)))
+    sigma_total_r = float(np.sqrt(sigma_k**2 + perm_std_overall**2)) * ci_inflation
+
+    rng = np.random.default_rng(seed)
+    means_lw = np.asarray(listwise_cal.feature_means, dtype=float)
+    stds_lw = np.asarray(listwise_cal.feature_stds, dtype=float)
+    means_pw = np.asarray(pairwise_cal.feature_means, dtype=float)
+    stds_pw = np.asarray(pairwise_cal.feature_stds, dtype=float)
+    nb_lw = len(listwise_cal.boot_weights)
+    nb_pw = len(pairwise_cal.boot_weights)
+
+    samples: list[float] = []
+    pw_std_win = 0.12 * (1.0 + 0.75 * (1.0 - swap_cons))
+    pw_std_margin = 0.35 * (1.0 + 0.75 * (1.0 - swap_cons))
+    for _ in range(n_mc):
+        eps_common = rng.normal(0.0, 0.85 * sigma_total_r)
+        vh_mc = dict(vh)
+        vh_mc.pop("r_min_core", None)
+        eps_map = {
+            "r_overall": eps_common + rng.normal(0.0, 0.35 * sigma_total_r),
+            "r_V": eps_common + rng.normal(0.0, 0.35 * sigma_total_r),
+            "r_methodology": eps_common + rng.normal(0.0, 0.35 * sigma_total_r),
+            "r_experiments": eps_common + rng.normal(0.0, 0.35 * sigma_total_r),
+        }
+        for rk, eps_k in eps_map.items():
+            if rk in vh_mc:
+                vh_mc[rk] = float(np.clip(vh_mc[rk] + eps_k, 0.01, 0.99))
+        vh_mc["r_novelty"] = vh_mc["r_V"]
+        vh_mc["r_H"] = 0.5 * (vh_mc["r_methodology"] + vh_mc["r_experiments"])
+        vh_mc = compute_vh_contribution_features(vh_mc)
+        vh_mc["pl_margin"] = vh["pl_margin"] + rng.normal(0.0, max(0.15, sigma_total_r))
+        xl = np.array([float(vh_mc[f]) for f in listwise_cal.feature_names], dtype=float)
+
+        xp = x_pw[0].copy()
+        for idx, fname in enumerate(pairwise_cal.feature_names):
+            if fname == "pw_win_rate":
+                xp[idx] = float(np.clip(xp[idx] + rng.normal(0.0, pw_std_win), 0.0, 1.0))
+            elif fname == "pw_margin_mean":
+                xp[idx] += rng.normal(0.0, pw_std_margin)
+
+        xsl = (xl - means_lw) / stds_lw
+        xsp = (xp - means_pw) / stds_pw
+
+        if nb_lw > 0:
+            bi = int(rng.integers(0, nb_lw))
+            wl = np.asarray(listwise_cal.boot_weights[bi], dtype=float)
+            bl = float(listwise_cal.boot_intercepts[bi])
+        else:
+            wl = np.asarray(listwise_cal.weights, dtype=float)
+            bl = float(listwise_cal.intercept)
+
+        if nb_pw > 0:
+            bi = int(rng.integers(0, nb_pw))
+            wp = np.asarray(pairwise_cal.boot_weights[bi], dtype=float)
+            bp = float(pairwise_cal.boot_intercepts[bi])
+        else:
+            wp = np.asarray(pairwise_cal.weights, dtype=float)
+            bp = float(pairwise_cal.intercept)
+
+        ll_mc = listwise_cal._temperature_adjusted_llr(bl + float(xsl @ wl)) * gamma_lw
+        lp_mc = pairwise_cal._temperature_adjusted_llr(bp + float(xsp @ wp)) * gamma_pw
+        fused_mc, _, _ = fuse_v41_llrs(
+            ll_mc,
+            lp_mc,
+            r_V=vh_mc["r_V"],
+            r_H=vh_mc["r_H"],
+            alpha_pw_eff=alpha_pw_eff,
+            recency_logit_offset=rec_off,
+        )
+        samples.append(float(expit(logit_pi_v + fused_mc)))
+
+    lo = float(np.quantile(samples, alpha / 2.0))
+    hi = float(np.quantile(samples, 1.0 - alpha / 2.0))
+    eff_v = listwise_cal.train_noise_ratio if venue_noise_ratio is None else float(venue_noise_ratio)
+    eff_m = listwise_cal.train_n_reviewers if venue_n_reviewers is None else float(venue_n_reviewers)
+    p_orac = oracle_merit_probability(
+        point, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    orac_lo = oracle_merit_probability(
+        lo, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    orac_hi = oracle_merit_probability(
+        hi, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    p_lw_orac = oracle_merit_probability(
+        p_lw, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    p_pw_orac = oracle_merit_probability(
+        p_pw, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    return {
+        "p_accept": p_orac,
+        "ci_low": orac_lo,
+        "ci_high": orac_hi,
+        "p_oracle": p_orac,
+        "oracle_ci_low": orac_lo,
+        "oracle_ci_high": orac_hi,
+        "p_single_shot": point,
+        "single_shot_ci_low": lo,
+        "single_shot_ci_high": hi,
+        "ci_level": 1.0 - alpha,
+        "venue_accept_rate": pi_v,
+        "venue_noise_gamma": gamma_lw,
+        "recency_logit_offset": rec_off,
+        "p_listwise": p_lw_orac,
+        "p_pairwise": p_pw_orac,
+        "p_listwise_single_shot": p_lw,
+        "p_pairwise_single_shot": p_pw,
+        "alpha_pw": round(alpha_pw_eff, 4),
+        "alpha_pw_requested": alpha_pw_base,
+        "expected_scientific_contribution": round(vh["u_vh_harm"], 4),
+        "value_percentile": round(vh["r_V"], 4),
+        "credibility_percentile": round(vh["r_H"], 4),
+        "value_credibility_gap": round(vh["value_credibility_gap"], 4),
+        "toy_guard_factor": round(toy_guard_factor, 4),
+        "support_warnings": support_warnings,
+        "conflict_diagnostics": {
+            "llr_listwise": round(llr_lw, 4),
+            "llr_pairwise_raw": round(llr_pw, 4),
+            "llr_pairwise_effective": round(llr_pw_eff, 4),
+            "llr_gap": round(llr_gap, 4),
+            "swap_consistency_rate": round(swap_cons, 4),
+            "stage_b_condorcet_3cycles": ov_cycles + val_cycles,
+            "escalated_to_isolated_c": bool(escalated),
+            "escalation_reasons": list(escalation_reasons or []),
+            "ci_inflation_factor": round(ci_inflation, 4),
+        },
         "positioning": classify_positioning(
             p_orac,
             pi_v,

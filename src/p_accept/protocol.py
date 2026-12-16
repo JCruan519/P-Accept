@@ -76,6 +76,12 @@ class PoolAuditResult:
 def validate_protocol_args(args: Any) -> list[str]:
     """Return all deviations from the P-Accept Standard Protocol in CLI args."""
     deviations: list[str] = []
+    target_yr = getattr(args, "year", None)
+    ref_yr = getattr(args, "ref_year", None)
+    if target_yr is not None and ref_yr is not None and int(ref_yr) > int(target_yr):
+        deviations.append(
+            f"--ref-year {int(ref_yr)} > --year {int(target_yr)} (future reference cohort violates historical temporal isolation)"
+        )
     k_val = int(getattr(args, "k", STANDARD_MIN_K))
     if k_val < STANDARD_MIN_K:
         deviations.append(
@@ -103,7 +109,10 @@ def validate_protocol_args(args: Any) -> list[str]:
     if bool(getattr(args, "no_swap_pairwise", False)):
         deviations.append("--no-swap-pairwise enabled (bidirectional A/B+B/A swap de-biasing disabled)")
     if bool(getattr(args, "joint_dims", False)):
-        deviations.append("--joint-dims enabled (independent KV-cached aspect forks disabled)")
+        if str(getattr(args, "prompt_version", "")) == "v4_1":
+            deviations.append("--joint-dims is forbidden with --prompt-version v4_1 (V/H channel isolation requires independent aspect forks)")
+        else:
+            deviations.append("--joint-dims enabled (independent KV-cached aspect forks disabled)")
     if bool(getattr(args, "no_noise_scaling", False)):
         deviations.append("--no-noise-scaling enabled (Arbuzov venue review-noise scaling disabled)")
     from p_accept.sanity import validate_model_gate
@@ -277,6 +286,54 @@ def audit_reference_pool(
     )
 
 
+PRIOR_PROTOCOL_TIERS: frozenset[str] = frozenset({"closed_book", "frozen_prior", "strict_as_of"})
+
+
+def verify_frozen_prior_snapshot(
+    records: list[dict[str, Any]],
+    *,
+    cutoff_ts: int,
+    candidate_title: str = "",
+    candidate_abstract: str = "",
+    forbidden_ids: set[str] | None = None,
+    sim_threshold: float = 0.85,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Verify and filter an offline knowledge snapshot K_{t0} for strict temporal non-interference.
+
+    Rejects any record with public timestamp >= cutoff_ts, matching forbidden IDs / hashes,
+    or high lexical similarity to the candidate manuscript (preventing version/paraphrase leaks).
+    """
+    forbidden = {str(x).strip().lower() for x in (forbidden_ids or set()) if str(x).strip()}
+    accepted: list[dict[str, Any]] = []
+    rejected: list[str] = []
+    cand_doc = f"{candidate_title}\n{candidate_abstract}".strip()
+
+    for rec in records:
+        rid = str(rec.get("canonical_work_id") or rec.get("paper_id") or "unknown")
+        pub_ts = rec.get("first_public_timestamp", rec.get("public_ts"))
+        ver_ts = rec.get("version_public_timestamp", pub_ts)
+        if pub_ts is None or int(pub_ts) >= int(cutoff_ts) or int(ver_ts) >= int(cutoff_ts):
+            rejected.append(f"{rid}:post_cutoff")
+            continue
+        if rid.lower() in forbidden:
+            rejected.append(f"{rid}:forbidden_id")
+            continue
+        rec_title = str(rec.get("title") or "")
+        rec_abs = str(rec.get("abstract") or rec.get("known_result") or "")
+        if cand_doc and (rec_title or rec_abs):
+            try:
+                vec = TfidfVectorizer(ngram_range=(1, 2), max_features=4000)
+                mat = vec.fit_transform([cand_doc, f"{rec_title}\n{rec_abs}".strip()])
+                sim = float((mat[0] @ mat[1].T).toarray()[0, 0])
+                if sim >= sim_threshold:
+                    rejected.append(f"{rid}:candidate_similarity={sim:.2f}")
+                    continue
+            except ValueError:
+                pass
+        accepted.append(rec)
+    return accepted, rejected
+
+
 def build_protocol_receipt(
     *,
     deviations: list[str],
@@ -297,6 +354,9 @@ def build_protocol_receipt(
     offline_isolation_mode: str = "hard_sandbox",
     sanity_check: dict[str, Any] | None = None,
     weak_model_override_reason: str | None = None,
+    prior_protocol_tier: str = "closed_book",
+    prior_snapshot_id: str | None = None,
+    prior_cutoff_ts: int | None = None,
 ) -> dict[str, Any]:
     """Build a tamper-visible Protocol Compliance Receipt embedded in JSON/MD/PDF reports."""
     all_devs = list(deviations)
@@ -343,6 +403,9 @@ def build_protocol_receipt(
         "blinding_audit_passed": bool(blinding_audit_passed),
         "offline_isolated": True,
         "offline_isolation_mode": offline_isolation_mode,
+        "prior_protocol_tier": prior_protocol_tier if prior_protocol_tier in PRIOR_PROTOCOL_TIERS else "closed_book",
+        "prior_snapshot_id": prior_snapshot_id,
+        "prior_cutoff_ts": prior_cutoff_ts,
         "mean_topic_similarity": pool_audit.mean_topic_similarity if pool_audit else None,
         "min_topic_similarity": pool_audit.min_topic_similarity if pool_audit else None,
         "references": [peer.to_dict() for peer in peers],
