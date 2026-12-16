@@ -512,7 +512,6 @@ def _run_blind_cohort_pipeline(
     strict_pairwise: bool = True,
     post_stage_b_sanity: dict[str, Any] | None = None,
     codex_reasoning_effort: str | None = None,
-    strict_isolated_c: bool = False,
     escalate_c: bool = True,
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
     """Run blind Stage A + Stage B + Stage C over (candidate + K reference peers)."""
@@ -693,11 +692,11 @@ def _run_blind_cohort_pipeline(
         ]
         pre_escalated = False
         pre_esc_reasons: list[str] = []
-        if is_v41 and not strict_isolated_c and escalate_c:
+        if is_v41 and escalate_c:
             pre_escalated, pre_esc_reasons = should_escalate_v41_stage_c(
                 ensemble_rank, None, visibilities=cohort_vis
             )
-        run_isolated_now = bool(is_v41 and (strict_isolated_c or pre_escalated))
+        run_isolated_now = bool(is_v41 and pre_escalated)
 
         duel_mode = "bidirectional A/B+B/A" if use_bidir else "single-order"
         iso_note = ", pre-escalated to 3-step isolation" if pre_escalated else ""
@@ -878,7 +877,6 @@ def _run_stage2_oral_cohort(
             post_stage_b_sanity=None,
             strict_pairwise=True,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
-            strict_isolated_c=bool(getattr(args, "strict_isolated_c", False)),
             escalate_c=not bool(getattr(args, "no_escalate_c", False)),
         )
     except SubagentTasksPending:
@@ -1216,6 +1214,21 @@ def _score_stage_d(
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    raw_pipeline = str(getattr(args, "pipeline", "v2") or "v2").strip()
+    raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
+    if raw_pipeline != "v2":
+        print(
+            f"Disabled review route: '--pipeline {raw_pipeline}' is closed; only v4_1 ('--pipeline v2') is active.",
+            file=sys.stderr,
+        )
+        return 2
+    if raw_prompt_ver not in ("auto", V41_PROMPT_VERSION):
+        print(
+            f"Disabled review route: '--prompt-version {raw_prompt_ver}' is closed; only '{V41_PROMPT_VERSION}' is active.",
+            file=sys.stderr,
+        )
+        return 2
+
     override_reason = (getattr(args, "allow_nonstandard_protocol", None) or "").strip()
     weak_override_reason = (getattr(args, "allow_weak_model", None) or "").strip()
     arg_deviations = validate_protocol_args(args)
@@ -1247,18 +1260,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
         return 2
 
-    use_v2 = getattr(args, "pipeline", "v2") == "v2"
-    raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
-    if raw_prompt_ver == "auto":
-        prompt_ver = "v3_full_veto" if use_v2 else "v2_forensic"
-    else:
-        prompt_ver = raw_prompt_ver
-    if not use_v2 and prompt_ver != "v2_forensic":
-        print(
-            f"Unsupported combination: --prompt-version {prompt_ver} requires --pipeline v2.",
-            file=sys.stderr,
-        )
-        return 2
+    use_v2 = True
+    prompt_ver = V41_PROMPT_VERSION
     max_chars = args.max_chars if args.max_chars is not None else (70000 if use_v2 else 16000)
     use_vision = use_v2 and not getattr(args, "no_vision", False)
     use_pairwise = use_v2 and not getattr(args, "no_pairwise", False)
@@ -1456,7 +1459,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             strict_pairwise=True,
             post_stage_b_sanity=sanity_ctx,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
-            strict_isolated_c=bool(getattr(args, "strict_isolated_c", False)),
             escalate_c=not bool(getattr(args, "no_escalate_c", False)),
         )
     except SubagentTasksPending as pending:
@@ -1722,7 +1724,15 @@ def _format_rubric_markdown(res: dict[str, Any]) -> str:
 
 
 def cmd_rubric(args: argparse.Namespace) -> int:
-    """Run the standalone calibrated rubric diagnostic scorer (single-call unified engine)."""
+    """Disabled standalone diagnostic route; only v4_1 ('p-accept evaluate') is active."""
+    print(
+        "Disabled review route: standalone 'p-accept rubric' is closed; only 'p-accept evaluate' (v4_1) is active.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def _cmd_rubric_legacy(args: argparse.Namespace) -> int:
     primary_spec, primary_reason = resolve_evaluator_spec(getattr(args, "model", "auto"))
     weak_override = (getattr(args, "allow_weak_model", None) or "").strip()
     model_devs = validate_model_gate([primary_spec])
@@ -1914,8 +1924,11 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         model=model,
         ensemble_model=ens,
         pipeline="v2",
+        prompt_version="auto",
+        no_escalate_c=False,
         no_vision=False,
         no_pairwise=False,
+        no_swap_pairwise=False,
         pairwise_alpha=0.35,
         pairwise_weights=None,
         no_noise_scaling=False,
@@ -1927,7 +1940,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         checkpoint="./p_accept_cache.jsonl",
         out=out_p,
     )
-    print("\nStarting blind P-Accept v2.5 evaluation...\n")
+    print("\nStarting blind P-Accept v4.1 evaluation...\n")
     return cmd_evaluate(ns)
 
 
@@ -2048,14 +2061,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory for isolated host-subagent tasks/assets (default: <out_dir>/.p_accept_subagent)",
     )
     p_eval.add_argument("--ensemble-model", default=None, help="Optional second offline evaluator for 2-model ensembling (e.g., codex:gpt-6.2-astra)")
-    p_eval.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Pipeline version: v2 (v2.5 70k + vision + veto + pairwise + noise scaling, default) or v1 (16k text-only)")
+    p_eval.add_argument("--pipeline", choices=["v2"], default="v2", help="Pipeline version: v2 only (v4_1 70k + vision + V/H isolation + dynamic Stage C + noise scaling)")
     p_eval.add_argument(
         "--prompt-version",
-        choices=["auto", "v3_full_veto", RUBRIC_PROMPT_VERSION, RULER_PROMPT_VERSION, V41_PROMPT_VERSION, "v2_forensic"],
+        choices=["auto", V41_PROMPT_VERSION],
         default="auto",
-        help="Stage A/B/C prompt engine: auto (v3_full_veto for v2, v2_forensic for v1), v4_rubric, v4_ruler, or v4_1",
+        help="Stage A/B/C prompt engine: v4_1 only (auto resolves to v4_1; legacy routes are disabled)",
     )
-    p_eval.add_argument("--strict-isolated-c", action="store_true", help="Always run isolated 3-step Prosecutor->Defender->Judge Stage C arbitration (v4_1)")
     p_eval.add_argument("--no-escalate-c", action="store_true", help="Disable automatic conflict-triggered Stage C isolated 3-step escalation (v4_1)")
     p_eval.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images in v2")
     p_eval.add_argument("--joint-dims", action="store_true", help="Rank all 6 aspects in one joint JSON call instead of default KV-cached independent aspect forks")
@@ -2088,37 +2100,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_eval.add_argument("--out", default=None, help="Output report path (.md or .pdf; writes .md, .json, and dashboard .pdf)")
     p_eval.set_defaults(func=cmd_evaluate)
-
-    p_rub = sub.add_parser(
-        "rubric",
-        help="Run standalone uncalibrated diagnostic rubric evaluation (use 'evaluate' for peer-anchored P(Accept))",
-    )
-    p_rub.add_argument("--candidate", required=True, help="Path to candidate PDF, Markdown, or text file")
-    p_rub.add_argument(
-        "--model",
-        default="auto",
-        help="Offline evaluator spec (default: auto — prefers host when agent session detected, then codex/API/claude/ollama/host)",
-    )
-    p_rub.add_argument(
-        "--codex-reasoning-effort",
-        choices=CODEX_REASONING_EFFORTS,
-        help="Reasoning effort for Codex CLI evaluations (default: medium, ignores user config)",
-    )
-    p_rub.add_argument("--max-chars", type=int, default=70000, help="Max body characters (default: 70000)")
-    p_rub.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images")
-    p_rub.add_argument("--no-blind", action="store_true", help="Evaluate already-sanitized text without running blind_paper()")
-    p_rub.add_argument("--subagent-dir", default=None, help="Directory for isolated host-subagent tasks/assets")
-    p_rub.add_argument("--checkpoint", default=None, help="Optional JSONL cache file")
-    p_rub.add_argument("--no-cache", action="store_true", help="Disable persistent content-hashed rubric cache")
-    p_rub.add_argument(
-        "--allow-weak-model",
-        default=None,
-        metavar="REASON",
-        help="Explicit user-approved reason required to use a lightweight/weak evaluator model",
-    )
-    p_rub.add_argument("--out", default=None, help="Optional output path (.json or .md)")
-    p_rub.add_argument("--json", action="store_true", help="Print full validated JSON to stdout")
-    p_rub.set_defaults(func=cmd_rubric)
 
     p_pdf = sub.add_parser("render-pdf", help="Render an existing P-Accept evaluation JSON into a dashboard PDF report")
     p_pdf.add_argument("input_json", help="Path to an evaluation .json report")

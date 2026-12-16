@@ -466,7 +466,7 @@ def format_report_markdown(
             cell = f"`{d['cand_margin']:+.1f}`" if has_margin_scale else f"`{order_margins(d)}`"
             lines.append(f"| `{d['ref_key']}` | **{outcome}** | {cell} | {reason} |")
         if getattr(pairwise_res, "escalated", False) or getattr(pairwise_res, "cycle_diagnostics", None):
-            reasons_txt = "; ".join(getattr(pairwise_res, "escalation_reasons", None) or []) or "manual `--strict-isolated-c`"
+            reasons_txt = "; ".join(getattr(pairwise_res, "escalation_reasons", None) or []) or "conflict-triggered isolation"
             tri = getattr(pairwise_res, "cycle_diagnostics", None) or {}
             curl_txt = f" · diagnostic triangle curl ratio `{float(tri.get('curl_energy_ratio', 0.0)):.2f}`" if tri else ""
             lines.append("")

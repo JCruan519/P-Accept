@@ -385,7 +385,7 @@ def test_v41_cli_e2e_triggered_isolated_c_mock(tmp_path: Path, monkeypatch) -> N
     assert "Context-Isolated 3-Step Arbitration" in md_txt
 
 
-def test_v41_cli_e2e_host_subagent_strict_isolated_c(tmp_path: Path) -> None:
+def test_v41_cli_e2e_host_subagent_conflict_escalation(tmp_path: Path) -> None:
     cand_pdf, refs_dir = _make_v41_cohort(tmp_path)
     parser = cli_mod.build_parser()
 
@@ -395,7 +395,7 @@ def test_v41_cli_e2e_host_subagent_strict_isolated_c(tmp_path: Path) -> None:
     sub_argv = [
         "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
         "--venue", "ICLR", "--year", "2026", "--ref-year", "2025", "--k", "10", "--permutations", "3",
-        "--prompt-version", "v4_1", "--strict-isolated-c", "--model", "host:subagent",
+        "--prompt-version", "v4_1", "--model", "host:subagent",
         "--subagent-dir", str(sub_dir), "--checkpoint", str(ckpt_sub), "--no-pdf", "--out", str(out_sub),
     ]
 
@@ -418,7 +418,9 @@ def test_v41_cli_e2e_host_subagent_strict_isolated_c(tmp_path: Path) -> None:
         blocks = []
         for chunk in t["user_prompt"].split("[Paper_")[1:]:
             aid = "Paper_" + chunk[:2]
-            sc = 100 if "CAND" in chunk else (80 - int(re.search(r"PEER_(\d+)", chunk).group(1)) if re.search(r"PEER_(\d+)", chunk) else 10)
+            is_cred = t["record_template"].get("dim") == "credibility"
+            cand_sc = 20 if is_cred else 100
+            sc = cand_sc if "CAND" in chunk else (80 - int(re.search(r"PEER_(\d+)", chunk).group(1)) if re.search(r"PEER_(\d+)", chunk).group(1) else 10)
             blocks.append((aid, sc))
         order = [a for a, _ in sorted(blocks, key=lambda x: (-x[1], x[0]))]
         ans = {"ranking": order}

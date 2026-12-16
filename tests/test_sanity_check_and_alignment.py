@@ -97,7 +97,7 @@ class _ScriptedSanityEvaluator(BaseOfflineEvaluator):
         self.stage_c_calls = 0
 
     def complete_json(self, system_prompt: str, user_prompt: str, **kwargs) -> EvalResponse:
-        if "Forensic Technical Audit" in system_prompt or "Forensic Technical Audit" in user_prompt:
+        if "MANUSCRIPT TEXT:" in user_prompt or "routing_hypotheses" in user_prompt:
             if "CAND_TOK" in user_prompt:
                 tag = "CAND_TAG"
             elif "ORAL_MARKER_TOK" in user_prompt:
@@ -110,20 +110,43 @@ class _ScriptedSanityEvaluator(BaseOfflineEvaluator):
                 raw_text="{}",
                 parsed={
                     "research_area": f"ML Systems ({tag})",
-                    "novelty_and_delta_audit": f"Novelty {tag}",
-                    "methodology_and_soundness_audit": "Rigorous",
-                    "full_evaluation_and_visual_audit": "Benchmarks",
-                    "writing_and_presentation_audit": "Clear",
-                    "fatal_flaw_severity": "none",
-                    "fatal_flaw_reason": "No fatal flaws",
-                    "champion_strength": "solid",
-                    "champion_reason": "Strong contribution",
-                    "key_strengths": ["Fast kernel"],
-                    "key_weaknesses_and_gaps": ["Minor ablation"],
+                    "paper_core_claim": f"{tag} advances kernel scheduling.",
+                    "routing_hypotheses": {
+                        "is_benchmark_paper": False,
+                        "contribution_type": "strict_novelty_ruler",
+                        "evidence_paradigm": "empirical",
+                        "compute_regime": "light_or_medium_compute",
+                        "rationale": f"Core delta for {tag}.",
+                        "overridable_with_evidence": True,
+                    },
+                    "prior_baseline_context": {
+                        "prior_intuition": f"Standard scheduler before {tag}.",
+                        "claimed_breakthrough_delta": f"Novelty {tag}",
+                    },
+                    "claims": [{"id": "C1", "statement": f"{tag} beats baseline.", "scope": "Benchmarks", "assumptions": ["Static shape"], "dependencies": [], "source_spans": ["Sec. 4"]}],
+                    "internal_counterfactual_comparisons": [{
+                        "claim_id": "C1", "baseline_type": "strong_prior", "baseline_description": f"Prior ({tag})",
+                        "matched_constraints": "Equal compute", "metric": "throughput", "baseline_value": "1.0x", "proposed_value": "1.5x",
+                        "net_delta_summary": f"+50% ({tag})",
+                        "pareto_axes": {"quality_delta": "+0.2 pp", "latency_log_ratio": "1.5x faster", "compute_delta": "0%", "memory_delta": "0%", "robustness_delta": "0%", "voi_exclusion_note": "N/A"},
+                        "source_spans": ["Table 1"],
+                    }],
+                    "assumption_perturbation_audit": {"applicable": True, "strictest_assumptions": ["Bounded batch"], "origin": "exogenous_reality", "relaxation_delta_vs_baseline": "Stable.", "boundary_scientific_value": "Real limit."},
+                    "causal_replacement_ablations": [{"claim_id": "C1", "target": "kernel", "replacement_baseline": "naive", "equivalent_budget_preserved": "yes", "observed_delta": "-10%", "status": "supported", "source_spans": ["Table 2"]}],
+                    "hype_and_scope_alignment": [{"claim_in_abstract": f"Claim {tag}", "supported_scope": "Benchmarks", "gap_evidence": "None observed", "status": "supported"}],
+                    "technical_validity_audit": {"proof_and_logic_status": "Sound.", "baseline_fairness_status": "Fair.", "leakage_or_circularity_check": "None observed.", "compute_and_artifact_status": "Disclosed.", "evidence_gaps": []},
+                    "visibility": {"body_truncated": False, "appendix_available": False, "appendix_included": False},
                 },
             )
 
-        if "Advocate + Skeptic head-to-head comparison" in user_prompt:
+        if "Blind Evidence Prosecutor" in system_prompt:
+            self.stage_c_calls += 1
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={"charges": []})
+        if "Evidence-Bound Manuscript Defender" in system_prompt:
+            self.stage_c_calls += 1
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={"resolutions": [], "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"}})
+
+        if "[Paper_A]" in user_prompt:
             self.stage_c_calls += 1
             cand_in_a = "CAND_TOK" in user_prompt.split("[Paper_B]", 1)[0]
             return EvalResponse(
@@ -131,12 +154,10 @@ class _ScriptedSanityEvaluator(BaseOfflineEvaluator):
                 provider=self.provider,
                 raw_text="{}",
                 parsed={
-                    "advocate_A": "Strong A",
-                    "advocate_B": "Strong B",
-                    "skeptic_A": "None",
-                    "skeptic_B": "None",
+                    "value_comparison": "Strong V",
+                    "credibility_comparison": "Strong H",
+                    "routing_override_note": "None",
                     "winner": "A" if cand_in_a else "B",
-                    "margin_A_minus_B": 1 if cand_in_a else -1,
                     "verdict_reason": "Candidate narrowly stronger",
                 },
             )
@@ -159,14 +180,12 @@ class _ScriptedSanityEvaluator(BaseOfflineEvaluator):
         else:
             ranked = orals + cands + posters
         if "OVERALL MERIT" in user_prompt:
-            scores = {aid: round(9.0 - 0.4 * i, 2) for i, aid in enumerate(ranked)}
             return EvalResponse(
                 model=self.model,
                 provider=self.provider,
                 raw_text="{}",
                 parsed={
                     "ranking": ranked,
-                    "relative_scores": scores,
                     "brief_rationales": {aid: "Ranked in cohort" for aid in ranked},
                 },
             )

@@ -97,6 +97,11 @@ def validate_protocol_args(args: Any) -> list[str]:
         deviations.append(
             f"--pipeline {pipeline} != '{STANDARD_PIPELINE}' (downgraded from v2 full-paper + vision + pairwise pipeline)"
         )
+    raw_pv = str(getattr(args, "prompt_version", "auto") or "auto").strip()
+    if raw_pv not in ("auto", "v4_1"):
+        deviations.append(
+            f"--prompt-version {raw_pv} != 'v4_1' (legacy review routes outside v4_1 are disabled)"
+        )
     ref_sel = str(getattr(args, "ref_selection", STANDARD_REF_SELECTION))
     if ref_sel != STANDARD_REF_SELECTION:
         deviations.append(

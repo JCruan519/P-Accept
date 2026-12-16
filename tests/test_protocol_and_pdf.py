@@ -35,6 +35,27 @@ def test_web_ui_subcommand_removed() -> None:
         parser.parse_args(["ui"])
 
 
+def test_legacy_review_routes_disabled_in_cli(tmp_path: Path, capsys) -> None:
+    from p_accept.cli import cmd_evaluate, cmd_rubric
+
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["rubric", "--candidate", "draft.pdf"])
+    assert cmd_rubric(SimpleNamespace()) == 2
+    assert "Disabled review route" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["evaluate", "--candidate", "draft.pdf", "--venue", "ICLR", "--pipeline", "v1"])
+    assert cmd_evaluate(SimpleNamespace(pipeline="v1", prompt_version="auto")) == 2
+    assert "Disabled review route" in capsys.readouterr().err
+
+    for legacy_pv in ("v3_full_veto", "v4_rubric", "v4_ruler", "v2_forensic"):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["evaluate", "--candidate", "draft.pdf", "--venue", "ICLR", "--prompt-version", legacy_pv])
+        assert cmd_evaluate(SimpleNamespace(pipeline="v2", prompt_version=legacy_pv)) == 2
+        assert "Disabled review route" in capsys.readouterr().err
+
+
 def test_validate_protocol_args_flags_every_shortcut() -> None:
     standard = SimpleNamespace(
         k=10,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command P-Accept v2.5 skill helper script
+# One-command P-Accept v4.1 skill helper script
 # Usage: ./run_p_accept.sh <candidate.pdf> <refs_dir> <venue> [year] [model_spec] [out_report.md]
 
 set -euo pipefail

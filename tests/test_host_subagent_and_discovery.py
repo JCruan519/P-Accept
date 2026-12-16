@@ -154,8 +154,41 @@ def test_configured_host_model_wins_only_for_auto_and_host_aliases():
 def _solve_subagent_task(task: dict) -> dict:
     stage = task["stage"]
     usr = task["user_prompt"]
-    if stage == "stage_a":
+    if stage in ("stage_a", "stage_a_v41"):
         is_cand = "SECRET_CAND_BODY_TOKEN" in usr
+        if stage == "stage_a_v41":
+            m_peer = re.search(r"(?:PeerStudy|OralStudy)(\d+)", usr)
+            peer_idx = int(m_peer.group(1)) if m_peer else 9
+            tag = "Breakthrough architecture" if is_cand else f"Incremental tweak {peer_idx:02d}"
+            return {
+                "research_area": "ML Systems",
+                "paper_core_claim": f"{tag} kernel scheduler.",
+                "routing_hypotheses": {
+                    "is_benchmark_paper": False,
+                    "contribution_type": "strict_novelty_ruler",
+                    "evidence_paradigm": "empirical",
+                    "compute_regime": "light_or_medium_compute",
+                    "rationale": f"Core advance for {tag}.",
+                    "overridable_with_evidence": True,
+                },
+                "prior_baseline_context": {
+                    "prior_intuition": "Standard scheduler.",
+                    "claimed_breakthrough_delta": tag,
+                },
+                "claims": [{"id": "C1", "statement": f"{tag} result.", "scope": "Benchmarks", "assumptions": ["Static batch"], "dependencies": [], "source_spans": ["Sec. 4"]}],
+                "internal_counterfactual_comparisons": [{
+                    "claim_id": "C1", "baseline_type": "strong_prior", "baseline_description": tag,
+                    "matched_constraints": "Equal VRAM", "metric": "latency", "baseline_value": "10ms", "proposed_value": "4ms",
+                    "net_delta_summary": tag,
+                    "pareto_axes": {"quality_delta": "+0.2 pp", "latency_log_ratio": "2.5x faster", "compute_delta": "0%", "memory_delta": "0%", "robustness_delta": "0%", "voi_exclusion_note": "N/A"},
+                    "source_spans": ["Table 1"],
+                }],
+                "assumption_perturbation_audit": {"applicable": True, "strictest_assumptions": ["Static batch"], "origin": "exogenous_reality", "relaxation_delta_vs_baseline": "Holds cleanly.", "boundary_scientific_value": "Real limit."},
+                "causal_replacement_ablations": [{"claim_id": "C1", "target": "gate", "replacement_baseline": "none", "equivalent_budget_preserved": "yes", "observed_delta": "-5%", "status": "supported", "source_spans": ["Table 2"]}],
+                "hype_and_scope_alignment": [{"claim_in_abstract": tag, "supported_scope": "Benchmarks", "gap_evidence": "None observed", "status": "supported"}],
+                "technical_validity_audit": {"proof_and_logic_status": "Sound.", "baseline_fairness_status": "Fair.", "leakage_or_circularity_check": "None observed.", "compute_and_artifact_status": "Disclosed.", "evidence_gaps": []},
+                "visibility": {"body_truncated": False, "appendix_available": False, "appendix_included": False},
+            }
         return {
             "research_area": "ML Systems",
             "novelty_and_delta_audit": "Breakthrough architecture" if is_cand else "Incremental tweak",
@@ -171,30 +204,31 @@ def _solve_subagent_task(task: dict) -> dict:
         }
     if stage == "stage_b":
         blocks = re.findall(r"### \[(Paper_\d+)\](.*?)(?=### \[Paper_|\Z)", usr, flags=re.S)
-        others: list[str] = []
+        peers: list[tuple[int, str]] = []
         cand_id = None
         for aid, body in blocks:
             if "Breakthrough architecture" in body:
                 cand_id = aid
             else:
-                others.append(aid)
-        ranked = [cand_id, *others] if cand_id else others
-        rel = {aid: (9.2 if aid == cand_id else 6.0) for aid in ranked}
+                m_idx = re.search(r"Incremental tweak (\d+)", body)
+                peers.append((int(m_idx.group(1)) if m_idx else 99, aid))
+        others = [aid for _, aid in sorted(peers)]
+        ranked = [*others[:3], cand_id, *others[3:]] if (cand_id and others) else ([cand_id] if cand_id else others)
         return {
             "ranking": ranked,
-            "rankings": {"overall": ranked},
-            "relative_scores": rel,
             "brief_rationales": {cand_id: "Strongest paper"} if cand_id else {},
         }
+    if stage == "stage_c_prosecutor":
+        return {"charges": []}
+    if stage == "stage_c_defender":
+        return {"resolutions": [], "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"}}
     # stage_c
-    cand_in_a = "SECRET_CAND_BODY_TOKEN" in usr.split("[Paper_B]", 1)[0]
+    cand_in_a = "SECRET_CAND_BODY_TOKEN" in usr.split("\n[Paper_B]\n", 1)[0]
     return {
-        "advocate_A": "Solid A",
-        "advocate_B": "Solid B",
-        "skeptic_A": "No fatal flaws",
-        "skeptic_B": "No fatal flaws",
+        "value_comparison": "Candidate wins on value",
+        "credibility_comparison": "Candidate wins on rigor",
+        "routing_override_note": "None",
         "winner": "A" if cand_in_a else "B",
-        "margin_A_minus_B": 2 if cand_in_a else -2,
         "verdict_reason": "Candidate outperforms peer",
     }
 
@@ -291,12 +325,12 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
     ]
 
     expected_waves = [
-        ("stage_a", 11),  # Stage 1 A
-        ("stage_b", 18),  # Stage 1 B (all 3*6 merged into 1 wave since supports_kv_cache=False)
-        ("stage_c", 6),   # Stage 1 C
-        ("stage_a", 10),  # Stage 2 A (candidate dossier already cached from Stage 1!)
-        ("stage_b", 18),  # Stage 2 B
-        ("stage_c", 6),   # Stage 2 C
+        ("stage_a_v41", 11),  # Stage 1 A (v4_1 default)
+        ("stage_b", 18),      # Stage 1 B (all 3*6 merged into 1 wave since supports_kv_cache=False)
+        ("stage_c", 6),       # Stage 1 C (clean top-1 V & H -> direct C3)
+        ("stage_a_v41", 10),  # Stage 2 A (candidate dossier already cached from Stage 1!)
+        ("stage_b", 18),      # Stage 2 B
+        ("stage_c", 6),       # Stage 2 C
     ]
 
     tasks_path = subagent_dir / "tasks.json"
@@ -318,7 +352,7 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
         rules_text = json.dumps(bundle.get("offline_rules", ""))
         assert "run_workflow" in rules_text
         assert "Semaphore" in rules_text
-        if expected_stage == "stage_a":
+        if expected_stage == "stage_a_v41":
             for t in bundle["tasks"]:
                 assert len(t["image_paths"]) >= 1
                 assert Path(t["image_paths"][0]).exists()
@@ -349,7 +383,7 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
     assert payload["oral_comparison"]["accepted_score"] > 0.50
     # Stage 2 applies the forward-year offset times STAGE2_RECENCY_MULTIPLIER (-0.45 * 1.75)
     assert payload["oral_comparison"]["recency_logit_offset"] == pytest.approx(-0.7875)
-    assert payload["calibration"]["positioning"]["tier_key"] == "strong_accept"
+    assert payload["calibration"]["positioning"]["tier_key"] == "accept"
 
     md_text = out_pdf.with_suffix(".md").read_text(encoding="utf-8")
     assert "Host subagent isolated mode" in md_text
