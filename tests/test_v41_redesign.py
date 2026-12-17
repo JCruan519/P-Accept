@@ -1131,3 +1131,136 @@ def test_v41_hermite_toy_guard_continuity_and_mc_propagation() -> None:
     assert 0.0 < res_oo["ci_low"] <= res_oo["ci_high"] < 1.0
     assert res_oo["toy_guard_factor"] < 0.5
 
+
+def test_v41_cli_always_runs_full_3step_stage_c_even_without_conflict(tmp_path: Path, monkeypatch) -> None:
+    """Even with zero V/H gap and 100% swap consistency, p-accept evaluate runs full C1->C2->C3 + triangle."""
+    cand_pdf, refs_dir = _make_v41_cohort(tmp_path)
+    calls = {"pros": 0, "def": 0, "judge": 0}
+
+    class _NoConflictMock(BaseOfflineEvaluator):
+        provider, model = "mock", "gpt-6.2-sol"
+
+        def complete_json(self, sys_p: str, usr_p: str, **_kw):
+            if "Evidence-Bound Manuscript Defender" in sys_p:
+                calls["def"] += 1
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={
+                        "resolutions": [{"charge_id": "Q1", "verification_status": "supported", "impact": "none", "evidence_span": "Table 1", "affected_claims": ["C1"], "resolution_note": "Verified."}],
+                        "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"},
+                    },
+                )
+            if "Blind Evidence Prosecutor" in sys_p:
+                calls["pros"] += 1
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={"charges": [{"charge_id": "Q1", "claim_id": "C1", "charge_type": "unablated_confounder", "manuscript_span": "Sec 2", "challenge": "Check baseline."}]},
+                )
+            if "[Paper_A]" in usr_p:
+                calls["judge"] += 1
+                cand_in = "CAND_HBM_TOK" in usr_p
+                cand_first = cand_in and ("PEER_TOK_" not in usr_p or usr_p.index("CAND_HBM_TOK") < usr_p.index("PEER_TOK_"))
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={"value_comparison": "V", "credibility_comparison": "H", "routing_override_note": "None.", "winner": ("A" if (cand_first or not cand_in) else "B"), "verdict_reason": "Consistent."},
+                )
+            if "routing_hypotheses" in usr_p or "MANUSCRIPT TEXT:" in usr_p:
+                m_peer = re.search(r"PEER_TOK_(\d+)", usr_p)
+                tag = "CAND" if "CAND_HBM_TOK" in usr_p else f"PEER_{int(m_peer.group(1)) if m_peer else 9:02d}"
+                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=_sample_v41_stage_a_payload(tag=tag))
+            blocks = []
+            for chunk in usr_p.split("[Paper_")[1:]:
+                aid = "Paper_" + chunk[:2]
+                if "CAND" in chunk:
+                    sc = 76
+                elif (m_p := re.search(r"PEER_(\d+)", chunk)):
+                    sc = 85 - 2 * int(m_p.group(1))
+                else:
+                    sc = 10
+                blocks.append((aid, sc))
+            order = [a for a, _ in sorted(blocks, key=lambda x: (-x[1], x[0]))]
+            out = {"ranking": order}
+            if "OVERALL MERIT" in usr_p:
+                out["brief_rationales"] = {order[0]: "Top peer."}
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=out)
+
+    monkeypatch.setattr(cli_mod, "create_evaluator", lambda spec, **_kw: _NoConflictMock())
+    monkeypatch.setattr(cli_mod, "lookup_venue_params", lambda *_a, **_kw: (0.25, 2.5, 3.0))
+    parser = cli_mod.build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["evaluate", "--candidate", str(cand_pdf), "--venue", "ICML", "--no-escalate-c"])
+    out = tmp_path / "full_c.md"
+    assert cli_mod.cmd_evaluate(
+        parser.parse_args([
+            "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
+            "--venue", "ICML", "--year", "2026", "--ref-year", "2025", "--k", "10", "--permutations", "3",
+            "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out),
+        ])
+    ) == 0
+    payload = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
+    assert payload["prompt_version"] == "v4_1"
+    assert payload["pairwise"]["escalated"] is True
+    assert "v41_full_3step_arbitration" in payload["pairwise"]["escalation_reasons"]
+    assert any("stage_b_c_disagreement" in r for r in payload["pairwise"]["escalation_reasons"])
+    assert "diagnostic_edge" in payload["pairwise"]["cycle_diagnostics"]
+    assert calls == {"pros": 4, "def": 4, "judge": 8}
+
+
+def test_v41_hardening_prefixed_appendix_drop_defender_completeness_and_calibrator_guard(tmp_path: Path) -> None:
+    """Verify prefixed non-technical appendices drop, Defender covers Prosecutor charges, and legacy calibrators block."""
+    from p_accept.blind import split_body_and_technical_appendix
+    from p_accept.evaluators.base import CheckpointStore
+
+    body_text = (
+        "1 Introduction\nMethod summary.\n" + ("Main text paragraph.\n" * 60)
+        + "\nReferences\n[1] Prior work.\n"
+        + "\nAppendix A. Author Contributions\nJane Doe wrote code.\n"
+        + "\nAppendix B: Acknowledgments\nFunded by Grant 123.\n"
+        + "\nAppendix: Funding\nSecret lab grant.\n"
+        + "\nAppendix C. Proof of Theorem 1\nLet x > 0.\n"
+    )
+    _main_b, tech_app, _ = split_body_and_technical_appendix(body_text)
+    assert "Jane Doe" not in tech_app
+    assert "Grant 123" not in tech_app
+    assert "Secret lab grant" not in tech_app
+    assert "Proof of Theorem 1" in tech_app
+
+    class _DroppingDefenderEval(BaseOfflineEvaluator):
+        provider, model = "mock", "m1"
+
+        def complete_json(self, sys_p: str, usr_p: str, **_kw):
+            if "Blind Evidence Prosecutor" in sys_p:
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={"charges": [{"charge_id": "Q1", "claim_id": "C1", "charge_type": "unablated_confounder", "manuscript_span": "Sec 2", "challenge": "Missing."}]},
+                )
+            if "Evidence-Bound Manuscript Defender" in sys_p:
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={"resolutions": [], "routing_override": {"override": False}},
+                )
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={})
+
+    with pytest.raises(ValueError, match="omitted resolution"):
+        ranking_mod.run_direct_pairwise_verification(
+            "CAND", "Main text", [("REF1", "Ref text")], _DroppingDefenderEval(),
+            checkpoint=CheckpointStore(tmp_path / "drop_def.sqlite"),
+            prompt_version=V41_PROMPT_VERSION, isolated_v41_arbitration=True,
+        )
+
+    cand_pdf, refs_dir = _make_v41_cohort(tmp_path)
+    parser = cli_mod.build_parser()
+    legacy_w = Path(__file__).resolve().parents[1] / "configs" / "calibration_weights_v4_ruler_lw.json"
+    assert cli_mod.cmd_evaluate(
+        parser.parse_args([
+            "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--venue", "ICML",
+            "--weights", str(legacy_w), "--no-pdf", "--no-cache",
+        ])
+    ) == 2
+    assert cli_mod.cmd_evaluate(
+        parser.parse_args([
+            "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--venue", "ICML",
+            "--joint-dims", "--allow-nonstandard-protocol", "test", "--no-pdf", "--no-cache",
+        ])
+    ) == 2
+

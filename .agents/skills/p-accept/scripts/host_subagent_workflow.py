@@ -61,7 +61,7 @@ def _normalize_eval_args(raw_args: dict[str, Any]) -> list[str]:
         raise ValueError("'evaluate_args' must not be empty.")
     if tokens[0] in ("p-accept", "p_accept"):
         tokens = tokens[1:]
-    if tokens and tokens[0] not in ("evaluate", "rubric"):
+    if tokens and tokens[0] != "evaluate":
         tokens = ["evaluate", *tokens]
     return tokens
 
@@ -290,7 +290,7 @@ async def run_host_subagent_pipeline(
     concurrency = _clamp_concurrency(raw_args.get("concurrency", 3))
     model_tier = str(raw_args.get("model") or "inherit")
     agent_type = str(raw_args.get("agent_type") or "self")
-    max_waves = max(1, int(raw_args.get("max_waves", 20)))
+    max_waves = max(1, int(raw_args.get("max_waves", 36)))
     max_retries = max(1, int(raw_args.get("max_retries", 2)))
     timeout_s = max(60, int(raw_args.get("timeout_s", 480)))
 

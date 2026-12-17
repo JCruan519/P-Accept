@@ -110,12 +110,12 @@ def validate_protocol_args(args: Any) -> list[str]:
     if bool(getattr(args, "no_vision", False)):
         deviations.append("--no-vision enabled (blind-masked page visual audit disabled)")
     if bool(getattr(args, "no_pairwise", False)):
-        deviations.append("--no-pairwise enabled (Stage C direct Advocate+Skeptic duels disabled)")
+        deviations.append("--no-pairwise enabled (Stage C V/H E[H · ΔV] pairwise duels disabled)")
     if bool(getattr(args, "no_swap_pairwise", False)):
         deviations.append("--no-swap-pairwise enabled (bidirectional A/B+B/A swap de-biasing disabled)")
     if bool(getattr(args, "joint_dims", False)):
-        if str(getattr(args, "prompt_version", "")) == "v4_1":
-            deviations.append("--joint-dims is forbidden with --prompt-version v4_1 (V/H channel isolation requires independent aspect forks)")
+        if raw_pv in ("auto", "v4_1"):
+            deviations.append("--joint-dims is forbidden with v4_1 (V/H channel isolation requires independent aspect forks)")
         else:
             deviations.append("--joint-dims enabled (independent KV-cached aspect forks disabled)")
     if bool(getattr(args, "no_noise_scaling", False)):

@@ -591,7 +591,12 @@ def _is_wrapped_appendix_prose_match(text: str, match: re.Match[str]) -> bool:
 
 
 def _is_non_technical_header(header_text: str) -> bool:
-    norm = re.sub(r"\s+", " ", header_text.strip().lower()).lstrip("#*0123456789.ivx ")
+    norm = re.sub(r"\s+", " ", header_text.strip().lower()).lstrip("#* ")
+    norm = re.sub(
+        r"^(?:appendix(?:\s+[a-z0-9]+(?:\.\d+)*)?|supplementary\s+material|[a-z](?:\.\d+)?|\d+(?:\.\d+)*)\s*(?:[:.\-–—]\s*|\s+)",
+        "",
+        norm,
+    ).strip()
     return any(norm.startswith(p) for p in _NON_TECHNICAL_TERMINAL_PREFIXES)
 
 
@@ -990,9 +995,10 @@ def create_sealed_pool(
     candidate: RawPaper | None,
     references: list[RawPaper],
     *,
-    max_body_chars: int = 16000,
+    max_body_chars: int = 70000,
     include_title: bool = False,
     strict: bool = True,
+    preserve_technical_appendix: bool = True,
 ) -> SealedPool:
     """Cryptographically shuffle candidate + reference papers and seal the identity map."""
     items: list[tuple[bool, RawPaper]] = [(False, r) for r in references]
@@ -1014,6 +1020,7 @@ def create_sealed_pool(
             max_body_chars=max_body_chars,
             include_title=include_title,
             strict=strict,
+            preserve_technical_appendix=preserve_technical_appendix,
         )
         blinded_papers.append(bp)
         key_map[anon_id] = {

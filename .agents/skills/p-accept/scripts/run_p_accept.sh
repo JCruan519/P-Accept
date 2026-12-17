@@ -35,6 +35,8 @@ exec "${P_ACCEPT_BIN}" evaluate \
   --refs-dir "${REFS_DIR}" \
   --venue "${VENUE}" \
   ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+  --pipeline v2 \
+  --prompt-version v4_1 \
   --k 10 \
   --permutations 3 \
   --model "${MODEL}" \

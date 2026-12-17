@@ -325,12 +325,18 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
     ]
 
     expected_waves = [
-        ("stage_a_v41", 11),  # Stage 1 A (v4_1 default)
-        ("stage_b", 18),      # Stage 1 B (all 3*6 merged into 1 wave since supports_kv_cache=False)
-        ("stage_c", 6),       # Stage 1 C (clean top-1 V & H -> direct C3)
-        ("stage_a_v41", 10),  # Stage 2 A (candidate dossier already cached from Stage 1!)
-        ("stage_b", 18),      # Stage 2 B
-        ("stage_c", 6),       # Stage 2 C
+        ("stage_a_v41", 11),         # Stage 1 A (v4_1 default)
+        ("stage_b", 18),             # Stage 1 B (all 3*6 merged into 1 wave since supports_kv_cache=False)
+        ("stage_c_isolated_pd", 4),  # Stage 1 C1 Prosecutor
+        ("stage_c_isolated_pd", 4),  # Stage 1 C2 Defender
+        ("stage_c", 6),              # Stage 1 C3 Judge (3 anchors * 2)
+        ("stage_c", 2),              # Stage 1 C3 Diagnostic triangle (2)
+        ("stage_a_v41", 10),         # Stage 2 A (candidate dossier already cached from Stage 1!)
+        ("stage_b", 18),             # Stage 2 B
+        ("stage_c_isolated_pd", 3),  # Stage 2 C1 Prosecutor (candidate already cached from Stage 1)
+        ("stage_c_isolated_pd", 3),  # Stage 2 C2 Defender (candidate already cached from Stage 1)
+        ("stage_c", 6),              # Stage 2 C3 Judge
+        ("stage_c", 2),              # Stage 2 C3 Diagnostic triangle
     ]
 
     tasks_path = subagent_dir / "tasks.json"

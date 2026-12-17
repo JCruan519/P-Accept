@@ -2186,7 +2186,7 @@ def run_direct_pairwise_verification(
                     evaluator.queue_task(
                         cache_key=p_ck, stage="stage_c_prosecutor", result_field="parsed",
                         system_prompt=p_sys, user_prompt=p_usr, max_tokens=700,
-                        record_template={"paper_key": pk, "model": f"{evaluator.provider}:{evaluator.model}"},
+                        record_template={"model": f"{evaluator.provider}:{evaluator.model}"},
                     )
                     return pk, "", []
                 resp_p = evaluator.complete_json(p_sys, p_usr, temperature=0.0, max_tokens=700)
@@ -2201,11 +2201,15 @@ def run_direct_pairwise_verification(
             d_usr_sha = hashlib.sha256(d_usr.encode("utf-8")).hexdigest()[:16]
             d_ck = CheckpointStore.make_key("v41_c2_def", d_dig, *CheckpointStore.evaluator_key_parts(evaluator), d_usr_sha)
             def_parsed = None
+            expected_cids = {c["charge_id"] for c in pros_parsed["charges"] if c.get("charge_id")}
             if checkpoint is not None:
                 c_d = checkpoint.get(d_ck)
                 if isinstance(c_d, dict) and isinstance(c_d.get("parsed"), dict):
                     try:
-                        def_parsed = validate_v41_defender_payload(c_d["parsed"])
+                        cand_def = validate_v41_defender_payload(c_d["parsed"])
+                        resolved_cids = {r["charge_id"] for r in cand_def["resolutions"]}
+                        if not (expected_cids - resolved_cids):
+                            def_parsed = cand_def
                     except ValueError:
                         def_parsed = None
             if def_parsed is None:
@@ -2213,11 +2217,15 @@ def run_direct_pairwise_verification(
                     evaluator.queue_task(
                         cache_key=d_ck, stage="stage_c_defender", result_field="parsed",
                         system_prompt=d_sys, user_prompt=d_usr, max_tokens=800,
-                        record_template={"paper_key": pk, "model": f"{evaluator.provider}:{evaluator.model}"},
+                        record_template={"model": f"{evaluator.provider}:{evaluator.model}"},
                     )
                     return pk, "", []
                 resp_d = evaluator.complete_json(d_sys, d_usr, temperature=0.0, max_tokens=800)
                 def_parsed = validate_v41_defender_payload(resp_d.parsed or {})
+                resolved_cids = {r["charge_id"] for r in def_parsed["resolutions"]}
+                missing_cids = sorted(expected_cids - resolved_cids)
+                if missing_cids:
+                    raise ValueError(f"v4_1 Stage C Defender omitted resolution(s) for charge_id(s): {missing_cids}")
                 if checkpoint is not None:
                     checkpoint.put(d_ck, {"paper_key": pk, "parsed": def_parsed})
 
@@ -2540,6 +2548,7 @@ def run_direct_pairwise_verification(
         # Add +1 anchor0 vs anchor1 bidirectional diagnostic edge ONLY for cycle check (excluded from pw_win_rate)
         ak0, rt0 = anchor_refs[0]
         ak1, rt1 = anchor_refs[1]
+        tri_brief_map = {**brief_lookup, **defender_brief_lookup} if defender_brief_lookup else v41_brief_map
         tri_res = run_direct_pairwise_verification(
             ak0,
             rt0,
@@ -2555,7 +2564,7 @@ def run_direct_pairwise_verification(
             ci_alpha=ci_alpha,
             binary_only=binary_only,
             locked_meta_map=locked_meta_map,
-            v41_brief_map=v41_brief_map,
+            v41_brief_map=tri_brief_map,
             v41_claims_context_map=v41_claims_context_map,
             isolated_v41_arbitration=False,
             diagnostic_triangle=False,

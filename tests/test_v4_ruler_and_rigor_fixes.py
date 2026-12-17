@@ -413,26 +413,38 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
     resp2_path.write_text(json.dumps(resp2), encoding="utf-8")
     assert submit_subagent_results(sub_dir / "tasks.json", resp2_path) == 18
 
-    assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == EXIT_SUBAGENT_PENDING
-    bundle3 = json.loads((sub_dir / "tasks.json").read_text(encoding="utf-8"))
-    assert bundle3["stage"] == "stage_c"
-    assert len(bundle3["tasks"]) == 6
-    resp3 = {}
-    for t in bundle3["tasks"]:
-        up = t["user_prompt"]
-        assert "Expected Scientific Contribution" in up
-        assert "margin_A_minus_B" not in up
-        cand_a = up.index("CAND_SPARSITY_TOK") < up.index("PEER_TOK_")
-        resp3[t["cache_key"]] = {
-            "value_comparison": "Candidate wins on value.",
-            "credibility_comparison": "Candidate verified cleanly.",
-            "routing_override_note": "None",
-            "winner": "A" if cand_a else "B",
-            "verdict_reason": "Candidate solves exogenous bottleneck cleanly.",
-        }
-    resp3_path = tmp_path / "resp3.json"
-    resp3_path.write_text(json.dumps(resp3), encoding="utf-8")
-    assert submit_subagent_results(sub_dir / "tasks.json", resp3_path) == 6
+    for expected_stage, expected_count in [("stage_c_isolated_pd", 4), ("stage_c_isolated_pd", 4), ("stage_c", 6), ("stage_c", 2)]:
+        assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == EXIT_SUBAGENT_PENDING
+        bundle3 = json.loads((sub_dir / "tasks.json").read_text(encoding="utf-8"))
+        assert bundle3["stage"] == expected_stage
+        assert len(bundle3["tasks"]) == expected_count
+        resp3 = {}
+        for t in bundle3["tasks"]:
+            st = t["stage"]
+            if st == "stage_c_prosecutor":
+                resp3[t["cache_key"]] = {"charges": []}
+            elif st == "stage_c_defender":
+                resp3[t["cache_key"]] = {
+                    "resolutions": [],
+                    "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"},
+                }
+            else:
+                up = t["user_prompt"]
+                assert "Expected Scientific Contribution" in up
+                assert "margin_A_minus_B" not in up
+                cand_in_a = ("CAND_SPARSITY_TOK" in up) and (
+                    "PEER_TOK_" not in up or up.index("CAND_SPARSITY_TOK") < up.index("PEER_TOK_")
+                )
+                resp3[t["cache_key"]] = {
+                    "value_comparison": "Candidate wins on value.",
+                    "credibility_comparison": "Candidate verified cleanly.",
+                    "routing_override_note": "None",
+                    "winner": "A" if cand_in_a else "B",
+                    "verdict_reason": "Candidate solves exogenous bottleneck cleanly.",
+                }
+        resp3_path = tmp_path / f"resp3_{expected_stage}_{expected_count}.json"
+        resp3_path.write_text(json.dumps(resp3), encoding="utf-8")
+        assert submit_subagent_results(sub_dir / "tasks.json", resp3_path) == expected_count
 
     assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == 0
     payload = json.loads(out_sub.with_suffix(".json").read_text(encoding="utf-8"))
