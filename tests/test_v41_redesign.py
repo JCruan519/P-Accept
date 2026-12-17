@@ -239,7 +239,18 @@ def test_v41_stage_b_cache_bust_and_physical_vh_channel_isolation(monkeypatch) -
 
     h_txt = dos.render_for_comparison("Paper_01", aspect="methodology")
     assert "Tracked Evidence Gaps" in h_txt
+    assert "Cost Locus & Scenario Proportionality:" in h_txt
     assert "Multi-node NVLink scaling unverified" in h_txt
+    assert "Cost Locus & Scenario Proportionality:" not in v_txt
+
+    from p_accept.rubric import V41_PROMPT_FILENAMES, load_v41_prompt_text, render_v41_stage_a_prompts
+
+    a_sys, a_usr = render_v41_stage_a_prompts("Test $\\frac{\\gamma}{2}$ and {paper_text}.", use_vision=True)
+    assert "same-constraint" in a_sys.lower() and "diagnostic controls" in a_sys.lower()
+    assert "non-real-time/one-off/high-assurance" in a_sys.lower() and "proofs of concept" in a_sys.lower()
+    assert "Test $\\frac{\\gamma}{2}$ and {paper_text}." in a_usr
+    for key in V41_PROMPT_FILENAMES:
+        assert len(load_v41_prompt_text(key)) > 1000
 
 
 def test_v41_hodge_decomposition_and_stage_b_cycles() -> None:

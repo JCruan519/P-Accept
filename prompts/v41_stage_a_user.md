@@ -31,14 +31,14 @@ Return ONLY a single valid JSON object with these exact keys:
   "problem_necessity_and_consequence": "External core bottleneck (capability, representation, learning dynamics, control, generalization, or foundational theory) vs. closed artificial puzzle/static post-hoc accounting, plus pre-paper consensus target (1-2 factual sentences).",
   "paradigm_and_structural_coupling": "Structural reframing or interdependent coupling (note Minimal Canonical isolation if deliberate) vs. modular stacking, textbook tabulation, or pure engineering amortization/benchmark cleanup (1-2 factual sentences).",
   "pre_paper_insight_and_cross_synthesis": "Counter-intuitive shift or first quantitative law vs. pre-paper consensus + any cross-subfield synthesis coupling two distinct areas (or 'Within single lineage'; 1-2 factual sentences).",
-  "stress_frontier_vs_sandbox": "Concrete harsh-regime boundaries stress-tested (shift, adversarial, scale) vs. sanitized sandbox restrictions (1-2 factual sentences)."
+  "stress_frontier_vs_sandbox": "Harsh-regime boundaries (shift, adversarial, scale) vs. sanitized sandboxes, plus added burden locus vs. target regime tolerance and any optimistic-only cost reporting (1-2 factual sentences)."
  },
  "internal_counterfactual_comparisons": [
   {
    "claim_id": "C1",
    "baseline_type": "<'naive_one_line' | 'strong_prior' | 'stripped_core' | 'same_budget' | 'analytical_bound'>",
    "baseline_description": "Concrete simplest or strongest comparable alternative inside same problem.",
-   "matched_constraints": "Dataset, budget, seed count, parameter/compute parity conditions.",
+   "matched_constraints": "Dataset, budget, seed, and constraint parity (direct same-constraint rival, mismatched foil, diagnostic control, or novel-setting baseline).",,
    "metric": "Exact metric name or theoretical quantity",
    "baseline_value": "Exact reported baseline value or 'unknown'",
    "proposed_value": "Exact reported proposed value or 'unknown'",
@@ -82,9 +82,9 @@ Return ONLY a single valid JSON object with these exact keys:
  ],
   "technical_validity_audit": {
    "proof_and_logic_status": "Factual verification of formal theorems, definitions, and consistency (note any counterexamples or deferred omitted proofs with spans).",
-   "baseline_fairness_status": "Factual parity of baselines, seeds, tuning sweeps, and budgets.",
+   "baseline_fairness_status": "Same-constraint directness and parity vs. mismatched foils, internal-only dominance, omitted cited rivals, or relaxed win constraints (noting exempt diagnostic controls or novel settings).",,
    "leakage_or_circularity_check": "Explicit check for test leakage, metric tautology, or circular selection (or 'None observed').",
-   "compute_and_artifact_status": "Disclosed compute footprint, code availability ('public_repo'|'reconstructible_without_url'|'insufficient_spec'), and missing specs.",
+   "compute_and_artifact_status": "Added burden locus (compute, runtime, resources, complexity, human effort), gain-per-cost under realistic vs. optimistic-only conditions relative to target regime tolerance (noting non-real-time/one-off/high-assurance or early capability-unlocking regimes), code availability ('public_repo'|'reconstructible_without_url'|'insufficient_spec'), and missing specs.",,
    "clarity_and_spec_status": "Intuition-before-formalism quality, notation unambiguity, structural flow, and hyperparameter/pseudocode/protocol completeness.",
    "evidence_gaps": [
    {

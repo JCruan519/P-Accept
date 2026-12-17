@@ -697,14 +697,14 @@ def _v41_stage_b_rubric_text(dim: str) -> tuple[str, str]:
             "NOVELTY & CONDITIONAL VALUE (V | H=1)",
             "`novelty` (Human-Guided Multi-Angle Innovation Ruler | Assuming H=1): Rank FIRST by Gate 1 "
             "(exogenous problem necessity advancing capability, representation, learning dynamics, control, generalization, or foundational theory vs. closed artificial micro-puzzles or static post-hoc archive bookkeeping), "
-            "then Gate 2 (new problem/scenario, causal paradigm shift & structural coupling with Anti-Decomposition Bias and Minimal Canonical Protection, pre-paper surprise without hindsight, cross-subfield synthesis, and net leverage over strongest B*). "
-            "Do NOT inflate pure implementation speedups or benchmark-bug cleanup over deep conceptual mechanisms.",
+            "then Gate 2 (new problem/scenario, causal paradigm shift & structural coupling with Anti-Decomposition Bias and Minimal Canonical Protection, pre-paper surprise without hindsight, cross-subfield synthesis, and net leverage over strongest same-constraint B*). "
+            "Credit genuine capability-unlocking proofs of concept despite initial cost; discount gains over mismatched foils or mild gains bought at disproportionate cost inside familiar paradigms.",
         )
     if dim == "methodology":
         return (
             "METHODOLOGY (DESIGN RIGOR)",
             "`methodology`: Rank strictly by design-time & formal soundness: (1) logical/proof closure, (2) exogenous assumption realism vs. bespoke closed-world rules, "
-            "(3) compute/memory overhead proportionality (never cascade heavy_compute single-backbone scope limits here), "
+            "(3) cost-tolerance & return proportionality (added burden's locus—compute, runtime, resources, complexity, human effort—vs. target regime tolerance; exempt non-real-time/one-off/high-assurance regimes and early capability-unlocking proofs of concept, and never cascade heavy_compute single-backbone scope limits), "
             "(4) causal mechanism parsimony (zero kitchen-sink bloat; concise mechanisms never penalized), and (5) hard-invariant & failure-boundary handling.",
         )
     if dim == "experiments":
@@ -712,7 +712,8 @@ def _v41_stage_b_rubric_text(dim: str) -> tuple[str, str]:
             "EXPERIMENTS (VALIDATION RIGOR)",
             "`experiments`: Rank strictly by evidence rigor under `evidence_paradigm` and `compute_regime` + Main-Experiment Scoping "
             "(`pure_theory` by proof closure, lower bounds, & extremal constructions; `heavy_compute` 1-seed/Single-Locus fairness; auxiliary cross-arch sweeps exempt from multi-seed/full-baseline deductions). "
-            "Reward causal `w/o` ablations and realistic frontier stress-testing (Honest-Boundary Protection) over passive static-archive counting, tiny closed sandboxes, or raw workload count.",
+            "Reward primary-metric wins over direct same-constraint external rivals, causal `w/o` ablations, realistic cost reporting, and frontier stress-testing (Honest-Boundary Protection) "
+            "over omitted cited rivals, internal-variant padding, mismatched-constraint foils, relaxed win constraints, disproportionate overhead for mild gains, passive archive counting, or tiny sandboxes—while exempting diagnostic controls, novel settings with stated limits, non-real-time/one-off/high-assurance regimes, and early capability-unlocking proofs of concept.",
         )
     if dim == "clarity":
         return (
@@ -724,13 +725,14 @@ def _v41_stage_b_rubric_text(dim: str) -> tuple[str, str]:
         return (
             "VETO RESISTANCE (KILL-SWITCH AUDIT)",
             "`veto_resistance`: Reserve bottom ranks EXCLUSIVELY for verified `contradicted` `thesis_fatal` disqualifiers (refuted core proof defeating method, data leakage, main-regime collapse to trivial baseline, irreconcilable numerical contradiction) "
-            "or moot self-manufactured closed premises vanishing under relaxation. NEVER rank missing secondary ablations (`localized_caveat`), candid Q4 stress boundaries, or `[UNOBSERVABLE]` truncation below serious frontier work.",
+            "or moot self-manufactured closed premises vanishing under relaxation; apply proportional discounts when headline claims rely on mismatched-constraint cages, relaxed win constraints after losing on primary metrics, or disproportionate overhead masked by optimistic-only reporting. "
+            "NEVER penalize valid diagnostic controls, novel-setting baselines with stated limits, non-real-time/one-off/high-assurance regimes, early capability-unlocking proofs of concept, missing secondary ablations (`localized_caveat`), candid Q4 stress boundaries, or `[UNOBSERVABLE]` truncation below serious frontier work.",
         )
     if dim == "overall":
         return (
             "OVERALL",
             "`overall` (Expected Scientific Contribution E[H * DeltaV] — Consequence-First Ceiling): Enforce priority order `novelty > methodology > experiments > clarity > veto_resistance`. "
-            "Novelty (exogenous consequence + conceptual depth + pre-paper surprise) sets the contribution ceiling; methodology and experiments determine how much of that ceiling is credibly realized. "
+            "Novelty (exogenous consequence + conceptual depth + pre-paper surprise) sets the contribution ceiling; methodology and experiments (including direct same-constraint baseline wins and scenario-matched cost-to-return, honoring diagnostic/novel/non-real-time/PoC exemptions) determine how much of that ceiling is credibly realized. "
             "NEVER sort by zero flaws first—an error-free closed micro-puzzle MUST lose to substantive breakthroughs carrying localized caveats.",
         )
     return (

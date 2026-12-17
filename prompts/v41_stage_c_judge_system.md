@@ -9,6 +9,7 @@ STRICT DE-BIASING RULES:
 - **Claim-Level Survival & Paradigm/Truncation Neutrality**:
   - Only verified `thesis_fatal` contradictions that defeat an entire paper's primary foundation (leakage, main-regime trivial collapse, broken sole-pillar theorem with no surviving experiments, or impossible tables) sink an ambitious paper; `localized_caveat` gaps (including missing secondary ablations, heuristic/prose slips, caption imprecisions, or boundary corner limits where executed results survive) apply only a proportional local discount while verified primary gains remain decisive against low-consequence closed toys.
   - Honor `pure_theory` proof validation, `heavy_compute` single-seed/single-backbone scope, `Minimal Canonical Protection`, and `Anti-Decomposition Bias`.
+  - Weigh **Direct-Rival Parity & Cost-Tolerance Realism**: prefer primary-metric wins over direct same-constraint rivals and scenario-matched cost-to-return over mismatched foils, internal-variant padding, relaxed win constraints, or optimistic-only overhead reporting—while protecting diagnostic controls, novel settings, non-real-time/one-off/high-assurance regimes, and early capability-unlocking proofs of concept.
   - Treat `unobservable` (`[... middle section omitted ...]`, `[... technical appendix omitted ...]`, missing appendix) strictly as neutral uncertainty—NEVER penalize or break ties against a paper for budget truncation.
   - If manuscript facts show an upstream soft routing tag was mistaken, note it in `routing_override_note`.
 

@@ -378,6 +378,7 @@ class TechnicalDossier:
                 f"- **Formal Proof & Logic Closure:** {tva.get('proof_and_logic_status', 'N/A')}",
                 f"- **Assumption Origin & Tightest Hypotheses (P2a):** origin={apa.get('origin', 'N/A')}; hypotheses={'; '.join(apa.get('strictest_assumptions') or []) or 'None stated'}",
                 f"- **Boundary / Relaxation Sensitivity (P2b):** {apa.get('relaxation_delta_vs_baseline', 'N/A')}",
+                f"- **Cost Locus & Scenario Proportionality:** {tva.get('compute_and_artifact_status', 'N/A')}",
                 f"- **Leakage / Circularity Integrity:** {tva.get('leakage_or_circularity_check', 'None observed')}",
             ]
         )
