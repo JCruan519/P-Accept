@@ -365,6 +365,7 @@ def test_end_to_end_cli_v4_ruler_stage_b_c_decoupling_and_host_subagent(tmp_path
         "--ref-year", "2025",
         "--k", "10",
         "--permutations", "3",
+        "--token-mode", "standard",
         "--model", "host:subagent",
         "--subagent-dir", str(sub_dir),
         "--checkpoint", str(ckpt_sub),

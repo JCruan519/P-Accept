@@ -90,7 +90,7 @@ Ask the user for:
 3. **Option C — Guided Agent Gathering (proceedings sites / DBLP / OpenReview):**
    Gather 10 accepted papers from the target venue's previous year into `./refs_<VENUE>_<PRIOR_YEAR>/*.pdf` **before** entering the offline evaluation step.
 
-> **Important:** Download/collect all reference papers in Step 1 **before** Step 2 begins. Never access the internet during Step 2.
+> **Important:** Download/collect all reference papers in Step 1 **before** Step 2 begins. Never access the internet during Step 2. When gathering `<Venue> <Year>` online in Step 1, also check and return the target year's `main_body_page_limit` tag (zero extra evaluation tokens) and pin it via `--main-page-limit <N>` (or `venue_meta.json` via `fetch-refs` / `search-peers`); `p-accept evaluate` directly rejects drafts whose main-body page count is `< main_body_page_limit - 2` before running any LLM calls.
 
 ---
 
@@ -110,7 +110,7 @@ p-accept evaluate \
   --out ./p_accept_report.pdf
 ```
 
-*(Passing `--out ./p_accept_report.pdf` or `--out ./p_accept_report.md` writes all three files: `.pdf`, `.md`, and `.json`. Pass `--lang zh` whenever the user prefers a Chinese PDF report. Only the active `v4_1` pipeline via `--pipeline v2 --prompt-version auto|v4_1` is permitted; legacy routes including `p-accept rubric`, `--pipeline v1`, `v3_full_veto`, `v4_rubric`, and `v4_ruler` are disabled. Add a second evaluator such as `--ensemble-model codex:gpt-6.2-astra` only if the user chose that backend for an ensemble. Do **not** pass shortcut/downgrade flags or `--allow-nonstandard-protocol` unless the user explicitly approves.)*
+*(Passing `--out ./p_accept_report.pdf` or `--out ./p_accept_report.md` writes all three files: `.pdf`, `.md`, and `.json`. Default `--token-mode` is `save` [core-4 dims, candidate-only C1/C2, `K=10`]; pass `--token-mode standard` for full 6-dim + diagnostic triangle or `--token-mode min` for `K=6`. Pass `--lang zh` whenever the user prefers a Chinese PDF report. Only the active `v4_1` pipeline via `--pipeline v2 --prompt-version auto|v4_1` is permitted; legacy routes including `p-accept rubric`, `--pipeline v1`, `v3_full_veto`, `v4_rubric`, and `v4_ruler` are disabled. Add a second evaluator such as `--ensemble-model codex:gpt-6.2-astra` only if the user chose that backend for an ensemble. Do **not** pass shortcut/downgrade flags or `--allow-nonstandard-protocol` unless the user explicitly approves.)*
 
 **If `p-accept evaluate` runs in `host-subagent` mode (exit code `3`):**
 1. Never evaluate directly inside the main chat session, and **never** expose candidate filenames, `refs_dir` paths, reference titles, or `sealed_manifest.json` to any subagent.

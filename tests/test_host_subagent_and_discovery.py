@@ -314,6 +314,8 @@ def test_host_subagent_end_to_end_zero_leak_and_stage2(tmp_path: Path, monkeypat
         "10",
         "--permutations",
         "3",
+        "--token-mode",
+        "standard",
         "--subagent-dir",
         str(subagent_dir),
         "--no-cache",  # Also verifies CheckpointStore auto-bridge works even with --no-cache

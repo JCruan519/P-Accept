@@ -90,6 +90,7 @@ from p_accept.ranking import (
     DIMENSIONS,
     DIMENSIONS_V2,
     V41_CORE_DIMENSIONS,
+    ComparativeRankResult,
     DirectPairwiseResult,
     aggregate_pairwise_results,
     aggregate_rank_results,
@@ -100,6 +101,7 @@ from p_accept.ranking import (
     should_escalate_v41_stage_c,
 )
 from p_accept.protocol import (
+    DEFAULT_TOKEN_MODE,
     MIN_MODE_K,
     MIN_PEER_PAGES,
     PoolAuditResult,
@@ -135,32 +137,95 @@ DEFAULT_WEIGHTS_V41_PW_JSON = bundled_path("configs", "calibration_weights_v41_p
 DEFAULT_WEIGHTS_JSON = DEFAULT_WEIGHTS_V41_LW_JSON
 
 
-def lookup_venue_params(
+def _lookup_venue_entry(
     venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML
-) -> tuple[float, float | None, float | None]:
-    """Resolve (accept_rate pi_v, noise_ratio_v, n_reviewers) from configs/venues.yaml."""
+) -> tuple[str | None, dict[str, Any], dict[str, Any]]:
+    """Resolve canonical venue name, venue dict, and optional year override dict."""
     if not venues_yaml.exists():
-        return 0.25, None, None
+        return None, {}, {}
     cfg = yaml.safe_load(venues_yaml.read_text(encoding="utf-8")) or {}
     venues = cfg.get("venues") or {}
     key_map = {k.lower(): k for k in venues}
     canon = key_map.get(venue.strip().lower())
     if not canon:
+        return None, {}, {}
+    vinfo = venues[canon] if isinstance(venues[canon], dict) else {}
+    yinfo: dict[str, Any] = {}
+    if year is not None and isinstance(vinfo.get("by_year"), dict):
+        raw_y = vinfo["by_year"].get(year) or vinfo["by_year"].get(str(year))
+        if isinstance(raw_y, dict):
+            yinfo = raw_y
+    return canon, vinfo, yinfo
+
+
+def lookup_venue_params(
+    venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML
+) -> tuple[float, float | None, float | None]:
+    """Resolve (accept_rate pi_v, noise_ratio_v, n_reviewers) from configs/venues.yaml."""
+    canon, vinfo, yinfo = _lookup_venue_entry(venue, year=year, venues_yaml=venues_yaml)
+    if not canon:
         return 0.25, None, None
-    vinfo = venues[canon]
     pi_v = float(vinfo.get("default_accept_rate", 0.25))
     noise_v = float(vinfo["noise_ratio_v"]) if "noise_ratio_v" in vinfo else None
     n_rev = float(vinfo["n_reviewers"]) if "n_reviewers" in vinfo else None
-    if year is not None and isinstance(vinfo.get("by_year"), dict):
-        yinfo = vinfo["by_year"].get(year) or vinfo["by_year"].get(str(year))
-        if isinstance(yinfo, dict):
-            if "accept_rate" in yinfo:
-                pi_v = float(yinfo["accept_rate"])
-            if "noise_ratio_v" in yinfo:
-                noise_v = float(yinfo["noise_ratio_v"])
-            if "n_reviewers" in yinfo:
-                n_rev = float(yinfo["n_reviewers"])
+    if "accept_rate" in yinfo:
+        pi_v = float(yinfo["accept_rate"])
+    if "noise_ratio_v" in yinfo:
+        noise_v = float(yinfo["noise_ratio_v"])
+    if "n_reviewers" in yinfo:
+        n_rev = float(yinfo["n_reviewers"])
     return pi_v, noise_v, n_rev
+
+
+def lookup_venue_page_limit(
+    venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML
+) -> int | None:
+    """Resolve main-body page limit for target venue/year from configs/venues.yaml."""
+    canon, vinfo, yinfo = _lookup_venue_entry(venue, year=year, venues_yaml=venues_yaml)
+    if not canon:
+        return None
+    raw = yinfo.get("main_body_page_limit", vinfo.get("main_body_page_limit"))
+    return int(raw) if raw is not None else None
+
+
+_VENUE_META_SIDECAR = "venue_meta.json"
+
+
+def _pin_venue_page_limit(directory: Path, venue: str, year: int | None, limit: int) -> None:
+    """Persist the resolved target venue/year main-body page limit tag in a ref directory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    meta_path = directory / _VENUE_META_SIDECAR
+    meta: dict[str, Any] = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (OSError, ValueError):
+            pass
+    meta.update(
+        {
+            "venue": normalize_venue_name(venue),
+            "year": int(year) if year is not None else None,
+            "main_body_page_limit": int(limit),
+        }
+    )
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
+def _read_pinned_venue_page_limit(directory: Path | None) -> int | None:
+    """Read a pinned main-body page limit tag from refs_dir/venue_meta.json if present."""
+    if directory is None:
+        return None
+    meta_path = directory / _VENUE_META_SIDECAR
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    raw = data.get("main_body_page_limit") if isinstance(data, dict) else None
+    return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
 
 
 def lookup_venue_accept_rate(venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML) -> float:
@@ -232,10 +297,14 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
     if preset is not None and matches and args.download_dir is not None:
         result = download_preset_peers(preset, matches, k=args.k, cache_dir=args.download_dir)
         paths = result["pdf_paths"]
+    page_limit = getattr(args, "main_page_limit", None) or lookup_venue_page_limit(args.venue, year=args.year)
+    if page_limit is not None and args.download_dir is not None:
+        _pin_venue_page_limit(args.download_dir, args.venue, args.year, page_limit)
 
     if args.json:
         print(json.dumps({
-            "preset": preset, "matches": matches, "pdf_paths": [str(pdf) for pdf in paths],
+            "preset": preset, "main_body_page_limit": page_limit,
+            "matches": matches, "pdf_paths": [str(pdf) for pdf in paths],
         }, ensure_ascii=False, indent=2))
     elif preset is None:
         print(f"No preset catalog found for {args.venue}.")
@@ -253,11 +322,17 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
             print(f"Downloaded or reused {len(paths)} PDF(s)")
             for pdf in paths:
                 print(pdf)
+        if page_limit is not None:
+            print(f"[Step 1] Venue main_body_page_limit={page_limit} ({args.venue}{f' {args.year}' if args.year else ''})")
     return 0
 
 
 def cmd_fetch_refs(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir)
+    page_limit = getattr(args, "main_page_limit", None) or lookup_venue_page_limit(args.venue, year=args.year)
+    if page_limit is not None:
+        _pin_venue_page_limit(out_dir, args.venue, args.year, page_limit)
+        print(f"[Step 1] Pinned venue tag: main_body_page_limit={page_limit}")
     if args.source == "auto":
         saved = fetch_venue_references(
             venue=args.venue,
@@ -508,7 +583,7 @@ def _run_blind_cohort_pipeline(
     strict_pairwise: bool = True,
     post_stage_b_sanity: dict[str, Any] | None = None,
     codex_reasoning_effort: str | None = None,
-    token_mode: str = "standard",
+    token_mode: str = DEFAULT_TOKEN_MODE,
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
     """Run blind Stage A + Stage B + Stage C over (candidate + K reference peers)."""
     import secrets as _secrets
@@ -780,7 +855,7 @@ def _run_stage2_oral_cohort(
         return {"status": "disabled"}
 
     raw_oral_k = getattr(args, "oral_k", None)
-    token_mode = normalize_token_mode(getattr(args, "token_mode", "standard"))
+    token_mode = normalize_token_mode(getattr(args, "token_mode", DEFAULT_TOKEN_MODE))
     default_oral_k = default_k_for_token_mode(token_mode, standard_k=ORAL_K)
     oral_k = max(3, int(raw_oral_k) if (raw_oral_k is not None and int(raw_oral_k) > 0) else default_oral_k)
     award_quota = max(0, int(getattr(args, "oral_awards", AWARD_QUOTA) if getattr(args, "oral_awards", None) is not None else AWARD_QUOTA))
@@ -1230,7 +1305,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     workers = max(1, int(getattr(args, "workers", 6)))
 
     try:
-        token_mode = normalize_token_mode(getattr(args, "token_mode", "standard"))
+        token_mode = normalize_token_mode(getattr(args, "token_mode", DEFAULT_TOKEN_MODE))
     except ValueError as exc:
         print(f"Invalid {exc}.", file=sys.stderr)
         return 2
@@ -1243,6 +1318,25 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     ref_selection = getattr(args, "ref_selection", "topic_matched")
     prior_yr = int(getattr(args, "ref_year", None) or ((args.year - 1) if args.year else 2025))
     required_k = max(min_k_req, eff_k) if not override_reason else max(3, eff_k)
+
+    explicit_limit = getattr(args, "main_page_limit", None)
+    refs_dir_hint = Path(args.refs_dir) if args.refs_dir else None
+    pinned_limit = explicit_limit or _read_pinned_venue_page_limit(refs_dir_hint)
+    if pinned_limit is None and not args.refs_dir:
+        pinned_limit = lookup_venue_page_limit(args.venue, year=args.year)
+    cand_main_pages = cand.metadata.get("main_body_pages") if cand_path.suffix.lower() == ".pdf" else None
+    if pinned_limit is not None and cand_main_pages is not None and int(cand_main_pages) < int(pinned_limit) - 2:
+        return _emit_page_limit_reject(
+            args=args,
+            cand=cand,
+            cand_path=cand_path,
+            cand_main_pages=int(cand_main_pages),
+            main_page_limit=int(pinned_limit),
+            prior_yr=prior_yr,
+            ref_selection=ref_selection,
+            prompt_ver=prompt_ver,
+            token_mode=token_mode,
+        )
 
     auto_fetched = False
     if args.refs_dir:
@@ -1268,6 +1362,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             candidate_title=cand.title,
             seed=args.seed,
         )
+        if pinned_limit is not None:
+            _pin_venue_page_limit(refs_dir, args.venue, args.year, pinned_limit)
 
     pool_audit = _load_stage1_pool(
         cand, refs_dir, venue=args.venue, k=max(0, eff_k), ref_selection=ref_selection,
@@ -1568,13 +1664,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         protocol_audit=protocol_receipt,
         oral_comparison=oral_comparison,
     )
-    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
-    out_raw.parent.mkdir(parents=True, exist_ok=True)
-    md_out = out_raw.with_suffix(".md") if out_raw.suffix.lower() in {".pdf", ".json"} else out_raw
-    json_out = md_out.with_suffix(".json")
-    pdf_out = out_raw if out_raw.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
-
-    md_out.write_text(report_md, encoding="utf-8")
     payload: dict[str, Any] = {
         "candidate": str(cand_path),
         "candidate_title": display_title,
@@ -1598,6 +1687,24 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         payload["pairwise"] = pairwise_res.to_dict()
     if len(per_model_results) > 1:
         payload["ensemble_rankings"] = [r.to_dict() for _, _, r in per_model_results]
+    return _write_evaluation_outputs(args=args, cand_path=cand_path, report_md=report_md, payload=payload)
+
+
+def _write_evaluation_outputs(
+    *,
+    args: argparse.Namespace,
+    cand_path: Path,
+    report_md: str,
+    payload: dict[str, Any],
+) -> int:
+    """Write Markdown, JSON, and optional Dashboard PDF outputs for an evaluation result."""
+    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
+    out_raw.parent.mkdir(parents=True, exist_ok=True)
+    md_out = out_raw.with_suffix(".md") if out_raw.suffix.lower() in {".pdf", ".json"} else out_raw
+    json_out = md_out.with_suffix(".json")
+    pdf_out = out_raw if out_raw.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
+
+    md_out.write_text(report_md, encoding="utf-8")
     json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     saved_msg = f"Saved report to {md_out} and JSON to {json_out}"
@@ -1610,6 +1717,113 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     print(saved_msg)
     print("\n" + report_md)
     return 0
+
+
+def _emit_page_limit_reject(
+    *,
+    args: argparse.Namespace,
+    cand: RawPaper,
+    cand_path: Path,
+    cand_main_pages: int,
+    main_page_limit: int,
+    prior_yr: int,
+    ref_selection: str,
+    prompt_ver: str,
+    token_mode: str,
+) -> int:
+    """Directly reject manuscripts whose main body is more than 2 pages below the venue limit (0 LLM tokens)."""
+    yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year)
+    pi_v = float(args.accept_rate) if getattr(args, "accept_rate", None) is not None else yaml_pi
+    display_title = cand.title.strip() if (cand.title and cand.title.strip()) else cand_path.name
+    reason = (
+        f"Main-body page count ({cand_main_pages}) is below threshold {main_page_limit - 2} "
+        f"(venue main_body_page_limit={main_page_limit} for {args.venue}"
+        f"{f' {args.year}' if args.year else ''})."
+    )
+    print(f"[Page Limit Gate] Direct Reject (0 LLM tokens): {reason}")
+    reject_pos = classify_positioning(
+        0.005,
+        pi_v,
+        fatal_flaw_severity="fatal",
+        champion_strength="none",
+        p_single_shot=0.005,
+        venue_noise_ratio=noise_v,
+        venue_n_reviewers=n_rev,
+    )
+    cal_pred: dict[str, Any] = {
+        "p_accept": 0.005,
+        "ci_low": 0.005,
+        "ci_high": 0.005,
+        "p_oracle": 0.005,
+        "oracle_ci_low": 0.005,
+        "oracle_ci_high": 0.005,
+        "p_single_shot": 0.005,
+        "single_shot_ci_low": 0.005,
+        "single_shot_ci_high": 0.005,
+        "venue_accept_rate": pi_v,
+        "positioning": reject_pos,
+        "bayes_decision": "Reject",
+        "page_limit_rejected": True,
+        "main_body_pages": cand_main_pages,
+        "main_body_page_limit": main_page_limit,
+    }
+    primary_rank = ComparativeRankResult(
+        candidate_key=cand.paper_id,
+        model="rule:page_limit_gate",
+        k_refs=0,
+        n_permutations=0,
+        dim_percentiles={},
+        dim_mean_ranks={},
+        borda_mean=0.0,
+        candidate_rationales=[reason],
+    )
+    report_dossier: dict[str, Any] = {
+        "paper_core_claim": (cand.abstract[:300].strip() if cand.abstract else reason),
+        "fatal_flaw_severity": "fatal",
+        "fatal_flaw_reason": reason,
+        "key_strengths": [],
+        "key_weaknesses_and_gaps": [reason],
+        "champion_strength": "none",
+        "champion_reason": "Rejected by pre-evaluation main-body page limit gate.",
+    }
+    protocol_receipt: dict[str, Any] = {
+        "status_label": "PAGE LIMIT REJECT",
+        "compliant": True,
+        "k_refs": 0,
+        "permutations": 0,
+        "ref_selection": ref_selection,
+        "offline_isolation_mode": "hard_sandbox",
+        "main_body_pages": cand_main_pages,
+        "main_body_page_limit": main_page_limit,
+        "references": [],
+    }
+    report_md = format_report_markdown(
+        display_title,
+        args.venue,
+        primary_rank,
+        cal_pred,
+        report_dossier,
+        venue_noise_info=(noise_v, n_rev),
+        protocol_audit=protocol_receipt,
+    )
+    payload: dict[str, Any] = {
+        "candidate": str(cand_path),
+        "candidate_title": display_title,
+        "venue": args.venue,
+        "year": args.year,
+        "ref_year": prior_yr,
+        "pipeline": "v2",
+        "prompt_version": prompt_ver,
+        "token_mode": token_mode,
+        "venue_noise_info": {"noise_ratio_v": noise_v, "n_reviewers": n_rev},
+        "protocol_audit": protocol_receipt,
+        "reference_pool": [],
+        "calibration": cal_pred,
+        "ranking": primary_rank.to_dict(),
+        "dossier": report_dossier,
+        "oral_comparison": None,
+    }
+    return _write_evaluation_outputs(args=args, cand_path=cand_path, report_md=report_md, payload=payload)
 
 
 def _is_host_subagent_spec(spec: str) -> bool:
@@ -1776,7 +1990,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         year=year,
         accept_rate=None,
         k=10,
-        token_mode="standard",
+        token_mode=DEFAULT_TOKEN_MODE,
         permutations=3,
         model=model,
         codex_reasoning_effort=None,
@@ -1868,6 +2082,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--download-dir", type=Path, help="Download verified PDFs into this directory")
     p_search.add_argument("--k", type=int, default=10, help="Maximum number of PDFs to download")
     p_search.add_argument("--oral-only", action="store_true", help="Restrict matches to tagged Oral / Award papers")
+    p_search.add_argument("--main-page-limit", type=int, default=None, help="Optional target-year main-body page limit tag to pin into --download-dir")
     p_search.add_argument("--json", action="store_true", help="Print JSON")
     p_search.set_defaults(func=cmd_search_peers)
 
@@ -1878,6 +2093,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--source", choices=["auto", "openalex", "arxiv", "local"], default="auto")
     p_fetch.add_argument("--local-dir", help="Local directory of PDFs when --source local")
     p_fetch.add_argument("--topic", default="", help="Optional topic keyword filter for arXiv")
+    p_fetch.add_argument("--main-page-limit", type=int, default=None, help="Optional target-year main-body page limit tag to pin into --out-dir")
     p_fetch.add_argument("--out-dir", required=True, help="Output folder for reference PDFs")
     p_fetch.set_defaults(func=cmd_fetch_refs)
 
@@ -1903,13 +2119,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--ref-selection", choices=["topic_matched", "random"], default="topic_matched", help="Peer selection strategy: topic_matched (same subfield, default) or random (venue-wide)")
     p_eval.add_argument("--venue", required=True, help="Target venue name (e.g., ICLR, NeurIPS, ICML, CVPR, ISCA, or any custom venue)")
     p_eval.add_argument("--year", type=int, default=None, help="Optional target venue year")
+    p_eval.add_argument("--main-page-limit", type=int, default=None, help="Pinned target-year main-body page limit from Step 1; rejects main bodies with < limit - 2 pages at 0 LLM tokens")
     p_eval.add_argument("--accept-rate", type=_accept_rate, default=None, help="Override historical acceptance rate pi_v in (0,1)")
     p_eval.add_argument("--k", type=int, default=None, help=f"Reference pool size K (default: {STANDARD_MIN_K}, or {MIN_MODE_K} under --token-mode min)")
     p_eval.add_argument(
         "--token-mode",
         choices=list(TOKEN_MODES),
-        default="standard",
-        help="Token budget mode: standard (full 6-dim, 4-paper C1/C2, triangle, K=10), save (core 4-dim M=3, candidate-only C1/C2, no triangle, K=10), or min (save + K=6)",
+        default=DEFAULT_TOKEN_MODE,
+        help="Token budget mode: save (default; core 4-dim M=3, candidate-only C1/C2, no triangle, K=10), standard (full 6-dim, 4-paper C1/C2, triangle, K=10), or min (save + K=6)",
     )
     p_eval.add_argument("--permutations", type=int, default=3, help="Number of blind permutations M (default: 3)")
     p_eval.add_argument(

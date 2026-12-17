@@ -76,7 +76,7 @@ Return ONLY a single valid JSON object with these exact keys:
   {
    "claim_in_abstract": "Concrete headline claim made in title/abstract",
    "supported_scope": "Exact scope substantiated in visible results/proofs",
-   "gap_evidence": "Specific mismatch or 'None observed'",
+   "gap_evidence": "Specific scope or core-claim bottleneck-closure mismatch (surrogate slice vs. headline claim) or 'None observed'",
    "status": "<'supported' | 'contradicted' | 'unsupported' | 'unobservable' | 'scope_limited'>"
   }
  ],

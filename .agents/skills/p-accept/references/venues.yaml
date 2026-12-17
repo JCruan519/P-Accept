@@ -6,6 +6,7 @@ venues:
     full_name: "International Conference on Learning Representations"
     domain: "machine_learning"
     open_review: true
+    main_body_page_limit: 9
     default_accept_rate: 0.317
     noise_ratio_v: 3.15
     n_reviewers: 3.7
@@ -19,6 +20,7 @@ venues:
     full_name: "Conference on Neural Information Processing Systems"
     domain: "machine_learning"
     open_review: true
+    main_body_page_limit: 9
     default_accept_rate: 0.258
     noise_ratio_v: 2.85
     n_reviewers: 3.5
@@ -28,6 +30,7 @@ venues:
     full_name: "International Conference on Machine Learning"
     domain: "machine_learning"
     open_review: true
+    main_body_page_limit: 8
     default_accept_rate: 0.269
     noise_ratio_v: 2.85
     n_reviewers: 3.5
@@ -37,6 +40,7 @@ venues:
     full_name: "International Symposium on Computer Architecture"
     domain: "computer_architecture"
     open_review: false
+    main_body_page_limit: 11
     default_accept_rate: 0.200
     noise_ratio_v: 2.00
     n_reviewers: 5.0
@@ -48,6 +52,7 @@ venues:
     full_name: "Architectural Support for Programming Languages and Operating Systems"
     domain: "computer_architecture"
     open_review: false
+    main_body_page_limit: 11
     default_accept_rate: 0.210
     noise_ratio_v: 2.00
     n_reviewers: 5.0
@@ -59,6 +64,7 @@ venues:
     full_name: "IEEE/ACM International Symposium on Microarchitecture"
     domain: "computer_architecture"
     open_review: false
+    main_body_page_limit: 11
     default_accept_rate: 0.210
     noise_ratio_v: 2.00
     n_reviewers: 5.0
@@ -69,6 +75,7 @@ venues:
     full_name: "IEEE International Symposium on High-Performance Computer Architecture"
     domain: "computer_architecture"
     open_review: false
+    main_body_page_limit: 11
     default_accept_rate: 0.210
     noise_ratio_v: 2.00
     n_reviewers: 5.0
@@ -79,31 +86,37 @@ venues:
     full_name: "IEEE/CVF Conference on Computer Vision and Pattern Recognition"
     domain: "computer_vision"
     open_review: false
+    main_body_page_limit: 8
     default_accept_rate: 0.225
   ACL:
     full_name: "Annual Meeting of the Association for Computational Linguistics"
     domain: "nlp"
     open_review: false
+    main_body_page_limit: 8
     default_accept_rate: 0.215
   SIGMOD:
     full_name: "ACM SIGMOD International Conference on Management of Data"
     domain: "systems_databases"
     open_review: false
+    main_body_page_limit: 12
     default_accept_rate: 0.200
   OSDI:
     full_name: "USENIX Symposium on Operating Systems Design and Implementation"
     domain: "systems"
     open_review: false
+    main_body_page_limit: 12
     default_accept_rate: 0.175
   SOSP:
     full_name: "ACM Symposium on Operating Systems Principles"
     domain: "systems"
     open_review: false
+    main_body_page_limit: 12
     default_accept_rate: 0.170
   DAC:
     full_name: "ACM/IEEE Design Automation Conference"
     domain: "eda_hardware"
     open_review: false
+    main_body_page_limit: 6
     default_accept_rate: 0.230
     noise_ratio_v: 2.35
     n_reviewers: 4.0
@@ -114,6 +127,7 @@ venues:
     full_name: "Asia and South Pacific Design Automation Conference"
     domain: "eda_hardware"
     open_review: false
+    main_body_page_limit: 6
     default_accept_rate: 0.290
     noise_ratio_v: 2.45
     n_reviewers: 4.0
@@ -121,6 +135,7 @@ venues:
     full_name: "Design, Automation and Test in Europe"
     domain: "eda_hardware"
     open_review: false
+    main_body_page_limit: 6
     default_accept_rate: 0.250
     noise_ratio_v: 2.40
     n_reviewers: 4.0
@@ -128,6 +143,7 @@ venues:
     full_name: "IEEE/ACM International Conference on Computer-Aided Design"
     domain: "eda_hardware"
     open_review: false
+    main_body_page_limit: 8
     default_accept_rate: 0.235
     noise_ratio_v: 2.30
     n_reviewers: 4.0
@@ -142,6 +158,7 @@ venues:
     full_name: "ACM Conference on Computer and Communications Security"
     domain: "security"
     open_review: false
+    main_body_page_limit: 12
     default_accept_rate: 0.190
     noise_ratio_v: 2.20
     n_reviewers: 4.5
@@ -149,6 +166,7 @@ venues:
     full_name: "International Conference on Medical Image Computing and Computer-Assisted Intervention"
     domain: "medical_imaging"
     open_review: false
+    main_body_page_limit: 8
     default_accept_rate: 0.265
     noise_ratio_v: 2.60  # Interim estimate aligned with 3-reviewer vision/HCI venues
     n_reviewers: 3.0

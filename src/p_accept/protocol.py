@@ -23,6 +23,7 @@ STANDARD_MIN_K = 10
 MIN_MODE_K = 6
 STANDARD_MIN_PERMUTATIONS = 3
 TOKEN_MODES: tuple[str, ...] = ("standard", "save", "min")
+DEFAULT_TOKEN_MODE: str = "save"
 STANDARD_PIPELINE = "v2"
 STANDARD_REF_SELECTION = "topic_matched"
 MIN_PEER_PAGES = 4
@@ -40,7 +41,7 @@ PEER_SOURCE_LABELS = {
 def normalize_token_mode(token_mode: str | None) -> str:
     """Normalize `--token-mode` to one of TOKEN_MODES (raises ValueError on unknown/blank)."""
     if token_mode is None:
-        return "standard"
+        return DEFAULT_TOKEN_MODE
     norm = str(token_mode).strip().lower()
     if norm not in TOKEN_MODES:
         raise ValueError(f"--token-mode {token_mode!r} must be one of {TOKEN_MODES}")
@@ -100,10 +101,10 @@ def validate_protocol_args(args: Any) -> list[str]:
             f"--ref-year {int(ref_yr)} > --year {int(target_yr)} (future reference cohort violates historical temporal isolation)"
         )
     try:
-        token_mode = normalize_token_mode(getattr(args, "token_mode", "standard"))
+        token_mode = normalize_token_mode(getattr(args, "token_mode", DEFAULT_TOKEN_MODE))
     except ValueError as exc:
         deviations.append(str(exc))
-        token_mode = "standard"
+        token_mode = DEFAULT_TOKEN_MODE
     raw_k = getattr(args, "k", None)
     min_k_req = default_k_for_token_mode(token_mode)
     k_val = int(raw_k) if raw_k is not None else min_k_req
@@ -386,7 +387,7 @@ def build_protocol_receipt(
     prior_protocol_tier: str = "closed_book",
     prior_snapshot_id: str | None = None,
     prior_cutoff_ts: int | None = None,
-    token_mode: str = "standard",
+    token_mode: str = DEFAULT_TOKEN_MODE,
 ) -> dict[str, Any]:
     """Build a tamper-visible Protocol Compliance Receipt embedded in JSON/MD/PDF reports."""
     norm_token_mode = normalize_token_mode(token_mode)

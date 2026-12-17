@@ -118,6 +118,7 @@ _TERMINAL_SECTION_RE = re.compile(
     r"author\s+contributions?|"
     r"competing\s+interests?|"
     r"ethics\s+statement|"
+    r"impact\s+statement|"
     r"reproducibility\s+statement|"
     r"broader\s+impact|"
     r"artifact\s+appendix|"
@@ -257,12 +258,8 @@ def _margin_number_lines(page: pymupdf.Page) -> dict[tuple[int, int], pymupdf.Re
     }
 
 
-def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -> tuple[str, list[str], str]:
-    """Extract PDF text using PyMuPDF block geometry, stripping running headers/footers.
-
-    Returns:
-        (cleaned_text, detected_metadata_authors, detected_metadata_title)
-    """
+def _extract_cleaned_pages(pdf_path: str | Path, max_pages: int = 20) -> tuple[list[str], list[str], str]:
+    """Extract per-page geometry-cleaned PDF text alongside metadata title and authors."""
     doc = pymupdf.open(str(pdf_path))
     meta_title, meta_authors = _detect_pdf_title_and_authors(doc)
 
@@ -391,10 +388,37 @@ def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -
         if cleaned_blocks:
             out_pages.append("\n\n".join(cleaned_blocks))
 
+    return out_pages, meta_authors, meta_title
+
+
+def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -> tuple[str, list[str], str]:
+    """Extract PDF text using PyMuPDF block geometry, stripping running headers/footers.
+
+    Returns:
+        (cleaned_text, detected_metadata_authors, detected_metadata_title)
+    """
+    out_pages, meta_authors, meta_title = _extract_cleaned_pages(pdf_path, max_pages=max_pages)
     full_text = "\n\n".join(out_pages)
     # Rejoin hyphenated line breaks from two-column PDFs (e.g., "architec-\nture" -> "architecture")
     full_text = re.sub(r"([A-Za-z])-\n([a-z])", r"\1\2", full_text)
     return full_text, meta_authors, meta_title
+
+
+def count_main_body_pages_from_pages(out_pages: list[str]) -> int:
+    """Count PDF pages containing substantive main body before References/Appendix."""
+    if not out_pages:
+        return 0
+    joined = "\n\n".join(out_pages)
+    main_body, _, _ = split_body_and_technical_appendix(joined)
+    main_end = len(main_body)
+    offset = 0
+    last_page = 1
+    for idx, page_txt in enumerate(out_pages, start=1):
+        page_end = offset + len(page_txt)
+        if main_end >= page_end or (main_end - offset >= 80):
+            last_page = idx
+        offset = page_end + 2
+    return last_page
 
 
 def _looks_like_banner_or_venue(text: str) -> bool:
@@ -522,6 +546,7 @@ _NON_TECHNICAL_TERMINAL_PREFIXES = (
     "author contribution",
     "competing interest",
     "ethics statement",
+    "impact statement",
     "broader impact",
     "reproducibility statement",
     "artifact appendix",
@@ -977,7 +1002,9 @@ def blind_pdf_file(
 ) -> RawPaper:
     """Load a PDF file via geometry-aware extraction into a RawPaper ready for blinding."""
     p = Path(pdf_path)
-    raw_text, meta_authors, meta_title = extract_pdf_text_geometry_clean(p)
+    out_pages, meta_authors, meta_title = _extract_cleaned_pages(p)
+    raw_text = re.sub(r"([A-Za-z])-\n([a-z])", r"\1\2", "\n\n".join(out_pages))
+    main_body_pages = count_main_body_pages_from_pages(out_pages)
     all_authors = list(authors or []) + meta_authors
     return RawPaper(
         paper_id=paper_id or p.stem,
@@ -988,6 +1015,7 @@ def blind_pdf_file(
         venue=venue,
         year=year,
         label=label,
+        metadata={"main_body_pages": main_body_pages},
     )
 
 

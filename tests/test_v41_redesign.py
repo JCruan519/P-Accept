@@ -380,7 +380,7 @@ def test_v41_cli_e2e_triggered_isolated_c_mock(tmp_path: Path, monkeypatch) -> N
     mock_argv = [
         "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
         "--venue", "ICLR", "--year", "2026", "--ref-year", "2025", "--k", "10", "--permutations", "3",
-        "--prompt-version", "v4_1", "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out_mock),
+        "--token-mode", "standard", "--prompt-version", "v4_1", "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out_mock),
     ]
     assert cli_mod.cmd_evaluate(parser.parse_args(mock_argv)) == 0
     mock_payload = json.loads(out_mock.with_suffix(".json").read_text(encoding="utf-8"))
@@ -406,7 +406,7 @@ def test_v41_cli_e2e_host_subagent_conflict_escalation(tmp_path: Path) -> None:
     sub_argv = [
         "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
         "--venue", "ICLR", "--year", "2026", "--ref-year", "2025", "--k", "10", "--permutations", "3",
-        "--prompt-version", "v4_1", "--model", "host:subagent",
+        "--token-mode", "standard", "--prompt-version", "v4_1", "--model", "host:subagent",
         "--subagent-dir", str(sub_dir), "--checkpoint", str(ckpt_sub), "--no-pdf", "--out", str(out_sub),
     ]
 
@@ -866,7 +866,7 @@ def test_v41_stratified_anchors_exact_ci_and_pre_escalation_skip(tmp_path: Path,
         parser.parse_args([
             "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
             "--venue", "ICML", "--year", "2026", "--ref-year", "2025", "--k", "10", "--permutations", "3",
-            "--prompt-version", "v4_1", "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out),
+            "--token-mode", "standard", "--prompt-version", "v4_1", "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out),
         ])
     ) == 0
     # 3 anchors * 2 directions + 1*2 diagnostic triangle = 8 isolated Judge calls (NO 6 redundant pre-escalation calls)
@@ -1221,7 +1221,7 @@ def test_v41_cli_always_runs_full_3step_stage_c_even_without_conflict(tmp_path: 
         parser.parse_args([
             "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
             "--venue", "ICML", "--year", "2026", "--ref-year", "2025", "--k", "10", "--permutations", "3",
-            "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out),
+            "--token-mode", "standard", "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out),
         ])
     ) == 0
     payload = json.loads(out.with_suffix(".json").read_text(encoding="utf-8"))
@@ -1667,6 +1667,7 @@ def test_v41_protocol_receipt_token_modes_and_oral_k_fallback(tmp_path: Path, mo
         noise_scaling=True, blinding_audit_passed=True, token_mode="save",
     )
     assert save_rcpt["compliant"] is True
+    assert cli_mod.build_parser().parse_args(["evaluate", "--candidate", "a.pdf", "--venue", "ICML"]).token_mode == "save"
     assert "Save Mode" in build_report_html({**payload_base, "protocol_audit": save_rcpt}, lang="en")
     min_k10_rcpt = build_protocol_receipt(
         deviations=[], override_reason=None, k_refs=10, permutations=3, pipeline="v2",
@@ -1774,3 +1775,80 @@ def test_v41_explicit_unique_charge_ids() -> None:
         validate_v41_defender_payload({
             "resolutions": [{"verification_status": "supported", "impact": "none", "evidence_span": "Sec 1", "affected_claims": ["C1"], "resolution_note": "ok"}]
         })
+
+
+def test_step1_page_limit_pinning_and_direct_reject(tmp_path: Path, monkeypatch) -> None:
+    """Step 1 pins main_body_page_limit into venue_meta.json and rejects < limit - 2 at 0 LLM tokens."""
+    from p_accept.blind import count_main_body_pages_from_pages
+
+    # Build a 7-page PDF with 4 pages of main body, Impact Statement + References at p.4 bottom, and p.6-7 Appendix
+    short_main_pdf = tmp_path / "short_main_7p.pdf"
+    doc = pymupdf.open()
+    page_texts = [
+        "1. Introduction\n" + ("Main body argument and theorem setup. " * 25),
+        "2. Theory\n" + ("Theorem derivation details and proof steps. " * 25),
+        "3. Algorithm\n" + ("Adaptive procedure and convergence analysis. " * 25),
+        "4. Experiments\n" + ("Single dataset table and results. " * 18) + "\nImpact Statement\nBrief statement.\nReferences\n[1] Doe 2020.",
+        "[2] Smith 2021.\n[3] Lee 2022.",
+        "Appendix A\nAdditional proofs and tables.",
+        "Appendix B\nHyperparameters and seeds.",
+    ]
+    for txt in page_texts:
+        pg = doc.new_page()
+        pg.insert_textbox(pymupdf.Rect(72, 72, 540, 720), txt)
+    doc.save(str(short_main_pdf))
+    doc.close()
+
+    cand_raw = blind_pdf_file(short_main_pdf, paper_id="SHORT4P")
+    assert cand_raw.metadata["main_body_pages"] == 4
+    assert count_main_body_pages_from_pages(page_texts) == 4
+    assert cli_mod.lookup_venue_page_limit("ICML", year=2026) == 8
+
+    # Step 1 local fetch-refs pins venue_meta.json (0 LLM tokens)
+    src_refs = tmp_path / "src_refs"
+    src_refs.mkdir()
+    for i in range(10):
+        _make_v41_pdf(src_refs / f"peer_{i:02d}.pdf", f"Peer {i}\nPEER_TOK_{i:02d} sampled ranks.", n_pages=8)
+    refs_dir = tmp_path / "refs_icml"
+    parser = cli_mod.build_parser()
+    assert cli_mod.cmd_fetch_refs(
+        parser.parse_args(["fetch-refs", "--venue", "ICML", "--year", "2026", "--source", "local", "--local-dir", str(src_refs), "--out-dir", str(refs_dir)])
+    ) == 0
+    assert (refs_dir / "venue_meta.json").is_file()
+    assert json.loads((refs_dir / "venue_meta.json").read_text(encoding="utf-8"))["main_body_page_limit"] == 8
+
+    # Direct reject BEFORE Stage A/B/C: create_evaluator must NEVER be called
+    def _fail_if_called(*_a, **_kw):
+        raise AssertionError("Evaluator must not be called when main_body_pages < limit - 2")
+
+    monkeypatch.setattr(cli_mod, "create_evaluator", _fail_if_called)
+    out_rej = tmp_path / "short_reject.md"
+    assert cli_mod.cmd_evaluate(
+        parser.parse_args([
+            "evaluate", "--candidate", str(short_main_pdf), "--refs-dir", str(refs_dir),
+            "--venue", "ICML", "--year", "2026", "--no-pdf", "--out", str(out_rej),
+        ])
+    ) == 0
+    rej_payload = json.loads(out_rej.with_suffix(".json").read_text(encoding="utf-8"))
+    assert rej_payload["calibration"]["positioning"]["tier_key"] == "reject"
+    assert rej_payload["calibration"]["page_limit_rejected"] is True
+    assert rej_payload["calibration"]["main_body_pages"] == 4
+    assert rej_payload["calibration"]["main_body_page_limit"] == 8
+
+    # 6-page main body (>= 8 - 2) passes the gate and reaches evaluator creation
+    ok_6p = _make_v41_pdf(tmp_path / "ok_6p.pdf", "1. Introduction\nSubstantive content.", n_pages=6)
+    reached = {"called": False}
+
+    def _mark_called(*_a, **_kw):
+        reached["called"] = True
+        raise RuntimeError("stop after gate")
+
+    monkeypatch.setattr(cli_mod, "create_evaluator", _mark_called)
+    with pytest.raises(RuntimeError, match="stop after gate"):
+        cli_mod.cmd_evaluate(
+            parser.parse_args([
+                "evaluate", "--candidate", str(ok_6p), "--refs-dir", str(refs_dir),
+                "--venue", "ICML", "--year", "2026", "--no-pdf", "--out", str(tmp_path / "ok.md"),
+            ])
+        )
+    assert reached["called"] is True
