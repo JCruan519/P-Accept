@@ -1371,6 +1371,7 @@ def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeyp
             self.c3 = 0
             self.c1_targets: list[str] = []
             self.stage_a_order: list[str] = []
+            self.stage_b_dims: list[str] = []
 
         def complete_json(self, sys_p: str, usr_p: str, **_kw):
             if "Blind Evidence Prosecutor" in sys_p:
@@ -1405,6 +1406,10 @@ def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeyp
                 self.stage_a_order.append(tag)
                 return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=_sample_v41_stage_a_payload(tag=tag))
             self.stage_b += 1
+            if "OVERALL MERIT" in usr_p:
+                self.stage_b_dims.append("overall")
+            elif (m_dim := re.search(r"on `([a-z_]+)` ONLY", usr_p)):
+                self.stage_b_dims.append(m_dim.group(1))
             blocks = []
             for chunk in usr_p.split("[Paper_")[1:]:
                 aid = "Paper_" + chunk[:2]
@@ -1446,24 +1451,34 @@ def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeyp
                 assert payload["protocol_audit"]["compliant"] is True
                 assert list(payload["ranking"]["dim_percentiles"]) == list(ranking_mod.DIMENSIONS_V2)
             elif mode == "save":
-                assert (ev.stage_a, ev.stage_b, ev.c1, ev.c2, ev.c3) == (11, 12, 1, 1, 6)
+                from collections import Counter
+
+                assert (ev.stage_a, ev.stage_b, ev.c1, ev.c2, ev.c3) == (11, 14, 1, 1, 6)
+                assert Counter(ev.stage_b_dims) == {
+                    "overall": 3, "novelty": 3, "methodology": 3, "experiments": 3, "clarity": 1, "veto_resistance": 1
+                }
                 assert ev.stage_a_order[0] == "CAND"
                 assert ev.c1_targets == ["CAND"]
                 assert payload["pairwise"]["cycle_diagnostics"] == {}
                 assert payload["protocol_audit"]["compliant"] is True
                 assert payload["protocol_audit"]["token_mode"] == "save"
-                assert list(payload["ranking"]["dim_percentiles"]) == list(ranking_mod.V41_CORE_DIMENSIONS)
+                assert list(payload["ranking"]["dim_percentiles"]) == list(ranking_mod.DIMENSIONS_V2)
                 assert payload["ranking"]["n_permutations"] == 3
                 assert payload["protocol_audit"]["k_refs"] == 10
             else:
-                assert (ev.stage_a, ev.stage_b, ev.c1, ev.c2, ev.c3) == (7, 12, 1, 1, 6)
+                from collections import Counter
+
+                assert (ev.stage_a, ev.stage_b, ev.c1, ev.c2, ev.c3) == (7, 14, 1, 1, 6)
+                assert Counter(ev.stage_b_dims) == {
+                    "overall": 3, "novelty": 3, "methodology": 3, "experiments": 3, "clarity": 1, "veto_resistance": 1
+                }
                 assert ev.stage_a_order[0] == "CAND"
                 assert ev.c1_targets == ["CAND"]
                 assert payload["pairwise"]["cycle_diagnostics"] == {}
                 assert payload["pairwise"]["stratum_sizes"] == [2, 2, 2]
                 assert payload["protocol_audit"]["token_mode"] == "min"
                 assert payload["protocol_audit"]["k_refs"] == 6
-                assert list(payload["ranking"]["dim_percentiles"]) == list(ranking_mod.V41_CORE_DIMENSIONS)
+                assert list(payload["ranking"]["dim_percentiles"]) == list(ranking_mod.DIMENSIONS_V2)
                 assert payload["ranking"]["n_permutations"] == 3
 
             html_txt = build_report_html(payload)
@@ -1477,6 +1492,27 @@ def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeyp
         assert results_by_mode[("strong", mode)]["calibration"]["p_accept"] > results_by_mode[("weak", mode)]["calibration"]["p_accept"] + 0.30
         assert results_by_mode[("strong", mode)]["calibration"]["expected_scientific_contribution"] > 0.70
 
+    # Verify default CLI (omitting --token-mode) uses save mode with 1-perm clarity/veto_resistance
+    from collections import Counter
+
+    ev_def = _CrossValEval(cand_strong=True)
+    monkeypatch.setattr(cli_mod, "create_evaluator", lambda spec, **_kw: ev_def)
+    out_def = tmp_path / "default_save.md"
+    assert cli_mod.cmd_evaluate(
+        parser.parse_args([
+            "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
+            "--venue", "ICML", "--year", "2026", "--ref-year", "2025",
+            "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out_def),
+        ])
+    ) == 0
+    def_payload = json.loads(out_def.with_suffix(".json").read_text(encoding="utf-8"))
+    assert def_payload["token_mode"] == "save"
+    assert (ev_def.stage_a, ev_def.stage_b, ev_def.c1, ev_def.c2, ev_def.c3) == (11, 14, 1, 1, 6)
+    assert Counter(ev_def.stage_b_dims) == {
+        "overall": 3, "novelty": 3, "methodology": 3, "experiments": 3, "clarity": 1, "veto_resistance": 1
+    }
+    assert list(def_payload["ranking"]["dim_percentiles"]) == list(ranking_mod.DIMENSIONS_V2)
+
     # min mode still blocks K < 6 without --allow-nonstandard-protocol
     assert cli_mod.cmd_evaluate(
         parser.parse_args([
@@ -1485,7 +1521,7 @@ def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeyp
         ])
     ) == 2
 
-    # Restore real create_evaluator before testing host:subagent E2E under save mode: 11 -> 12 -> 1 -> 1 -> 6 -> 0
+    # Restore real create_evaluator before testing host:subagent E2E under save mode: 11 -> 14 -> 1 -> 1 -> 6 -> 0
     monkeypatch.undo()
     monkeypatch.setattr(cli_mod, "lookup_venue_params", lambda *_a, **_kw: (0.25, 2.5, 3.0))
     sub_dir = tmp_path / "sub_save"
@@ -1498,7 +1534,7 @@ def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeyp
         "--no-pdf", "--out", str(out_sub),
     ]
     for expected_stage, expected_count in [
-        ("stage_a_v41", 11), ("stage_b", 12), ("stage_c_isolated_pd", 1), ("stage_c_isolated_pd", 1), ("stage_c", 6)
+        ("stage_a_v41", 11), ("stage_b", 14), ("stage_c_isolated_pd", 1), ("stage_c_isolated_pd", 1), ("stage_c", 6)
     ]:
         assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == EXIT_SUBAGENT_PENDING
         b = json.loads((sub_dir / "tasks.json").read_text(encoding="utf-8"))
@@ -1542,9 +1578,9 @@ def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeyp
     assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == 0
     sub_payload = json.loads(out_sub.with_suffix(".json").read_text(encoding="utf-8"))
     assert sub_payload["token_mode"] == "save"
-    assert list(sub_payload["ranking"]["dim_percentiles"]) == list(ranking_mod.V41_CORE_DIMENSIONS)
+    assert list(sub_payload["ranking"]["dim_percentiles"]) == list(ranking_mod.DIMENSIONS_V2)
 
-    # Verify Stage 2 under min mode uses oral_k=6 and core 4 dims
+    # Verify Stage 2 under min mode uses oral_k=6 and 6 dims (1-perm clarity/veto)
     oral_dir = tmp_path / "oral_refs"
     oral_dir.mkdir(exist_ok=True)
     for i in range(6):
@@ -1563,9 +1599,9 @@ def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeyp
     s2_payload = json.loads(out_s2.with_suffix(".json").read_text(encoding="utf-8"))
     assert s2_payload["oral_comparison"]["status"] == "scored"
     assert s2_payload["oral_comparison"]["k_refs"] == 6
-    assert list(s2_payload["oral_comparison"]["ranking"]["dim_percentiles"]) == list(ranking_mod.V41_CORE_DIMENSIONS)
-    # Stage 1 (7+12+1+1+6=27) + Stage 2 (7+12+1+1+6=27) = 54 calls total
-    assert (ev_s2.stage_a, ev_s2.stage_b, ev_s2.c1, ev_s2.c2, ev_s2.c3) == (14, 24, 2, 2, 12)
+    assert list(s2_payload["oral_comparison"]["ranking"]["dim_percentiles"]) == list(ranking_mod.DIMENSIONS_V2)
+    # Stage 1 (7+14+1+1+6=29) + Stage 2 (7+14+1+1+6=29) = 58 calls total
+    assert (ev_s2.stage_a, ev_s2.stage_b, ev_s2.c1, ev_s2.c2, ev_s2.c3) == (14, 28, 2, 2, 12)
 
 
 def test_v41_active_dims_validation() -> None:

@@ -58,6 +58,11 @@ V41_CORE_DIMENSIONS: tuple[str, ...] = (
     "overall",
 )
 
+V41_SAVE_DIM_PERMS: dict[str, int] = {
+    "clarity": 1,
+    "veto_resistance": 1,
+}
+
 V2_PROMPT_VERSIONS: frozenset[str] = frozenset({"v3_full_veto", "v4_rubric", RULER_PROMPT_VERSION, V41_PROMPT_VERSION})
 
 # Prefix-shared "Read -> Fork -> Ask" independent single-aspect prompts:
@@ -1000,6 +1005,7 @@ def _execute_independent_dims(
     checkpoint: CheckpointStore | None,
     workers: int,
     screener: MinMarginalScreener | None,
+    dim_perm_limits: dict[str, int] | None = None,
 ) -> tuple[list[tuple[dict[str, Any], int, int, float]], tuple[str, ...], ScreeningCertificate | None]:
     max_w = max(1, int(workers))
 
@@ -1022,9 +1028,13 @@ def _execute_independent_dims(
     other_dims = [d for d in active_dims if d != "overall"]
     ordered_dims = ["overall", *other_dims] if "overall" in active_dims else list(active_dims)
 
+    def _perm_cap(dim_name: str) -> int:
+        raw_cap = (dim_perm_limits or {}).get(dim_name)
+        return len(perm_specs) if raw_cap is None else max(1, min(len(perm_specs), int(raw_cap)))
+
     if screener is None:
         warmup_tasks = [(s, "overall") for s in perm_specs]
-        fanout_tasks = [(s, d) for s in perm_specs for d in other_dims]
+        fanout_tasks = [(s, d) for s in perm_specs for d in other_dims if s["perm_idx"] < _perm_cap(d)]
         if getattr(evaluator, "supports_kv_cache", True):
             warmup_out = _run_batch(warmup_tasks)
             fanout_out = _run_batch(fanout_tasks)
@@ -1044,7 +1054,10 @@ def _execute_independent_dims(
             }
             tot_pt, tot_ct, tot_lat = pt, ct, lat
             for d in other_dims:
-                dp, dpt, dct, dlat = fanout_map[(sp["perm_idx"], d)]
+                item = fanout_map.get((sp["perm_idx"], d))
+                if item is None:
+                    continue
+                dp, dpt, dct, dlat = item
                 rankings_dict[d] = dp.get("ranking") or (dp.get("rankings") or {}).get(d)
                 tot_pt += dpt
                 tot_ct += dct
@@ -1069,14 +1082,15 @@ def _execute_independent_dims(
     observed_r: list[float] = []
     cert: ScreeningCertificate | None = None
     for dim in ordered_dims:
-        out_d = _run_batch([(s, dim) for s in perm_specs])
+        dim_specs = [s for s in perm_specs if s["perm_idx"] < _perm_cap(dim)]
+        out_d = _run_batch([(s, dim) for s in dim_specs])
         if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
             raise SubagentTasksPending("stage_b", evaluator.consume_pending_tasks())
         dim_outputs[dim] = out_d
         evaluated_dims.append(dim)
 
         ranks_cand: list[int] = []
-        for sp, (parsed_d, _, _, _) in zip(perm_specs, out_d):
+        for sp, (parsed_d, _, _, _) in zip(dim_specs, out_d):
             raw_list = parsed_d.get("ranking") or (parsed_d.get("rankings") or {}).get(dim)
             cleaned = _sanitize_ranking_list(raw_list, sp["anon_ids"], strict=True)
             cand_aid = sp["idx_to_anon"][0]
@@ -1094,6 +1108,8 @@ def _execute_independent_dims(
         tot_pt, tot_ct, tot_lat = 0, 0, 0.0
         ov_parsed = {}
         for d in eval_tuple:
+            if perm_i >= len(dim_outputs[d]):
+                continue
             parsed_d, pt, ct, lat = dim_outputs[d][perm_i]
             rankings_dict[d] = parsed_d.get("ranking") or (parsed_d.get("rankings") or {}).get(d)
             tot_pt += pt
@@ -1240,6 +1256,7 @@ def run_comparative_ranking(
     independent_dims: bool = True,
     screener: MinMarginalScreener | None = None,
     active_dims: tuple[str, ...] | None = None,
+    dim_perm_limits: dict[str, int] | None = None,
 ) -> ComparativeRankResult:
     """Run M shuffled blind permutations of (candidate + K references) in parallel and aggregate.
 
@@ -1292,6 +1309,7 @@ def run_comparative_ranking(
             checkpoint=checkpoint,
             workers=workers,
             screener=screener,
+            dim_perm_limits=dim_perm_limits,
         )
     else:
         perm_outputs = _execute_joint_dims(
@@ -1327,6 +1345,8 @@ def run_comparative_ranking(
 
         rankings_obj = parsed.get("rankings") or {}
         for dim in eval_dims:
+            if dim not in rankings_obj or rankings_obj[dim] is None:
+                continue
             cleaned_aids = _sanitize_ranking_list(rankings_obj.get(dim), anon_ids, strict=True)
             idx_rank = [anon_to_idx[a] for a in cleaned_aids]
             dim_rankings_idx[dim].append(idx_rank)
@@ -1369,13 +1389,14 @@ def run_comparative_ranking(
         dim_mean_ranks[dim] = mean_r
         dim_percentiles[dim] = float(1.0 - (mean_r - 1.0) / max(k_refs, 1))
 
-    n_done_perms = len(dim_rankings_idx[eval_dims[0]]) if eval_dims else 0
+    n_done_perms = max((len(dim_rankings_idx[d]) for d in eval_dims), default=0)
     per_perm_borda_means = [
         float(
             np.mean(
                 [
                     1.0 - ((dim_rankings_idx[d][p_i].index(0) + 1) - 1.0) / max(k_refs, 1)
                     for d in eval_dims
+                    if p_i < len(dim_rankings_idx[d])
                 ]
             )
         )
@@ -1407,10 +1428,12 @@ def run_comparative_ranking(
         w_vals: list[float] = []
         for dim in eval_dims:
             w_dim = V41_PL_DIM_WEIGHTS.get(dim, 0.0)
-            if w_dim > 0.0 and dim in dim_rankings_idx:
-                for rk_idx in dim_rankings_idx[dim]:
+            rk_list = dim_rankings_idx.get(dim) or []
+            if w_dim > 0.0 and rk_list:
+                scale = (n_done_perms / len(rk_list)) if n_done_perms > 0 else 1.0
+                for rk_idx in rk_list:
                     w_rankings.append(rk_idx)
-                    w_vals.append(w_dim)
+                    w_vals.append(w_dim * scale)
         if w_rankings:
             theta_w = fit_plackett_luce(w_rankings, n_items=n_items, weights=w_vals)
             pl_margin_weighted = float(theta_w[0] - np.mean(theta_w[1:])) if k_refs > 0 else 0.0

@@ -90,6 +90,7 @@ from p_accept.ranking import (
     DIMENSIONS,
     DIMENSIONS_V2,
     V41_CORE_DIMENSIONS,
+    V41_SAVE_DIM_PERMS,
     ComparativeRankResult,
     DirectPairwiseResult,
     aggregate_pairwise_results,
@@ -423,6 +424,7 @@ def _run_single_model_stages(
     evaluator: BaseOfflineEvaluator | None = None,
     visibility_by_pid: dict[str, dict[str, Any]] | None = None,
     active_dims: tuple[str, ...] | None = None,
+    dim_perm_limits: dict[str, int] | None = None,
 ) -> tuple[TechnicalDossier, list[TechnicalDossier], Any]:
     """Run parallel Stage A dossiers and Stage B blind multi-permutation ranking for one evaluator."""
     ev = evaluator if evaluator is not None else create_evaluator(model_spec)
@@ -479,6 +481,7 @@ def _run_single_model_stages(
         workers=workers,
         independent_dims=independent_dims,
         active_dims=active_dims,
+        dim_perm_limits=dim_perm_limits,
     )
     return cand_dossier, ref_dossiers, rank_res
 
@@ -614,7 +617,7 @@ def _run_blind_cohort_pipeline(
     is_v41 = prompt_ver == V41_PROMPT_VERSION
     norm_token_mode = normalize_token_mode(token_mode)
     is_low_token_mode = norm_token_mode in ("save", "min")
-    stage_b_dims = V41_CORE_DIMENSIONS if (is_v41 and use_indep and is_low_token_mode) else None
+    dim_perm_limits = dict(V41_SAVE_DIM_PERMS) if (is_v41 and use_indep and is_low_token_mode) else None
     use_diag_triangle = bool(is_v41 and norm_token_mode == "standard")
     c1_c2_cand_only = bool(is_v41 and is_low_token_mode)
     eff_max_chars, eff_max_montages = compute_equalized_cohort_budget(
@@ -666,7 +669,7 @@ def _run_blind_cohort_pipeline(
         ref_imgs_list = [imgs_by_pid[r.paper_id] for r in refs]
 
         dim_mode = (
-            f"KV-cached {'core-4' if stage_b_dims else '6'}-dim aspect forks"
+            ("KV-cached 6-dim aspect forks (1-perm clarity/veto)" if dim_perm_limits else "KV-cached 6-dim aspect forks")
             if use_indep
             else "joint 6-dim"
         )
@@ -693,7 +696,7 @@ def _run_blind_cohort_pipeline(
                 independent_dims=use_indep,
                 evaluator=evaluators_by_spec[m_spec],
                 visibility_by_pid=visibility_by_pid,
-                active_dims=stage_b_dims,
+                dim_perm_limits=dim_perm_limits,
             )
             per_model_results.append((m_spec, c_dos, r_res))
             if not primary_ref_dossiers:
@@ -2126,7 +2129,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--token-mode",
         choices=list(TOKEN_MODES),
         default=DEFAULT_TOKEN_MODE,
-        help="Token budget mode: save (default; core 4-dim M=3, candidate-only C1/C2, no triangle, K=10), standard (full 6-dim, 4-paper C1/C2, triangle, K=10), or min (save + K=6)",
+        help="Token budget mode: save (default; 3-perm core 4-dim + 1-perm clarity/veto, candidate-only C1/C2, no triangle, K=10), standard (full 6-dim M=3, 4-paper C1/C2, triangle, K=10), or min (save + K=6)",
     )
     p_eval.add_argument("--permutations", type=int, default=3, help="Number of blind permutations M (default: 3)")
     p_eval.add_argument(
