@@ -1,37 +1,34 @@
-# Built-In Calibrated Forensic Rubric Prompts (`v4_rubric`)
+# Prompt Templates (`v4_1` Active Suite)
 
-This directory stores the canonical prompt templates powering P-Accept's **calibrated forensic rubric** (`v4_rubric`):
+This directory stores the prompt templates loaded by [`src/p_accept/rubric.py`](../src/p_accept/rubric.py) and [`src/p_accept/ranking.py`](../src/p_accept/ranking.py). Only the scoreless, physically decoupled **`v4_1`** prompt suite (`--pipeline v2 --prompt-version auto|v4_1`) is active at the CLI entrypoint.
 
-| File | Role |
-| :--- | :--- |
-| [`rubric_system_prompt.md`](rubric_system_prompt.md) | **Default unified single-call Stage A system spec:** sequentially enforces `novelty` (3-way routing, shock-value insight, hot-frontier scenario, two-tier pioneer bonus, max-2 penalties) followed by the 5 orthogonal non-novelty dimensions (`methodology`, `experiments`, `clarity`, `veto_resistance`, `overall`) with pure-theory/heavy-compute fairness and anti-clarity-tax calibration. |
-| [`rubric_user_prompt.md`](rubric_user_prompt.md) | **Default unified single-call Stage A JSON schema** and single `{paper_text}` template. |
-| [`novelty_system_prompt.md`](novelty_system_prompt.md) | Full standalone Step-1 reference specification (`novelty` with detailed tier specimens). |
-| [`novelty_user_prompt.md`](novelty_user_prompt.md) | Standalone Step-1 JSON output schema (`novelty`). |
-| [`five_dimensions_system_prompt.md`](five_dimensions_system_prompt.md) | Full standalone Step-2 reference specification (`five_dimensions`). |
-| [`five_dimensions_user_prompt.md`](five_dimensions_user_prompt.md) | Standalone Step-2 JSON output schema receiving `{novelty_context}` and `{paper_text}`. |
+## Active `v4_1` Prompt Suite
 
-## Why This Matters (and Auto-Pipeline Readiness)
+| File | Stage | Role |
+| :--- | :---: | :--- |
+| [`v41_stage_a_system.md`](v41_stage_a_system.md) | Stage A | Extracts a scoreless factual skeleton (soft overridable `routing_hypotheses`, Q1–Q4 epistemic lenses, P1–P3 counterfactuals, and 6-state + orthogonal `impact` evidence gaps). |
+| [`v41_stage_a_user.md`](v41_stage_a_user.md) | Stage A | JSON schema and anonymized `{paper_text}` template with zero numeric ratings. |
+| [`v41_stage_b_value_system.md`](v41_stage_b_value_system.md) | Stage B | Isolated **Value (`V | H=1`)** system prompt ranking `novelty` under conditional validity. |
+| [`v41_stage_b_credibility_system.md`](v41_stage_b_credibility_system.md) | Stage B | Isolated **Credibility (`H`)** system prompt ranking `methodology`, `experiments`, `clarity`, and `veto_resistance`. |
+| [`v41_stage_b_overall_system.md`](v41_stage_b_overall_system.md) | Stage B | Isolated **Overall** ranking system prompt without numeric relative scores. |
+| [`v41_stage_c_user.md`](v41_stage_c_user.md) | Stage C | Shared user template for scoreless `E[H * Delta V]` swapped (`A/B` and `B/A`) binary duels. |
+| [`v41_stage_c_prosecutor_system.md`](v41_stage_c_prosecutor_system.md) | Stage C | **C1 Blind Prosecutor** raising targeted claim-challenge charges when conflict triggers fire. |
+| [`v41_stage_c_defender_system.md`](v41_stage_c_defender_system.md) | Stage C | **C2 Evidence-Bound Defender** auditing charges under the strict `contradicted + thesis_fatal` invariant. |
+| [`v41_stage_c_judge_system.md`](v41_stage_c_judge_system.md) | Stage C | **C3 Judge** adjudicating isolated pairwise duels using reconciled findings. |
 
-Standard LLM-as-a-Reviewer prompts often fail on three systematic traps:
-1. **Auto-slop / high-polish illusions:** 20-page derivations, bloated A+B modules, and dense tables inflate raw reviewer impressions even when scientific novelty or baseline rigor is weak.
-2. **Paradigm & compute blind spots:** Pure-theory papers get unfairly penalized for lacking GPU benchmarks, while heavy-compute LLM pretraining/post-training runs get dinged for single-seed evaluation.
-3. **Cross-dimension halo leakage:** Fluent prose (`clarity`) rescues weak methodology or fatal veto flaws in `overall`.
+Run the active pipeline with:
 
-`v4_rubric` enforces strict inter-dimension orthogonality, explicit integer sub-indicator arithmetic, and deterministic schema/gate validation in [`src/p_accept/rubric.py`](../src/p_accept/rubric.py), providing both:
-- **Higher-precision Stage A extraction** in full peer-anchored calibration:
-  ```bash
-  p-accept evaluate --candidate draft.pdf --venue ICLR --year 2027 --prompt-version v4_rubric --out report.pdf
-  ```
-- **Standalone machine-validated diagnostic scoring for automated research pipelines** (`auto pipeline` / Best-of-$N$ / iterative revision loops — note: standalone `p-accept rubric` outputs uncalibrated diagnostic bands without peer anchoring; use `p-accept evaluate` for venue `P(Accept)`):
-  ```bash
-  p-accept rubric --candidate draft.pdf --model codex:gpt-6.2-sol --json --out rubric_score.json
-  ```
+```bash
+p-accept evaluate --candidate draft.pdf --venue ICLR --year 2027 --out report.pdf
+```
 
-## Call for Community Specimens (Positive & Negative Examples)
+> [!NOTE]
+> Legacy templates (`rubric_*.md`, `novelty_*.md`, `five_dimensions_*.md`, and `ruler_*.md`) remain in this directory for packaged-resource and regression tests. Legacy CLI routes (`--pipeline v1`, `v3_full_veto`, `v4_rubric`, `v4_ruler`, and `p-accept rubric`) are closed.
 
-Calibration accuracy depends directly on hard edge-case specimens! If you encounter:
-- **False-negative breakthroughs** (e.g., dense pure-theory papers, single-seed heavy-compute LLM papers, or track-defining diagnostic discoveries mis-scored by automated reviewers), or
-- **False-positive "auto-slop" traps** (e.g., polished incremental A+B papers, formula intimidation, or table-stuffing papers that fooled naive rubrics),
+## Call for Community Specimens
 
-please **open a GitHub Issue** with the anonymized paper metadata/venue outcome (plus positive or negative specimen notes) so we can cross-validate, expand calibration coverage, and keep improving `P-Accept` together.
+Calibration quality depends on hard edge-case specimens. If you encounter:
+- **False-negative original work** (such as dense theory papers, single-seed heavy-compute runs, or diagnostic studies misclassified by automated reviewers), or
+- **False-positive auto-slop** (such as formula-heavy or table-stuffed manuscripts with polished exposition yet weak scientific contribution),
+
+please **open a GitHub Issue** with anonymized metadata and venue outcomes so we can expand the benchmark suite.
