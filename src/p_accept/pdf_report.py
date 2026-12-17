@@ -1060,10 +1060,13 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             status_txt = f"Verified · {vm['k_refs']} peers" if proto_ok else f"Benchmark · {vm['k_refs']} peers"
     elif audit.get("compliant", True):
         status_dot = INK["green"]
+        mode_tag = str(audit.get("token_mode") or "standard").strip().lower()
+        mode_suffix_zh = "（省量模式）" if mode_tag == "save" else ""
+        mode_suffix_en = " [Save Mode]" if mode_tag == "save" else ""
         if is_zh:
-            status_txt = f"标准流程核验 · {audit['k_refs']} 篇同行 · {audit['permutations']} 轮"
+            status_txt = f"标准流程核验{mode_suffix_zh} · {audit['k_refs']} 篇同行 · {audit['permutations']} 轮"
         else:
-            status_txt = f"Verified · {audit['k_refs']} peers, {audit['permutations']} runs"
+            status_txt = f"Verified{mode_suffix_en} · {audit['k_refs']} peers, {audit['permutations']} runs"
     else:
         status_dot = INK["crimson"]
         reason = html.escape(str(audit.get("override_reason") or ("自定义流程覆盖" if is_zh else "Custom override")))
@@ -2162,7 +2165,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
             align_mpl = ""
         if audit and not audit.get("compliant", True):
             ov_txt = str(audit.get("override_reason") or "Override")
-            ov_lbl = f"非标准覆盖: {ov_txt}" if lang == "zh" else f"Override: {ov_txt}"
+            ov_lbl = f"非标准流程覆盖: {ov_txt}" if lang == "zh" else f"NON-STANDARD OVERRIDE: {ov_txt}"
             ax.text(0.68, 1.30, ov_lbl[:96], fontproperties=font_foot, fontsize=8.0, color=INK["crimson"])
         elif s_st in {"warn", "fail"}:
             s_note = str(s_obj.get("summary_zh" if lang == "zh" else "summary") or "")

@@ -20,7 +20,9 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from p_accept.blind import RawPaper
 
 STANDARD_MIN_K = 10
+MIN_MODE_K = 6
 STANDARD_MIN_PERMUTATIONS = 3
+TOKEN_MODES: tuple[str, ...] = ("standard", "save", "min")
 STANDARD_PIPELINE = "v2"
 STANDARD_REF_SELECTION = "topic_matched"
 MIN_PEER_PAGES = 4
@@ -33,6 +35,21 @@ PEER_SOURCE_LABELS = {
     "arxiv_preprint": ("arXiv Preprint", "arXiv 预印本"),
     "local_pdf": ("Local PDF", "本地 PDF"),
 }
+
+
+def normalize_token_mode(token_mode: str | None) -> str:
+    """Normalize `--token-mode` to one of TOKEN_MODES (raises ValueError on unknown/blank)."""
+    if token_mode is None:
+        return "standard"
+    norm = str(token_mode).strip().lower()
+    if norm not in TOKEN_MODES:
+        raise ValueError(f"--token-mode {token_mode!r} must be one of {TOKEN_MODES}")
+    return norm
+
+
+def default_k_for_token_mode(token_mode: str | None, *, standard_k: int = STANDARD_MIN_K) -> int:
+    """Return default reference count K / Stage 2 oral_k for the given token_mode."""
+    return MIN_MODE_K if normalize_token_mode(token_mode) == "min" else standard_k
 
 
 def format_peer_provenance(counts: dict[str, int], *, lang: str = "en") -> str:
@@ -82,10 +99,17 @@ def validate_protocol_args(args: Any) -> list[str]:
         deviations.append(
             f"--ref-year {int(ref_yr)} > --year {int(target_yr)} (future reference cohort violates historical temporal isolation)"
         )
-    k_val = int(getattr(args, "k", STANDARD_MIN_K))
-    if k_val < STANDARD_MIN_K:
+    try:
+        token_mode = normalize_token_mode(getattr(args, "token_mode", "standard"))
+    except ValueError as exc:
+        deviations.append(str(exc))
+        token_mode = "standard"
+    raw_k = getattr(args, "k", None)
+    min_k_req = default_k_for_token_mode(token_mode)
+    k_val = int(raw_k) if raw_k is not None else min_k_req
+    if k_val < min_k_req:
         deviations.append(
-            f"--k {k_val} < {STANDARD_MIN_K} (Standard Protocol requires at least {STANDARD_MIN_K} prior-year accepted peers)"
+            f"--k {k_val} < {min_k_req} ({'min mode' if token_mode == 'min' else 'Standard Protocol'} requires at least {min_k_req} prior-year accepted peers)"
         )
     m_val = int(getattr(args, "permutations", STANDARD_MIN_PERMUTATIONS))
     if m_val < STANDARD_MIN_PERMUTATIONS:
@@ -362,10 +386,12 @@ def build_protocol_receipt(
     prior_protocol_tier: str = "closed_book",
     prior_snapshot_id: str | None = None,
     prior_cutoff_ts: int | None = None,
+    token_mode: str = "standard",
 ) -> dict[str, Any]:
     """Build a tamper-visible Protocol Compliance Receipt embedded in JSON/MD/PDF reports."""
+    norm_token_mode = normalize_token_mode(token_mode)
     all_devs = list(deviations)
-    if k_refs < STANDARD_MIN_K and not any("peers" in d for d in all_devs):
+    if k_refs < STANDARD_MIN_K and not any("peers" in d or "--k " in d for d in all_devs):
         all_devs.append(f"Evaluated with K={k_refs} < {STANDARD_MIN_K} peers")
     if pool_audit is not None and pool_audit.low_relevance:
         all_devs.append(
@@ -375,6 +401,8 @@ def build_protocol_receipt(
         all_devs.append(str(sanity_check.get("summary") or "Runtime peer-tier sanity check failed"))
 
     proto_ov = (override_reason or "").strip() or None
+    if norm_token_mode == "min" and proto_ov is None:
+        proto_ov = "--token-mode min"
     weak_ov = (weak_model_override_reason or "").strip() or None
     if proto_ov and weak_ov:
         combined_ov: str | None = f"{proto_ov}; Weak-model override: {weak_ov}"
@@ -386,10 +414,16 @@ def build_protocol_receipt(
         combined_ov = None
 
     compliant = len(all_devs) == 0 and combined_ov is None
+    status_label = (
+        ("STANDARD PROTOCOL VERIFIED (SAVE MODE)" if norm_token_mode == "save" else "STANDARD PROTOCOL VERIFIED")
+        if compliant
+        else "NON-STANDARD OVERRIDE"
+    )
     peers = pool_audit.peer_audits if pool_audit else []
     receipt: dict[str, Any] = {
         "compliant": compliant,
-        "status_label": "STANDARD PROTOCOL VERIFIED" if compliant else "NON-STANDARD OVERRIDE",
+        "status_label": status_label,
+        "token_mode": norm_token_mode,
         "override_reason": combined_ov,
         "protocol_override_reason": proto_ov,
         "weak_model_override_reason": weak_ov,

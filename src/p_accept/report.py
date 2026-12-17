@@ -232,6 +232,8 @@ def format_report_markdown(
         sources = format_peer_provenance(protocol_audit.get("provenance_counts") or {})
         source_note = f" · Peer sources {sources}" if sources else ""
         sanity = protocol_audit.get("sanity_check") or {}
+        t_mode = str(protocol_audit.get("token_mode") or "standard").strip().lower()
+        t_note = f" · token mode `{t_mode}`" if t_mode != "standard" else ""
         if protocol_audit.get("compliant", True):
             sim_note = (
                 f" · mean topic similarity `{protocol_audit['mean_topic_similarity']:.3f}`"
@@ -240,10 +242,10 @@ def format_report_markdown(
             )
             lines.extend(
                 [
-                    f"> **Protocol Status:** `STANDARD PROTOCOL VERIFIED` · `K={protocol_audit.get('k_refs', rank_res.k_refs)}` "
+                    f"> **Protocol Status:** `{protocol_audit.get('status_label', 'STANDARD PROTOCOL VERIFIED')}` · `K={protocol_audit.get('k_refs', rank_res.k_refs)}` "
                     f"`{protocol_audit.get('ref_selection', 'topic_matched')}` peers · `M={protocol_audit.get('permutations', rank_res.n_permutations)}` "
                     f"permutations · vision `{'ON' if protocol_audit.get('vision', True) else 'OFF'}` · "
-                    f"bidirectional A/B+B/A pairwise `{'ON' if protocol_audit.get('bidirectional_pairwise', True) else 'OFF'}`{sim_note}{source_note}",
+                    f"bidirectional A/B+B/A pairwise `{'ON' if protocol_audit.get('bidirectional_pairwise', True) else 'OFF'}`{t_note}{sim_note}{source_note}",
                     "",
                 ]
             )

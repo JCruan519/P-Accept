@@ -1108,11 +1108,27 @@ def test_v41_weighted_pl_joint_dims_guard_and_stage_c_hardening(tmp_path: Path) 
     pw = ranking_mod.run_direct_pairwise_verification(
         "CAND", full_txt, [("REF1", full_txt)], _MockStageC(), checkpoint=ckpt, prompt_version=V41_PROMPT_VERSION,
         bidirectional=True, v41_brief_map={"CAND": "B1", "REF1": "B2"},
-        v41_claims_context_map={"CAND": "Claim C1 neutral", "REF1": "Ref C1 neutral"},
+        v41_claims_context_map={
+            "CAND": "- Manuscript Visibility: body_truncated=False, appendix_available=True, appendix_included=True\n- Operational Claims: Claim C1 neutral",
+            "REF1": "- Manuscript Visibility: body_truncated=False, appendix_available=True, appendix_included=True\n- Operational Claims: Ref C1 neutral",
+        },
         isolated_v41_arbitration=True,
     )
     assert "CAND" in pw.defender_by_paper and pw.defender_by_paper["CAND"][0]["verification_status"] == "supported"
     assert any("CLAIMS & VISIBILITY CONTEXT:" in dp and "Claim C1 neutral" in dp for dp in def_prompts)
+    # Long truncated Stage C excerpt (when candidate exceeds 42k) injects stage_c_truncated=True into C2 context too
+    very_long = "## 1 Introduction\n" + ("Main text sentence. " * 2600)
+    def_prompts.clear()
+    ranking_mod.run_direct_pairwise_verification(
+        "CAND_TRUNC", very_long, [("REF1", very_long)], _MockStageC(), checkpoint=ckpt, prompt_version=V41_PROMPT_VERSION,
+        bidirectional=False, v41_brief_map={"CAND_TRUNC": "B1", "REF1": "B2"},
+        v41_claims_context_map={
+            "CAND_TRUNC": "- Manuscript Visibility: body_truncated=False, appendix_available=False, appendix_included=False\n- Operational Claims: Claim C1",
+            "REF1": "- Manuscript Visibility: body_truncated=False, appendix_available=False, appendix_included=False\n- Operational Claims: Ref C1",
+        },
+        isolated_v41_arbitration=True,
+    )
+    assert def_prompts and all("stage_c_truncated=True" in dp for dp in def_prompts)
     agg = ranking_mod.aggregate_pairwise_results([pw, pw])
     assert "CAND" in agg.defender_by_paper
 
@@ -1275,3 +1291,486 @@ def test_v41_hardening_prefixed_appendix_drop_defender_completeness_and_calibrat
         ])
     ) == 2
 
+
+def test_v41_skip_joint_prerender_and_kv_prefix_warmup(tmp_path: Path, monkeypatch) -> None:
+    """v4_1 skips unused joint dossiers_block pre-rendering and warms Stage A/C3 KV prefixes when enabled."""
+    from p_accept.rubric import validate_v41_stage_a_payload, v41_to_dossier
+
+    d_c = TechnicalDossier("CAND", "mock:m", v41_to_dossier(validate_v41_stage_a_payload(_sample_v41_stage_a_payload(tag="CAND"))))
+    d_r1 = TechnicalDossier("REF1", "mock:m", v41_to_dossier(validate_v41_stage_a_payload(_sample_v41_stage_a_payload(tag="REF1"))))
+    d_r2 = TechnicalDossier("REF2", "mock:m", v41_to_dossier(validate_v41_stage_a_payload(_sample_v41_stage_a_payload(tag="REF2"))))
+
+    render_aspects: list[str | None] = []
+    orig_render = TechnicalDossier.render_for_comparison
+
+    def _spy_render(self, anon_id: str, *, aspect: str | None = None) -> str:
+        render_aspects.append(aspect)
+        return orig_render(self, anon_id, aspect=aspect)
+
+    monkeypatch.setattr(TechnicalDossier, "render_for_comparison", _spy_render)
+
+    class _KvMockEval(BaseOfflineEvaluator):
+        provider, model = "mock", "gpt-6.2-sol"
+        supports_kv_cache = True
+
+        def __init__(self) -> None:
+            self.c3_first_slots: list[str] = []
+
+        def complete_json(self, sys_p: str, usr_p: str, **_kw):
+            if "[Paper_A]" in usr_p:
+                slot_a = usr_p.split("[Paper_A Manuscript Excerpt]")[1].split("[Paper_B]")[0]
+                self.c3_first_slots.append("CAND" if "CAND_TEXT" in slot_a else "REF")
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={
+                        "value_comparison": "V", "credibility_comparison": "H",
+                        "routing_override_note": "None", "winner": "A", "verdict_reason": "A ahead.",
+                    },
+                )
+            ids = re.findall(r"^### \[(Paper_\d+)\]", usr_p, flags=re.M)
+            out = {"ranking": ids}
+            if "OVERALL MERIT" in usr_p:
+                out["brief_rationales"] = {ids[0]: "Top."}
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=out)
+
+    ev = _KvMockEval()
+    rk = ranking_mod.run_comparative_ranking(
+        d_c, [d_r1, d_r2], ev, n_permutations=2, prompt_version=V41_PROMPT_VERSION,
+        independent_dims=True, workers=3, active_dims=ranking_mod.V41_CORE_DIMENSIONS,
+    )
+    assert set(rk.dim_percentiles) == set(ranking_mod.V41_CORE_DIMENSIONS)
+    # None (joint block) must NEVER be rendered for v4_1 + independent_dims; only per-aspect renders run
+    # Core 4 dims (novelty, methodology, experiments, overall) * 2 perms * 3 papers
+    assert render_aspects.count(None) == 0
+    assert render_aspects.count("overall") == 2 * 3
+
+    pw = ranking_mod.run_direct_pairwise_verification(
+        "CAND", "CAND_TEXT", [("REF1", "REF1_TEXT"), ("REF2", "REF2_TEXT")],
+        ev, prompt_version=V41_PROMPT_VERSION, bidirectional=True, workers=4,
+        isolated_v41_arbitration=False, diagnostic_triangle=False,
+    )
+    assert ev.c3_first_slots[0] == "CAND"
+    assert pw.anchor_details[0]["winner_ab"] == "A" and pw.anchor_details[0]["winner_ba"] == "A"
+    assert pw.anchor_details[0]["outcome"] == "TIE"
+
+
+def test_v41_save_and_min_modes_e2e_and_cross_validation(tmp_path: Path, monkeypatch) -> None:
+    """Verify save/min token modes, host:subagent batching, Stage 2, and directional cross-validation vs standard."""
+    cand_pdf, refs_dir = _make_v41_cohort(tmp_path)
+    monkeypatch.setattr(cli_mod, "lookup_venue_params", lambda *_a, **_kw: (0.25, 2.5, 3.0))
+
+    class _CrossValEval(BaseOfflineEvaluator):
+        provider, model = "mock", "gpt-6.2-sol"
+
+        def __init__(self, *, cand_strong: bool = True) -> None:
+            self.cand_strong = cand_strong
+            self.stage_a = 0
+            self.stage_b = 0
+            self.c1 = 0
+            self.c2 = 0
+            self.c3 = 0
+            self.c1_targets: list[str] = []
+            self.stage_a_order: list[str] = []
+
+        def complete_json(self, sys_p: str, usr_p: str, **_kw):
+            if "Blind Evidence Prosecutor" in sys_p:
+                self.c1 += 1
+                self.c1_targets.append("CAND" if "CAND_HBM_TOK" in usr_p else "PEER")
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={"charges": [{"charge_id": "Q1", "claim_id": "C1", "charge_type": "unablated_confounder", "manuscript_span": "Sec 2", "challenge": "Check."}]},
+                )
+            if "Evidence-Bound Manuscript Defender" in sys_p:
+                self.c2 += 1
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={
+                        "resolutions": [{"charge_id": "Q1", "verification_status": "supported" if self.cand_strong else "contradicted", "impact": "none" if self.cand_strong else "thesis_fatal", "evidence_span": "Table 1", "affected_claims": ["C1"], "resolution_note": "Checked."}],
+                        "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"},
+                    },
+                )
+            if "[Paper_A]" in usr_p:
+                self.c3 += 1
+                txt_a = usr_p.split("[Paper_A Manuscript Excerpt]")[1].split("[Paper_B]")[0]
+                cand_a = "CAND_HBM_TOK" in txt_a
+                win = ("A" if cand_a else "B") if self.cand_strong else ("B" if cand_a else "A")
+                return EvalResponse(
+                    model=self.model, provider=self.provider, raw_text="{}",
+                    parsed={"value_comparison": "V", "credibility_comparison": "H", "routing_override_note": "None.", "winner": win, "verdict_reason": "Consistent."},
+                )
+            if "routing_hypotheses" in usr_p or "MANUSCRIPT TEXT:" in usr_p:
+                self.stage_a += 1
+                m_peer = re.search(r"PEER_TOK_(\d+)", usr_p)
+                tag = "CAND" if "CAND_HBM_TOK" in usr_p else f"PEER_{int(m_peer.group(1)) if m_peer else 9:02d}"
+                self.stage_a_order.append(tag)
+                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=_sample_v41_stage_a_payload(tag=tag))
+            self.stage_b += 1
+            blocks = []
+            for chunk in usr_p.split("[Paper_")[1:]:
+                aid = "Paper_" + chunk[:2]
+                if "CAND" in chunk:
+                    sc = 95 if self.cand_strong else 5
+                elif (m_p := re.search(r"PEER_(\d+)", chunk)):
+                    sc = 80 - 2 * int(m_p.group(1))
+                else:
+                    sc = 10
+                blocks.append((aid, sc))
+            order = [a for a, _ in sorted(blocks, key=lambda x: (-x[1], x[0]))]
+            out = {"ranking": order}
+            if "OVERALL MERIT" in usr_p:
+                out["brief_rationales"] = {order[0]: "Top peer."}
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=out)
+
+    parser = cli_mod.build_parser()
+    # Cross-validate standard vs save vs min for both strong and weak candidates
+    results_by_mode: dict[tuple[str, str], dict] = {}
+    for cand_label, cand_strong in (("strong", True), ("weak", False)):
+        for mode in ("standard", "save", "min"):
+            ev = _CrossValEval(cand_strong=cand_strong)
+            monkeypatch.setattr(cli_mod, "create_evaluator", lambda spec, _e=ev, **_kw: _e)
+            out_p = tmp_path / f"{cand_label}_{mode}.md"
+            rc = cli_mod.cmd_evaluate(
+                parser.parse_args([
+                    "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
+                    "--venue", "ICML", "--year", "2026", "--ref-year", "2025", "--token-mode", mode,
+                    "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out_p),
+                ])
+            )
+            assert rc == 0
+            payload = json.loads(out_p.with_suffix(".json").read_text(encoding="utf-8"))
+            results_by_mode[(cand_label, mode)] = payload
+            if mode == "standard":
+                assert (ev.stage_a, ev.stage_b, ev.c1, ev.c2, ev.c3) == (11, 18, 4, 4, 8)
+                assert ev.stage_a_order[0] == "CAND"
+                assert "diagnostic_edge" in payload["pairwise"]["cycle_diagnostics"]
+                assert payload["protocol_audit"]["compliant"] is True
+                assert list(payload["ranking"]["dim_percentiles"]) == list(ranking_mod.DIMENSIONS_V2)
+            elif mode == "save":
+                assert (ev.stage_a, ev.stage_b, ev.c1, ev.c2, ev.c3) == (11, 12, 1, 1, 6)
+                assert ev.stage_a_order[0] == "CAND"
+                assert ev.c1_targets == ["CAND"]
+                assert payload["pairwise"]["cycle_diagnostics"] == {}
+                assert payload["protocol_audit"]["compliant"] is True
+                assert payload["protocol_audit"]["token_mode"] == "save"
+                assert list(payload["ranking"]["dim_percentiles"]) == list(ranking_mod.V41_CORE_DIMENSIONS)
+                assert payload["ranking"]["n_permutations"] == 3
+                assert payload["protocol_audit"]["k_refs"] == 10
+            else:
+                assert (ev.stage_a, ev.stage_b, ev.c1, ev.c2, ev.c3) == (7, 12, 1, 1, 6)
+                assert ev.stage_a_order[0] == "CAND"
+                assert ev.c1_targets == ["CAND"]
+                assert payload["pairwise"]["cycle_diagnostics"] == {}
+                assert payload["pairwise"]["stratum_sizes"] == [2, 2, 2]
+                assert payload["protocol_audit"]["token_mode"] == "min"
+                assert payload["protocol_audit"]["k_refs"] == 6
+                assert list(payload["ranking"]["dim_percentiles"]) == list(ranking_mod.V41_CORE_DIMENSIONS)
+                assert payload["ranking"]["n_permutations"] == 3
+
+            html_txt = build_report_html(payload)
+            assert len(html_txt) > 500
+            if not cand_strong:
+                assert payload["dossier"]["fatal_flaw_severity"] == "fatal"
+
+        # Strong candidate strictly beats weak candidate in all 3 modes
+        assert results_by_mode[(cand_label, "standard")]["calibration"]["p_accept"] > 0.0
+    for mode in ("standard", "save", "min"):
+        assert results_by_mode[("strong", mode)]["calibration"]["p_accept"] > results_by_mode[("weak", mode)]["calibration"]["p_accept"] + 0.30
+        assert results_by_mode[("strong", mode)]["calibration"]["expected_scientific_contribution"] > 0.70
+
+    # min mode still blocks K < 6 without --allow-nonstandard-protocol
+    assert cli_mod.cmd_evaluate(
+        parser.parse_args([
+            "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir),
+            "--venue", "ICML", "--token-mode", "min", "--k", "3", "--no-pdf", "--no-cache",
+        ])
+    ) == 2
+
+    # Restore real create_evaluator before testing host:subagent E2E under save mode: 11 -> 12 -> 1 -> 1 -> 6 -> 0
+    monkeypatch.undo()
+    monkeypatch.setattr(cli_mod, "lookup_venue_params", lambda *_a, **_kw: (0.25, 2.5, 3.0))
+    sub_dir = tmp_path / "sub_save"
+    ckpt_sub = tmp_path / "sub_save.jsonl"
+    out_sub = tmp_path / "sub_save.md"
+    sub_argv = [
+        "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir), "--no-oral",
+        "--venue", "ICML", "--year", "2026", "--ref-year", "2025", "--token-mode", "save",
+        "--model", "host:subagent", "--subagent-dir", str(sub_dir), "--checkpoint", str(ckpt_sub),
+        "--no-pdf", "--out", str(out_sub),
+    ]
+    for expected_stage, expected_count in [
+        ("stage_a_v41", 11), ("stage_b", 12), ("stage_c_isolated_pd", 1), ("stage_c_isolated_pd", 1), ("stage_c", 6)
+    ]:
+        assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == EXIT_SUBAGENT_PENDING
+        b = json.loads((sub_dir / "tasks.json").read_text(encoding="utf-8"))
+        assert b["stage"] == expected_stage and len(b["tasks"]) == expected_count
+        resp = {}
+        for t in b["tasks"]:
+            st = t["stage"]
+            if st in ("stage_a", "stage_a_v41"):
+                up = t["user_prompt"]
+                m_p = re.search(r"PEER_TOK_(\d+)", up)
+                tag = "CAND" if "CAND_HBM_TOK" in up else f"PEER_{int(m_p.group(1)) if m_p else 9:02d}"
+                resp[t["cache_key"]] = _sample_v41_stage_a_payload(tag=tag)
+            elif st == "stage_b":
+                blocks = []
+                for chunk in t["user_prompt"].split("[Paper_")[1:]:
+                    aid = "Paper_" + chunk[:2]
+                    sc = 95 if "CAND" in chunk else (80 - int(re.search(r"PEER_(\d+)", chunk).group(1)))
+                    blocks.append((aid, sc))
+                order = [a for a, _ in sorted(blocks, key=lambda x: (-x[1], x[0]))]
+                ans = {"ranking": order}
+                if t["record_template"].get("dim") == "overall":
+                    ans["brief_rationales"] = {order[0]: "Strong."}
+                resp[t["cache_key"]] = ans
+            elif st == "stage_c_prosecutor":
+                resp[t["cache_key"]] = {"charges": [{"charge_id": "Q1", "claim_id": "C1", "charge_type": "unablated_confounder", "manuscript_span": "Sec 1", "challenge": "Check."}]}
+            elif st == "stage_c_defender":
+                resp[t["cache_key"]] = {
+                    "resolutions": [{"charge_id": "Q1", "verification_status": "supported", "impact": "none", "evidence_span": "Sec 4", "affected_claims": ["C1"], "resolution_note": "Verified."}],
+                    "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"},
+                }
+            else:
+                up = t["user_prompt"]
+                cand_first = ("CAND_HBM_TOK" in up) and ("PEER_TOK_" not in up or up.index("CAND_HBM_TOK") < up.index("PEER_TOK_"))
+                resp[t["cache_key"]] = {
+                    "value_comparison": "V", "credibility_comparison": "H",
+                    "routing_override_note": "None.", "winner": "A" if cand_first else "B", "verdict_reason": "Ahead.",
+                }
+        rp = tmp_path / f"sub_save_{expected_stage}_{expected_count}.json"
+        rp.write_text(json.dumps(resp), encoding="utf-8")
+        assert submit_subagent_results(sub_dir / "tasks.json", rp) == expected_count
+    assert cli_mod.cmd_evaluate(parser.parse_args(sub_argv)) == 0
+    sub_payload = json.loads(out_sub.with_suffix(".json").read_text(encoding="utf-8"))
+    assert sub_payload["token_mode"] == "save"
+    assert list(sub_payload["ranking"]["dim_percentiles"]) == list(ranking_mod.V41_CORE_DIMENSIONS)
+
+    # Verify Stage 2 under min mode uses oral_k=6 and core 4 dims
+    oral_dir = tmp_path / "oral_refs"
+    oral_dir.mkdir(exist_ok=True)
+    for i in range(6):
+        _make_v41_pdf(oral_dir / f"oral_{i:02d}.pdf", f"Oral {i}\nPEER_TOK_{i:02d} sparse quantization kernel oral method\n")
+    ev_s2 = _CrossValEval(cand_strong=True)
+    monkeypatch.setattr(cli_mod, "create_evaluator", lambda spec, **_kw: ev_s2)
+    out_s2 = tmp_path / "min_stage2.md"
+    assert cli_mod.cmd_evaluate(
+        parser.parse_args([
+            "evaluate", "--candidate", str(cand_pdf), "--refs-dir", str(refs_dir),
+            "--oral-refs-dir", str(oral_dir),
+            "--venue", "ICML", "--year", "2026", "--ref-year", "2025", "--token-mode", "min",
+            "--model", "mock:gpt-6.2-sol", "--no-cache", "--no-pdf", "--out", str(out_s2),
+        ])
+    ) == 0
+    s2_payload = json.loads(out_s2.with_suffix(".json").read_text(encoding="utf-8"))
+    assert s2_payload["oral_comparison"]["status"] == "scored"
+    assert s2_payload["oral_comparison"]["k_refs"] == 6
+    assert list(s2_payload["oral_comparison"]["ranking"]["dim_percentiles"]) == list(ranking_mod.V41_CORE_DIMENSIONS)
+    # Stage 1 (7+12+1+1+6=27) + Stage 2 (7+12+1+1+6=27) = 54 calls total
+    assert (ev_s2.stage_a, ev_s2.stage_b, ev_s2.c1, ev_s2.c2, ev_s2.c3) == (14, 24, 2, 2, 12)
+
+
+def test_v41_active_dims_validation() -> None:
+    from p_accept.rubric import validate_v41_stage_a_payload, v41_to_dossier
+
+    class _DummyEval(BaseOfflineEvaluator):
+        provider, model = "mock", "gpt-6.2-sol"
+
+        def complete_json(self, system_prompt: str, user_prompt: str, **kw):
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={})
+
+    cand_dos = TechnicalDossier("CAND", "mock:m", v41_to_dossier(validate_v41_stage_a_payload(_sample_v41_stage_a_payload(tag="CAND"))))
+    ref_dos = TechnicalDossier("REF1", "mock:m", v41_to_dossier(validate_v41_stage_a_payload(_sample_v41_stage_a_payload(tag="REF1"))))
+    for bad_dims in (("overall", "overall"), ("overall",)):
+        with pytest.raises(ValueError, match="active_dims"):
+            ranking_mod.run_comparative_ranking(
+                cand_dos, [ref_dos], _DummyEval(),
+                prompt_version=ranking_mod.V41_PROMPT_VERSION,
+                active_dims=bad_dims,
+            )
+
+
+    # Early-stopped screening result containing only 'overall' must not raise KeyError in feature_dict_v2()
+    partial_rk = ranking_mod.ComparativeRankResult(
+        candidate_key="C", model="m", k_refs=6, n_permutations=3,
+        dim_percentiles={"overall": 0.65}, dim_mean_ranks={"overall": 3.1},
+        pl_theta_candidate=0.1, pl_margin=0.05, rel_score_candidate=6.0,
+        rel_score_ref_mean=5.8, rel_score_ref_std=1.0, rel_score_z=0.2, perm_std_overall=0.0,
+    )
+    assert partial_rk.feature_dict_v2()["r_novelty"] == 0.65
+
+
+def test_v41_c1_c2_candidate_only_no_leak_and_truncation() -> None:
+    class _LeakAndTruncEval(BaseOfflineEvaluator):
+        provider, model = "mock", "gpt-6.2-sol"
+        supports_kv_cache = True
+
+        def __init__(self) -> None:
+            self.c2_prompts: list[str] = []
+            self.c3_prompts: list[str] = []
+
+        def complete_json(self, system_prompt: str, user_prompt: str, **kw):
+            if "Blind Evidence Prosecutor" in system_prompt:
+                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={
+                    "charges": [{"charge_id": "Q1", "claim_id": "C1", "charge_type": "unablated_confounder", "manuscript_span": "Sec 2", "challenge": "Check."}],
+                })
+            if "Evidence-Bound Manuscript Defender" in system_prompt:
+                self.c2_prompts.append(user_prompt)
+                return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={
+                    "resolutions": [{"charge_id": "Q1", "verification_status": "supported", "impact": "none", "evidence_span": "Sec 3", "affected_claims": ["C1"], "resolution_note": "Verified."}],
+                    "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"},
+                })
+            self.c3_prompts.append(user_prompt)
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={
+                "value_comparison": "V", "credibility_comparison": "H", "routing_override_note": "None.", "winner": "A", "verdict_reason": "A leads.",
+            })
+
+    long_cand = "Abstract\nMethod\n" + ("C" * 50000) + "\nAppendix Proof\n" + ("D" * 1000)
+    long_ref = "Abstract\nMethod\n" + ("R" * 50000) + "\nAppendix Proof\n" + ("E" * 1000)
+    leak_ev = _LeakAndTruncEval()
+    pw_res = ranking_mod.run_direct_pairwise_verification(
+        candidate_key="cand_k",
+        candidate_blind_text=long_cand,
+        anchor_refs=[("ref_k", long_ref)],
+        evaluator=leak_ev,
+        bidirectional=True,
+        workers=2,
+        prompt_version=ranking_mod.V41_PROMPT_VERSION,
+        v41_brief_map={
+            "cand_k": "- **Manuscript Visibility:** full_text=True, stage_c_truncated=False",
+            "ref_k": "- **Manuscript Visibility:** full_text=True, stage_c_truncated=False",
+        },
+        v41_claims_context_map={
+            "cand_k": "- Manuscript Visibility: full_text=True, stage_c_truncated=False\nC1: claim",
+        },
+        isolated_v41_arbitration=True,
+        v41_c1_c2_candidate_only=True,
+    )
+    assert len(leak_ev.c2_prompts) == 1
+    assert "stage_c_truncated=True" in leak_ev.c2_prompts[0]
+    assert "stage_c_truncated=False" not in leak_ev.c2_prompts[0]
+    assert len(leak_ev.c3_prompts) == 2
+    for c3_p in leak_ev.c3_prompts:
+        assert "[Isolated Defender Verification Table]" not in c3_p
+        assert "stage_c_truncated=True" in c3_p
+        assert "stage_c_truncated=False" not in c3_p
+    assert pw_res.defender_by_paper["cand_k"][0]["verification_status"] == "supported"
+
+
+def test_v41_protocol_receipt_token_modes_and_oral_k_fallback(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from p_accept.protocol import build_protocol_receipt
+
+    payload_base = json.loads(Path("examples/example_report_ICLR2025_Oral.json").read_text(encoding="utf-8"))
+    save_rcpt = build_protocol_receipt(
+        deviations=[], override_reason=None, k_refs=10, permutations=3, pipeline="v2",
+        ref_selection="topic_matched", ref_source="local:refs", ref_year=2025,
+        vision=True, independent_dims=True, pairwise=True, bidirectional_pairwise=True,
+        noise_scaling=True, blinding_audit_passed=True, token_mode="save",
+    )
+    assert save_rcpt["compliant"] is True
+    assert "Save Mode" in build_report_html({**payload_base, "protocol_audit": save_rcpt}, lang="en")
+    min_k10_rcpt = build_protocol_receipt(
+        deviations=[], override_reason=None, k_refs=10, permutations=3, pipeline="v2",
+        ref_selection="topic_matched", ref_source="local:refs", ref_year=2025,
+        vision=True, independent_dims=True, pairwise=True, bidirectional_pairwise=True,
+        noise_scaling=True, blinding_audit_passed=True, token_mode="min",
+    )
+    assert min_k10_rcpt["compliant"] is False
+    assert min_k10_rcpt["override_reason"] == "--token-mode min"
+    assert "Non-Standard Override" in build_report_html({**payload_base, "protocol_audit": min_k10_rcpt}, lang="en")
+    from p_accept.pdf_report import render_report_pdf
+    min_pdf = tmp_path / "min_mpl.pdf"
+    render_report_pdf({**payload_base, "protocol_audit": min_k10_rcpt}, min_pdf, engine="matplotlib")
+    with pymupdf.open(str(min_pdf)) as doc:
+        assert "NON-STANDARD OVERRIDE" in " ".join(p.get_text() for p in doc).upper()
+
+    for bad_mode in ("mni", "", "   "):
+        with pytest.raises(ValueError, match="--token-mode"):
+            build_protocol_receipt(
+                deviations=[], override_reason=None, k_refs=10, permutations=3, pipeline="v2",
+                ref_selection="topic_matched", ref_source="local:refs", ref_year=2025,
+                vision=True, independent_dims=True, pairwise=True, bidirectional_pairwise=True,
+                noise_scaling=True, blinding_audit_passed=True, token_mode=bad_mode,
+            )
+
+    seen_oral_k: list[int] = []
+
+    def _fake_oral_refs(cand, refs, venue, prior_yr, *, k=10, **_kw):
+        seen_oral_k.append(int(k))
+        raise FileNotFoundError("stop_after_capturing_k")
+
+    monkeypatch.setattr(cli_mod, "oral_references", _fake_oral_refs)
+    monkeypatch.setattr(cli_mod, "oral_eligible", lambda _pos: True)
+    cand_raw = RawPaper("cand_dup", "Candidate", "Abstract\nMethod\n" + ("word " * 100))
+    ref_raw = RawPaper("ref_dup", "Peer", "Abstract\nMethod\n" + ("word " * 100))
+    args_0 = SimpleNamespace(
+        oral_k=0, token_mode="min", no_oral=False, oral_awards=None,
+        oral_refs_dir=None, refs_dir=None, venue="ICLR",
+    )
+    res_s2 = cli_mod._run_stage2_oral_cohort(
+        args=args_0, cand=cand_raw, cand_path=tmp_path / "cand.pdf", stage1_refs=[ref_raw],
+        refs_dir=tmp_path, prior_yr=2025, cal_pred={"p_accept": 0.9, "positioning": {"label": "Accept"}},
+        models_to_run=["mock:gpt-6.2-sol"], use_v2=True, prompt_ver="v4_1", max_chars=10000,
+        use_vision=True, use_indep=True, use_pairwise=True, use_bidir=True, workers=1, ckpt=None,
+    )
+    assert seen_oral_k == [6]
+    assert res_s2["status"] == "failed"
+
+
+def test_v41_subagent_blind_order_and_defender_coverage(tmp_path: Path) -> None:
+    from p_accept.evaluators.subagent import export_subagent_tasks
+
+    sub_b2 = tmp_path / "b2_sub"
+    tasks_in = [
+        {"cache_key": f"ck_{i}_{side}", "stage": "stage_c", "result_field": "parsed", "system_prompt": "s", "user_prompt": side, "record_template": {"cand_side": side}}
+        for i in range(6)
+        for side in ("A", "B")
+    ]
+    tf = export_subagent_tasks(tasks_in, subagent_dir=sub_b2, stage="stage_c", checkpoint_path=tmp_path / "b2.sqlite", model_spec="host:subagent")
+    exported_sides = [t["record_template"]["cand_side"] for t in json.loads(tf.read_text(encoding="utf-8"))["tasks"]]
+    assert len(exported_sides) == 12
+    assert exported_sides != ["A", "B"] * 6
+
+    sub_b3 = tmp_path / "b3_sub"
+    def_tf = export_subagent_tasks(
+        [{
+            "cache_key": "ck_def", "stage": "stage_c_defender", "result_field": "parsed",
+            "system_prompt": "d", "user_prompt": "u", "record_template": {"expected_charge_ids": ["Q1"]},
+        }],
+        subagent_dir=sub_b3, stage="stage_c_isolated_pd", checkpoint_path=tmp_path / "b3.sqlite", model_spec="host:subagent",
+    )
+    bad_empty = tmp_path / "bad_empty.json"
+    bad_empty.write_text(json.dumps({"ck_def": {"resolutions": [], "routing_override": {"override": False}}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="omitted resolution"):
+        submit_subagent_results(def_tf, bad_empty)
+    bad_extra = tmp_path / "bad_extra.json"
+    bad_extra.write_text(json.dumps({
+        "ck_def": {
+            "resolutions": [
+                {"charge_id": "Q1", "verification_status": "supported", "impact": "none", "evidence_span": "Sec 1", "affected_claims": ["C1"], "resolution_note": "ok"},
+                {"charge_id": "Q999", "verification_status": "contradicted", "impact": "thesis_fatal", "evidence_span": "Sec 2", "affected_claims": ["C1"], "resolution_note": "fake"},
+            ],
+            "routing_override": {"override": False},
+        }
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="unexpected charge_id.*'Q999'"):
+        submit_subagent_results(def_tf, bad_extra)
+
+
+def test_v41_explicit_unique_charge_ids() -> None:
+    from p_accept.rubric import validate_v41_defender_payload, validate_v41_prosecutor_payload
+
+    with pytest.raises(ValueError, match="duplicate prosecutor charge_id"):
+        validate_v41_prosecutor_payload({
+            "charges": [
+                {"charge_id": "Q1", "claim_id": "C1", "charge_type": "unablated_confounder", "manuscript_span": "Sec 1", "challenge": "A."},
+                {"charge_id": "Q1", "claim_id": "C1", "charge_type": "hype_overreach", "manuscript_span": "Sec 2", "challenge": "B."},
+            ]
+        })
+    with pytest.raises(ValueError, match="charge_id"):
+        validate_v41_prosecutor_payload({
+            "charges": [{"claim_id": "C1", "charge_type": "unablated_confounder", "manuscript_span": "Sec 1", "challenge": "A."}]
+        })
+    with pytest.raises(ValueError, match="charge_id"):
+        validate_v41_defender_payload({
+            "resolutions": [{"verification_status": "supported", "impact": "none", "evidence_span": "Sec 1", "affected_claims": ["C1"], "resolution_note": "ok"}]
+        })

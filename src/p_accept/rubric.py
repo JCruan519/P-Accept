@@ -1769,15 +1769,20 @@ def validate_v41_prosecutor_payload(parsed: Any) -> dict[str, Any]:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("charges"), list):
         raise ValueError("v4_1 Stage C Prosecutor payload must include 'charges' list.")
     charges: list[dict[str, str]] = []
+    seen_charge_ids: set[str] = set()
     for idx, ch in enumerate(parsed["charges"], start=1):
         if not isinstance(ch, dict):
             raise ValueError("v4_1 Prosecutor charge must be a JSON object.")
+        cid = _req_str(ch, "charge_id", ctx=f"v4_1 charges[{idx}]")
+        if cid in seen_charge_ids:
+            raise ValueError(f"v4_1 duplicate prosecutor charge_id {cid!r}.")
+        seen_charge_ids.add(cid)
         ct = _req_str(ch, "charge_type", ctx=f"v4_1 charges[{idx}]").lower()
         if ct not in V41_CHARGE_TYPES:
             raise ValueError(f"v4_1 invalid charge_type {ct!r}.")
         charges.append(
             {
-                "charge_id": str(ch.get("charge_id") or f"Q{idx}").strip(),
+                "charge_id": cid,
                 "claim_id": str(ch.get("claim_id") or "C1").strip(),
                 "charge_type": ct,
                 "manuscript_span": _req_str(ch, "manuscript_span", ctx=f"v4_1 charges[{idx}]"),
@@ -1796,9 +1801,7 @@ def validate_v41_defender_payload(parsed: Any) -> dict[str, Any]:
     for idx, res in enumerate(parsed["resolutions"], start=1):
         if not isinstance(res, dict):
             raise ValueError("v4_1 Defender resolution must be a JSON object.")
-        cid = str(res.get("charge_id") or f"Q{idx}").strip()
-        if not cid:
-            raise ValueError(f"v4_1 resolutions[{idx}] charge_id must be non-empty.")
+        cid = _req_str(res, "charge_id", ctx=f"v4_1 resolutions[{idx}]")
         if cid in seen_charge_ids:
             raise ValueError(f"v4_1 duplicate defender charge_id {cid!r}.")
         seen_charge_ids.add(cid)
@@ -1826,6 +1829,31 @@ def validate_v41_defender_payload(parsed: Any) -> dict[str, Any]:
             "evidence_reason": str(ro.get("evidence_reason") or "None").strip(),
         },
     }
+
+
+def validate_v41_defender_charge_coverage(
+    def_parsed: dict[str, Any],
+    expected_charge_ids: Any,
+) -> dict[str, Any]:
+    """Ensure C2 Defender resolutions cover the exact set of Prosecutor charge IDs."""
+    exp = {str(cid).strip() for cid in (expected_charge_ids or []) if str(cid).strip()}
+    got = {
+        str(r.get("charge_id", "")).strip()
+        for r in (def_parsed.get("resolutions") or [])
+        if str(r.get("charge_id", "")).strip()
+    }
+    missing = sorted(exp - got)
+    extra = sorted(got - exp)
+    if missing and extra:
+        raise ValueError(
+            f"v4_1 Stage C Defender omitted resolution(s) for charge_id(s): {missing} "
+            f"and included unexpected charge_id(s): {extra}"
+        )
+    if missing:
+        raise ValueError(f"v4_1 Stage C Defender omitted resolution(s) for charge_id(s): {missing}")
+    if extra:
+        raise ValueError(f"v4_1 Stage C Defender included unexpected charge_id(s): {extra}")
+    return def_parsed
 
 
 def evaluate_paper_v41(

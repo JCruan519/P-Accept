@@ -8,6 +8,7 @@ each task in a fresh, isolated subagent without exposing file paths or peer iden
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import threading
@@ -146,8 +147,16 @@ def export_subagent_tasks(
     if assets_stage_dir.exists():
         shutil.rmtree(assets_stage_dir)
 
+    # Deterministically permute task order by cache_key hash so exported t01..tNN
+    # indices never leak Candidate-first or alternating A/B slot ordering.
+    blind_tasks = sorted(
+        tasks,
+        key=lambda t: hashlib.sha256(
+            f"{t.get('stage', stage)}:{t['cache_key']}".encode("utf-8")
+        ).hexdigest(),
+    )
     exported: list[dict[str, Any]] = []
-    for idx, task in enumerate(tasks, start=1):
+    for idx, task in enumerate(blind_tasks, start=1):
         staged_imgs: list[str] = []
         raw_blobs = task.get("_image_blobs") or []
         raw_imgs = task.get("image_paths") or []
@@ -264,9 +273,15 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
         validate_v41_prosecutor_payload(parsed)
         return
     if stage == "stage_c_defender":
-        from p_accept.rubric import validate_v41_defender_payload
+        from p_accept.rubric import (
+            validate_v41_defender_charge_coverage,
+            validate_v41_defender_payload,
+        )
 
-        validate_v41_defender_payload(parsed)
+        def_parsed = validate_v41_defender_payload(parsed)
+        expected_cids = tpl.get("expected_charge_ids")
+        if isinstance(expected_cids, list):
+            validate_v41_defender_charge_coverage(def_parsed, expected_cids)
         return
     if stage == "stage_b":
         expected_ids = tpl.get("expected_ids")

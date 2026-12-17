@@ -29,6 +29,7 @@ from p_accept.rubric import (
     render_v41_stage_c_prompts,
     ruler_prompt_digest,
     v41_prompt_digest,
+    validate_v41_defender_charge_coverage,
     validate_v41_defender_payload,
     validate_v41_prosecutor_payload,
 )
@@ -47,6 +48,13 @@ DIMENSIONS_V2: tuple[str, ...] = (
     "experiments",
     "clarity",
     "veto_resistance",
+    "overall",
+)
+
+V41_CORE_DIMENSIONS: tuple[str, ...] = (
+    "novelty",
+    "methodology",
+    "experiments",
     "overall",
 )
 
@@ -430,9 +438,10 @@ class ComparativeRankResult:
 
     def feature_dict_v2(self) -> dict[str, float]:
         """Veto-aware, anti-clarity-tax peer-anchored feature dictionary for P-Accept v2."""
-        r_nov = self.dim_percentiles["novelty"]
-        r_meth = self.dim_percentiles["methodology"]
-        r_exp = self.dim_percentiles["experiments"]
+        r_ov = self.dim_percentiles["overall"]
+        r_nov = self.dim_percentiles.get("novelty", r_ov)
+        r_meth = self.dim_percentiles.get("methodology", r_ov)
+        r_exp = self.dim_percentiles.get("experiments", r_ov)
         # Damped weakest-link across core dimensions: prevents a single localized weak axis
         # (e.g. empirical experiments on a pure-theory paper) from double-crushing a standout paper,
         # while still strongly penalizing papers weak on 2+ core axes.
@@ -790,9 +799,12 @@ def _build_perm_specs(
     seed: int,
     prompt_version: str,
     evaluator: BaseOfflineEvaluator,
+    build_joint_prefix: bool = True,
 ) -> list[dict[str, Any]]:
     n_items = len(cohort)
     specs: list[dict[str, Any]] = []
+    prompt_tag = _stage_b_template_digest(prompt_version, "joint") if build_joint_prefix else ""
+    eval_parts = CheckpointStore.evaluator_key_parts(evaluator) if build_joint_prefix else ()
     for perm_idx in range(n_permutations):
         seed_material = f"{seed}:{cand_key}:{','.join(ref_keys)}:{perm_idx}"
         perm_seed = int(hashlib.sha256(seed_material.encode("utf-8")).hexdigest()[:16], 16)
@@ -811,37 +823,39 @@ def _build_perm_specs(
             anon_ids.append(aid)
             dos = cohort[item_idx]
             cohort_ordered.append(dos)
-            blocks.append(dos.render_for_comparison(aid))
+            if build_joint_prefix:
+                blocks.append(dos.render_for_comparison(aid))
 
-        dossiers_block = "\n\n".join(blocks)
-        block_sha = hashlib.sha256(dossiers_block.encode("utf-8")).hexdigest()[:16]
-        shared_prefix = RANKING_FORK_PREFIX_TEMPLATE.format(
-            n_papers=n_items,
-            id_list_str=", ".join(anon_ids),
-            dossiers_block=dossiers_block,
-        )
-        prompt_tag = _stage_b_template_digest(prompt_version, "joint")
-        cache_key = CheckpointStore.make_key(
-            "rank_perm_v3",
-            prompt_version,
-            prompt_tag,
-            *CheckpointStore.evaluator_key_parts(evaluator),
-            block_sha,
-            perm_idx,
-        )
-        specs.append(
-            {
-                "perm_idx": perm_idx,
-                "anon_to_idx": anon_to_idx,
-                "idx_to_anon": idx_to_anon,
-                "anon_ids": anon_ids,
-                "cohort_ordered_dossiers": cohort_ordered,
-                "dossiers_block": dossiers_block,
-                "shared_prefix": shared_prefix,
-                "block_sha": block_sha,
-                "cache_key": cache_key,
-            }
-        )
+        spec_entry: dict[str, Any] = {
+            "perm_idx": perm_idx,
+            "anon_to_idx": anon_to_idx,
+            "idx_to_anon": idx_to_anon,
+            "anon_ids": anon_ids,
+            "cohort_ordered_dossiers": cohort_ordered,
+        }
+        if build_joint_prefix:
+            dossiers_block = "\n\n".join(blocks)
+            block_sha = hashlib.sha256(dossiers_block.encode("utf-8")).hexdigest()[:16]
+            spec_entry.update(
+                {
+                    "dossiers_block": dossiers_block,
+                    "shared_prefix": RANKING_FORK_PREFIX_TEMPLATE.format(
+                        n_papers=n_items,
+                        id_list_str=", ".join(anon_ids),
+                        dossiers_block=dossiers_block,
+                    ),
+                    "block_sha": block_sha,
+                    "cache_key": CheckpointStore.make_key(
+                        "rank_perm_v3",
+                        prompt_version,
+                        prompt_tag,
+                        *eval_parts,
+                        block_sha,
+                        perm_idx,
+                    ),
+                }
+            )
+        specs.append(spec_entry)
     return specs
 
 
@@ -1225,6 +1239,7 @@ def run_comparative_ranking(
     workers: int = 1,
     independent_dims: bool = True,
     screener: MinMarginalScreener | None = None,
+    active_dims: tuple[str, ...] | None = None,
 ) -> ComparativeRankResult:
     """Run M shuffled blind permutations of (candidate + K references) in parallel and aggregate.
 
@@ -1240,7 +1255,18 @@ def run_comparative_ranking(
     is_v2_prompt = prompt_version in V2_PROMPT_VERSIONS
     if prompt_version == V41_PROMPT_VERSION and not independent_dims:
         raise ValueError("prompt_version='v4_1' requires independent_dims=True to maintain V/H physical isolation.")
-    requested_dims = DIMENSIONS_V2 if is_v2_prompt else DIMENSIONS
+    default_dims = DIMENSIONS_V2 if is_v2_prompt else DIMENSIONS
+    if active_dims is None:
+        requested_dims = default_dims
+    else:
+        bad_dims = [d for d in active_dims if d not in default_dims]
+        required_dims = V41_CORE_DIMENSIONS if is_v2_prompt else ("overall",)
+        missing_req = [d for d in required_dims if d not in active_dims]
+        if not active_dims or bad_dims or missing_req or len(set(active_dims)) != len(active_dims):
+            raise ValueError(
+                f"Invalid active_dims={active_dims!r}; expected unique subset of {default_dims} containing {required_dims}."
+            )
+        requested_dims = tuple(active_dims)
 
     perm_specs = _build_perm_specs(
         cohort,
@@ -1250,6 +1276,7 @@ def run_comparative_ranking(
         seed=seed,
         prompt_version=prompt_version,
         evaluator=evaluator,
+        build_joint_prefix=not (prompt_version == V41_PROMPT_VERSION and independent_dims),
     )
 
     cert: ScreeningCertificate | None = None
@@ -2095,6 +2122,7 @@ def run_direct_pairwise_verification(
     v41_brief_map: dict[str, str] | None = None,
     v41_claims_context_map: dict[str, str] | None = None,
     isolated_v41_arbitration: bool = False,
+    v41_c1_c2_candidate_only: bool = False,
     diagnostic_triangle: bool = False,
     stratum_sizes: Sequence[int] | None = None,
 ) -> DirectPairwiseResult:
@@ -2115,30 +2143,57 @@ def run_direct_pairwise_verification(
     ex_head = 28000 if is_v41 else 24000
     ex_tail = 14000 if is_v41 else 12000
 
-    def _with_stage_c_vis(brief: str, ex_text: str) -> str:
-        ex_trunc = (
-            "[... middle text omitted" in ex_text
-            or "[... middle section omitted" in ex_text
-            or "[... appendix tail trimmed" in ex_text
-            or "[... technical appendix omitted" in ex_text
+    def _is_excerpt_truncated(ex_text: str) -> bool:
+        return any(
+            marker in ex_text
+            for marker in (
+                "[... middle text omitted",
+                "[... middle section omitted",
+                "[... appendix tail trimmed",
+                "[... technical appendix omitted",
+            )
         )
-        if not ex_trunc or not is_v41:
+
+    def _upgrade_trunc_flag(text: str) -> str | None:
+        if "stage_c_truncated=True" in text:
+            return text
+        if "stage_c_truncated=False" in text:
+            return text.replace("stage_c_truncated=False", "stage_c_truncated=True", 1)
+        return None
+
+    def _with_stage_c_vis(brief: str, ex_text: str) -> str:
+        if not is_v41 or not _is_excerpt_truncated(ex_text):
             return brief
+        upgraded = _upgrade_trunc_flag(brief)
+        if upgraded is not None:
+            return upgraded
         if "Stage C Excerpt Visibility" in brief:
             return brief
         note = "- **Stage C Excerpt Visibility:** stage_c_truncated=True (do not penalize omitted tables/sections beyond Stage C excerpt)"
         return f"{brief}\n{note}".strip()
 
     def _neutral_defender_context(pk: str, pbrief: str, ex_text: str) -> str:
+        ex_trunc = _is_excerpt_truncated(ex_text)
         if pk in claims_ctx_lookup and claims_ctx_lookup[pk].strip():
-            return claims_ctx_lookup[pk].strip()
+            base_ctx = claims_ctx_lookup[pk].strip()
+            if not (is_v41 and ex_trunc):
+                return base_ctx
+            upgraded = _upgrade_trunc_flag(base_ctx)
+            if upgraded is not None:
+                return upgraded
+            lines = base_ctx.splitlines()
+            for idx, ln in enumerate(lines):
+                if ln.startswith("- Manuscript Visibility:"):
+                    lines[idx] = f"{ln}, stage_c_truncated=True"
+                    return "\n".join(lines)
+            return f"{base_ctx}\n- Stage C Excerpt Visibility: stage_c_truncated=True"
         vis_notes: list[str] = []
         if pk in meta_lookup:
             vis_notes.append(f"Soft Routing: {meta_lookup[pk]}")
         for ln in (pbrief or "").splitlines():
             if ln.startswith(("Soft Routing:", "- **Manuscript Visibility:**", "- **Stage C Excerpt Visibility:**", "  - `C")):
                 vis_notes.append(ln)
-        if "[... technical appendix omitted" in ex_text or "[... middle text omitted" in ex_text or "[... appendix tail trimmed" in ex_text:
+        if ex_trunc:
             vis_notes.append("- Excerpt Status: truncated/appendix_omitted_for_budget=True")
         return "\n".join(vis_notes) if vis_notes else "N/A"
 
@@ -2162,9 +2217,11 @@ def run_direct_pairwise_verification(
     defender_brief_lookup: dict[str, str] = {}
     defender_by_paper: dict[str, list[dict[str, Any]]] = {}
     if is_v41 and isolated_v41_arbitration:
-        paper_items = [(candidate_key, cand_ex, brief_lookup.get(candidate_key, ""))] + [
-            (rk, ref_ex_map[rk], brief_lookup.get(rk, "")) for rk, _ in anchor_refs
-        ]
+        paper_items = [(candidate_key, cand_ex, brief_lookup.get(candidate_key, ""))]
+        if not v41_c1_c2_candidate_only:
+            paper_items.extend(
+                (rk, ref_ex_map[rk], brief_lookup.get(rk, "")) for rk, _ in anchor_refs
+            )
         p_sys = load_v41_prompt_text("v41_stage_c_prosecutor_system")
         d_sys = load_v41_prompt_text("v41_stage_c_defender_system")
         p_dig = v41_prompt_digest("v41_stage_c_prosecutor_system")
@@ -2209,9 +2266,7 @@ def run_direct_pairwise_verification(
                 if isinstance(c_d, dict) and isinstance(c_d.get("parsed"), dict):
                     try:
                         cand_def = validate_v41_defender_payload(c_d["parsed"])
-                        resolved_cids = {r["charge_id"] for r in cand_def["resolutions"]}
-                        if not (expected_cids - resolved_cids):
-                            def_parsed = cand_def
+                        def_parsed = validate_v41_defender_charge_coverage(cand_def, expected_cids)
                     except ValueError:
                         def_parsed = None
             if def_parsed is None:
@@ -2219,17 +2274,20 @@ def run_direct_pairwise_verification(
                     evaluator.queue_task(
                         cache_key=d_ck, stage="stage_c_defender", result_field="parsed",
                         system_prompt=d_sys, user_prompt=d_usr, max_tokens=800,
-                        record_template={"model": f"{evaluator.provider}:{evaluator.model}"},
+                        record_template={
+                            "model": f"{evaluator.provider}:{evaluator.model}",
+                            "expected_charge_ids": sorted(expected_cids),
+                        },
                     )
                     return pk, "", []
                 resp_d = evaluator.complete_json(d_sys, d_usr, temperature=0.0, max_tokens=800)
                 def_parsed = validate_v41_defender_payload(resp_d.parsed or {})
-                resolved_cids = {r["charge_id"] for r in def_parsed["resolutions"]}
-                missing_cids = sorted(expected_cids - resolved_cids)
-                if missing_cids:
-                    raise ValueError(f"v4_1 Stage C Defender omitted resolution(s) for charge_id(s): {missing_cids}")
+                validate_v41_defender_charge_coverage(def_parsed, expected_cids)
                 if checkpoint is not None:
                     checkpoint.put(d_ck, {"paper_key": pk, "parsed": def_parsed})
+
+            if v41_c1_c2_candidate_only:
+                return pk, "", list(def_parsed["resolutions"])
 
             _imp_prio = {"thesis_fatal": 0, "undetermined": 1, "localized_caveat": 2, "none": 3}
             _st_prio = {"contradicted": 0, "unsupported": 1, "scope_limited": 2, "unobservable": 3, "supported": 4, "not_applicable": 5}
@@ -2267,7 +2325,9 @@ def run_direct_pairwise_verification(
             pd_out = [_run_pd(it) for it in paper_items]
         if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
             raise SubagentTasksPending("stage_c_isolated_pd", evaluator.consume_pending_tasks())
-        defender_brief_lookup = {pk: txt for pk, txt, _res in pd_out if txt}
+        # In candidate-only C1/C2 mode, keep C2 resolutions for severity/reporting while
+        # withholding the Defender table from C3 Judge so Paper_A/B briefs stay symmetric.
+        defender_brief_lookup = {} if v41_c1_c2_candidate_only else {pk: txt for pk, txt, _res in pd_out if txt}
         defender_by_paper = {pk: res_list for pk, _txt, res_list in pd_out}
 
     # Build individual orientation jobs (2 per anchor if bidirectional, else 1 coin-flipped orientation)
@@ -2429,8 +2489,22 @@ def run_direct_pairwise_verification(
 
     max_w = min(max(1, int(workers)), max(1, len(call_jobs)))
     if max_w > 1 and len(call_jobs) > 1:
-        with ThreadPoolExecutor(max_workers=max_w) as ex:
-            duel_outputs = list(ex.map(_run_one_duel, call_jobs))
+        cand_a_jobs = [i for i, j in enumerate(call_jobs) if j["cand_is_a"]]
+        warmup_idx = (
+            cand_a_jobs[0]
+            if (len(cand_a_jobs) >= 2 and bidirectional and getattr(evaluator, "supports_kv_cache", True))
+            else None
+        )
+        if warmup_idx is not None:
+            duel_outputs = [({}, 0.0)] * len(call_jobs)
+            duel_outputs[warmup_idx] = _run_one_duel(call_jobs[warmup_idx])
+            rem_indices = [i for i in range(len(call_jobs)) if i != warmup_idx]
+            with ThreadPoolExecutor(max_workers=max_w) as ex:
+                for i, out in zip(rem_indices, ex.map(lambda idx: _run_one_duel(call_jobs[idx]), rem_indices)):
+                    duel_outputs[i] = out
+        else:
+            with ThreadPoolExecutor(max_workers=max_w) as ex:
+                duel_outputs = list(ex.map(_run_one_duel, call_jobs))
     else:
         duel_outputs = [_run_one_duel(j) for j in call_jobs]
     if getattr(evaluator, "is_host_subagent", False) and evaluator.pending_tasks:
@@ -2467,7 +2541,7 @@ def run_direct_pairwise_verification(
     details: list[dict[str, Any]] = []
 
     for idx, (ref_key, _) in enumerate(anchor_refs):
-        runs = grouped.get(idx, [])
+        runs = sorted(grouped.get(idx, []), key=lambda item: not bool(item[0]["cand_is_a"]))
         if bidirectional and len(runs) == 2:
             # First is cand_is_a=True, second is cand_is_a=False
             _, p_ab, _ = runs[0]

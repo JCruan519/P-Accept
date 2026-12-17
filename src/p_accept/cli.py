@@ -89,6 +89,7 @@ from p_accept.presets import (
 from p_accept.ranking import (
     DIMENSIONS,
     DIMENSIONS_V2,
+    V41_CORE_DIMENSIONS,
     DirectPairwiseResult,
     aggregate_pairwise_results,
     aggregate_rank_results,
@@ -99,12 +100,16 @@ from p_accept.ranking import (
     should_escalate_v41_stage_c,
 )
 from p_accept.protocol import (
+    MIN_MODE_K,
     MIN_PEER_PAGES,
     PoolAuditResult,
     STANDARD_MIN_K,
+    TOKEN_MODES,
     audit_reference_pool,
     build_protocol_receipt,
+    default_k_for_token_mode,
     format_protocol_block_error,
+    normalize_token_mode,
     validate_protocol_args,
 )
 from p_accept.report import format_report_markdown
@@ -342,6 +347,7 @@ def _run_single_model_stages(
     independent_dims: bool = True,
     evaluator: BaseOfflineEvaluator | None = None,
     visibility_by_pid: dict[str, dict[str, Any]] | None = None,
+    active_dims: tuple[str, ...] | None = None,
 ) -> tuple[TechnicalDossier, list[TechnicalDossier], Any]:
     """Run parallel Stage A dossiers and Stage B blind multi-permutation ranking for one evaluator."""
     ev = evaluator if evaluator is not None else create_evaluator(model_spec)
@@ -352,33 +358,30 @@ def _run_single_model_stages(
     for r, r_txt, r_imgs in zip(refs, ref_blind_texts, ref_imgs_list):
         all_jobs.append((r.paper_id, r_txt, r_imgs if ev_vision else None))
 
+    def _run_stage_a_job(job: tuple[str, str, list[str] | None]) -> TechnicalDossier:
+        pid, txt, imgs = job
+        return extract_dossier(
+            pid,
+            txt,
+            ev,
+            checkpoint=ckpt,
+            prompt_version=prompt_ver,
+            image_paths=imgs,
+            visibility_override=(visibility_by_pid or {}).get(pid),
+        )
+
     dossiers_by_id: dict[str, TechnicalDossier] = {}
-    if workers <= 1:
-        for pid, txt, imgs in all_jobs:
-            dossiers_by_id[pid] = extract_dossier(
-                pid,
-                txt,
-                ev,
-                checkpoint=ckpt,
-                prompt_version=prompt_ver,
-                image_paths=imgs,
-                visibility_override=(visibility_by_pid or {}).get(pid),
-            )
+    if workers <= 1 or len(all_jobs) <= 1:
+        for job in all_jobs:
+            dossiers_by_id[job[0]] = _run_stage_a_job(job)
     else:
+        fanout_jobs = all_jobs
+        # Warm up Stage A shared system-prompt KV prefix on the candidate before parallel peers.
+        if getattr(ev, "supports_kv_cache", True):
+            dossiers_by_id[all_jobs[0][0]] = _run_stage_a_job(all_jobs[0])
+            fanout_jobs = all_jobs[1:]
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = {
-                ex.submit(
-                    extract_dossier,
-                    pid,
-                    txt,
-                    ev,
-                    checkpoint=ckpt,
-                    prompt_version=prompt_ver,
-                    image_paths=imgs,
-                    visibility_override=(visibility_by_pid or {}).get(pid),
-                ): pid
-                for pid, txt, imgs in all_jobs
-            }
+            futs = {ex.submit(_run_stage_a_job, job): job[0] for job in fanout_jobs}
             for fut in as_completed(futs):
                 pid = futs[fut]
                 dossiers_by_id[pid] = fut.result()
@@ -400,6 +403,7 @@ def _run_single_model_stages(
         prompt_version=prompt_ver,
         workers=workers,
         independent_dims=independent_dims,
+        active_dims=active_dims,
     )
     return cand_dossier, ref_dossiers, rank_res
 
@@ -504,6 +508,7 @@ def _run_blind_cohort_pipeline(
     strict_pairwise: bool = True,
     post_stage_b_sanity: dict[str, Any] | None = None,
     codex_reasoning_effort: str | None = None,
+    token_mode: str = "standard",
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
     """Run blind Stage A + Stage B + Stage C over (candidate + K reference peers)."""
     import secrets as _secrets
@@ -532,6 +537,11 @@ def _run_blind_cohort_pipeline(
             f"{stage_prefix}[0.5/4] Vision disabled automatically: selected evaluator(s) do not support image inputs."
         )
     is_v41 = prompt_ver == V41_PROMPT_VERSION
+    norm_token_mode = normalize_token_mode(token_mode)
+    is_low_token_mode = norm_token_mode in ("save", "min")
+    stage_b_dims = V41_CORE_DIMENSIONS if (is_v41 and use_indep and is_low_token_mode) else None
+    use_diag_triangle = bool(is_v41 and norm_token_mode == "standard")
+    c1_c2_cand_only = bool(is_v41 and is_low_token_mode)
     eff_max_chars, eff_max_montages = compute_equalized_cohort_budget(
         refs, max_body_chars=max_chars, max_montages=3, preserve_technical_appendix=is_v41
     )
@@ -580,7 +590,11 @@ def _run_blind_cohort_pipeline(
         cand_imgs = imgs_by_pid[cand.paper_id]
         ref_imgs_list = [imgs_by_pid[r.paper_id] for r in refs]
 
-        dim_mode = "KV-cached independent aspect forks" if use_indep else "joint 6-dim"
+        dim_mode = (
+            f"KV-cached {'core-4' if stage_b_dims else '6'}-dim aspect forks"
+            if use_indep
+            else "joint 6-dim"
+        )
         print(
             f"{stage_prefix}[2/4] Running Stage B blind multi-permutation ranking "
             f"(K={len(refs)}, M={permutations}, {dim_mode}, workers={workers})..."
@@ -604,6 +618,7 @@ def _run_blind_cohort_pipeline(
                 independent_dims=use_indep,
                 evaluator=evaluators_by_spec[m_spec],
                 visibility_by_pid=visibility_by_pid,
+                active_dims=stage_b_dims,
             )
             per_model_results.append((m_spec, c_dos, r_res))
             if not primary_ref_dossiers:
@@ -679,11 +694,12 @@ def _run_blind_cohort_pipeline(
             ]
 
         duel_mode = "bidirectional A/B+B/A" if use_bidir else "single-order"
-        stage_c_desc = (
-            "full 3-step isolated V/H verification (C1 Prosecutor -> C2 Defender -> C3 Judge + triangle"
-            if is_v41
-            else "parallel direct pairwise verification"
-        )
+        if is_v41:
+            c1_c2_scope = "cand-only" if c1_c2_cand_only else "all-4"
+            tri_tag = " + triangle" if use_diag_triangle else ""
+            stage_c_desc = f"isolated V/H verification (C1->C2[{c1_c2_scope}] -> C3 Judge{tri_tag}"
+        else:
+            stage_c_desc = "parallel direct pairwise verification"
         print(
             f"{stage_prefix}[3/4] Running Stage C {stage_c_desc}, "
             f"{len(anchors)} {anchor_label}, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
@@ -708,7 +724,8 @@ def _run_blind_cohort_pipeline(
                 v41_brief_map=v41_brief_map,
                 v41_claims_context_map=v41_claims_context_map,
                 isolated_v41_arbitration=is_v41,
-                diagnostic_triangle=is_v41,
+                v41_c1_c2_candidate_only=c1_c2_cand_only,
+                diagnostic_triangle=use_diag_triangle,
                 stratum_sizes=stratum_sizes,
             )
             pw_results.append(r_pw)
@@ -717,7 +734,8 @@ def _run_blind_cohort_pipeline(
             _, post_esc_reasons = should_escalate_v41_stage_c(
                 ensemble_rank, pairwise_res, visibilities=cohort_vis
             )
-            esc_reasons = ["v41_full_3step_arbitration", *post_esc_reasons]
+            mode_reason = "v41_c1_c2_candidate_only" if c1_c2_cand_only else "v41_full_3step_arbitration"
+            esc_reasons = [mode_reason, *post_esc_reasons]
             pairwise_res.escalated = True
             pairwise_res.escalation_reasons = list(esc_reasons)
             for r_pw in pw_results:
@@ -761,7 +779,10 @@ def _run_stage2_oral_cohort(
     if getattr(args, "no_oral", False):
         return {"status": "disabled"}
 
-    oral_k = max(3, int(getattr(args, "oral_k", ORAL_K) or ORAL_K))
+    raw_oral_k = getattr(args, "oral_k", None)
+    token_mode = normalize_token_mode(getattr(args, "token_mode", "standard"))
+    default_oral_k = default_k_for_token_mode(token_mode, standard_k=ORAL_K)
+    oral_k = max(3, int(raw_oral_k) if (raw_oral_k is not None and int(raw_oral_k) > 0) else default_oral_k)
     award_quota = max(0, int(getattr(args, "oral_awards", AWARD_QUOTA) if getattr(args, "oral_awards", None) is not None else AWARD_QUOTA))
     explicit = getattr(args, "oral_refs_dir", None)
     oral_dir = Path(explicit) if explicit else refs_dir / "oral"
@@ -831,6 +852,7 @@ def _run_stage2_oral_cohort(
             post_stage_b_sanity=None,
             strict_pairwise=True,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
+            token_mode=token_mode,
         )
     except SubagentTasksPending:
         raise
@@ -1207,11 +1229,20 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     use_pairwise = use_v2 and not getattr(args, "no_pairwise", False)
     workers = max(1, int(getattr(args, "workers", 6)))
 
+    try:
+        token_mode = normalize_token_mode(getattr(args, "token_mode", "standard"))
+    except ValueError as exc:
+        print(f"Invalid {exc}.", file=sys.stderr)
+        return 2
+    raw_k = getattr(args, "k", None)
+    min_k_req = default_k_for_token_mode(token_mode)
+    eff_k = int(raw_k) if raw_k is not None else min_k_req
+
     cand_path = Path(args.candidate)
     cand = _load_candidate(cand_path)
     ref_selection = getattr(args, "ref_selection", "topic_matched")
     prior_yr = int(getattr(args, "ref_year", None) or ((args.year - 1) if args.year else 2025))
-    required_k = max(STANDARD_MIN_K, int(args.k)) if not override_reason else max(3, int(args.k))
+    required_k = max(min_k_req, eff_k) if not override_reason else max(3, eff_k)
 
     auto_fetched = False
     if args.refs_dir:
@@ -1239,7 +1270,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
 
     pool_audit = _load_stage1_pool(
-        cand, refs_dir, venue=args.venue, k=max(0, int(args.k)), ref_selection=ref_selection,
+        cand, refs_dir, venue=args.venue, k=max(0, eff_k), ref_selection=ref_selection,
         seed=args.seed, auto_fetched=auto_fetched,
     )
     refs = pool_audit.valid_refs
@@ -1400,6 +1431,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             strict_pairwise=True,
             post_stage_b_sanity=sanity_ctx,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
+            token_mode=token_mode,
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
@@ -1484,6 +1516,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         pool_audit=pool_audit,
         offline_isolation_mode="host_subagent" if is_host_subagent_run else "hard_sandbox",
         sanity_check=stage1_sanity,
+        token_mode=token_mode,
     )
 
     try:
@@ -1550,6 +1583,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "ref_year": prior_yr,
         "pipeline": "v2.5" if pairwise_res is not None else "v2",
         "prompt_version": prompt_ver,
+        "token_mode": token_mode,
         "venue_noise_info": {"noise_ratio_v": noise_v, "n_reviewers": n_rev},
         "protocol_audit": protocol_receipt,
         "sanity_check": stage1_sanity,
@@ -1742,6 +1776,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         year=year,
         accept_rate=None,
         k=10,
+        token_mode="standard",
         permutations=3,
         model=model,
         codex_reasoning_effort=None,
@@ -1860,7 +1895,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--candidate", required=True, help="Path to candidate PDF or Markdown")
     p_eval.add_argument("--refs-dir", default=None, help="Directory of prior-year accepted PDFs (if omitted, auto-fetches via presets, OpenAlex, or arXiv!)")
     p_eval.add_argument("--oral-refs-dir", default=None, help="Optional local folder of top-tier Oral/Award PDFs for Stage 2 standing (defaults to <refs-dir>/oral or preset auto-fetch)")
-    p_eval.add_argument("--oral-k", type=int, default=ORAL_K, help=f"Number of disjoint top-tier peers for Stage 2 standing (default: {ORAL_K})")
+    p_eval.add_argument("--oral-k", type=int, default=None, help=f"Number of disjoint top-tier peers for Stage 2 standing (default: {ORAL_K}, or {MIN_MODE_K} under --token-mode min)")
     p_eval.add_argument("--oral-awards", type=int, default=AWARD_QUOTA, help=f"Target number of official Best/Award ceiling peers in Stage 2 basket (default: {AWARD_QUOTA})")
     p_eval.add_argument("--no-oral", action="store_true", help="Skip Stage 2 top-tier Oral/Award cohort standing even when Stage 1 reaches Accept or Strong Accept")
     p_eval.add_argument("--ref-year", type=int, default=None, help="Prior year for auto-fetched references (default: year - 1)")
@@ -1869,7 +1904,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--venue", required=True, help="Target venue name (e.g., ICLR, NeurIPS, ICML, CVPR, ISCA, or any custom venue)")
     p_eval.add_argument("--year", type=int, default=None, help="Optional target venue year")
     p_eval.add_argument("--accept-rate", type=_accept_rate, default=None, help="Override historical acceptance rate pi_v in (0,1)")
-    p_eval.add_argument("--k", type=int, default=10, help="Reference pool size K (default: 10)")
+    p_eval.add_argument("--k", type=int, default=None, help=f"Reference pool size K (default: {STANDARD_MIN_K}, or {MIN_MODE_K} under --token-mode min)")
+    p_eval.add_argument(
+        "--token-mode",
+        choices=list(TOKEN_MODES),
+        default="standard",
+        help="Token budget mode: standard (full 6-dim, 4-paper C1/C2, triangle, K=10), save (core 4-dim M=3, candidate-only C1/C2, no triangle, K=10), or min (save + K=6)",
+    )
     p_eval.add_argument("--permutations", type=int, default=3, help="Number of blind permutations M (default: 3)")
     p_eval.add_argument(
         "--model",
