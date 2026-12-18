@@ -6,7 +6,7 @@
 
 **Compare your draft with real papers accepted at your target conference. Get an acceptance estimate and a review you can use to revise it.**
 
-[English](README.md) · [简体中文](README_CN.md) · [Quick start](#quick-start) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
+[English](README.md) · [简体中文](README_CN.md) · [How it works (YouTube)](https://youtu.be/Ruo38LDmRMA) · [Quick start](#quick-start) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
 
 [![Version](https://img.shields.io/badge/version-v4.1-0f172a.svg)](pyproject.toml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-1d4ed8.svg)](pyproject.toml)
