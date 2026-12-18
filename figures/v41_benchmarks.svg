@@ -5,42 +5,41 @@
 <path d="M0 68V18Q0 0 18 0H1062Q1080 0 1080 18V68Z" fill="#102b48"/>
 <text x="26" y="46" text-anchor="start" font-size="32" font-weight="800" fill="white">P-Accept v4.1   /   Benchmarks</text>
 <text x="1052" y="43" text-anchor="end" font-size="21" font-weight="600" fill="#dcebf9">AUC   0.5 random   ·   1.0 perfect</text>
-<rect x="16" y="84" width="391.00" height="390.00" rx="14" fill="white"/>
-<text x="37" y="125" text-anchor="start" font-size="26" font-weight="800" fill="#112d47">ICLR 2025 decisions</text>
-<text x="35" y="186" text-anchor="start" font-size="56" font-weight="800" fill="#2859b0">0.723</text>
-<text x="192" y="183" text-anchor="start" font-size="22" font-weight="700" fill="#2859b0">AUC</text>
-<text x="37" y="222" text-anchor="start" font-size="19" font-weight="500" fill="#425f75">60 held-out papers · Mean P(Accept)</text>
-<rect x="37" y="239" width="349.00" height="1.00" rx="0" fill="#d5e1ea"/>
-<text x="37" y="274" text-anchor="start" font-size="19" font-weight="600" fill="#112d47">Withdrawn</text>
-<rect x="149" y="259" width="164.00" height="16.00" rx="4" fill="#eaf0f7"/>
-<rect x="149" y="259" width="10.48" height="16.00" rx="4" fill="#8aa2bb"/>
-<text x="387" y="274" text-anchor="end" font-size="20" font-weight="700" fill="#112d47">6.4%</text>
-<text x="37" y="309" text-anchor="start" font-size="19" font-weight="600" fill="#112d47">Desk reject</text>
-<rect x="149" y="294" width="164.00" height="16.00" rx="4" fill="#eaf0f7"/>
-<rect x="149" y="294" width="38.39" height="16.00" rx="4" fill="#8aa2bb"/>
-<text x="387" y="309" text-anchor="end" font-size="20" font-weight="700" fill="#112d47">23.4%</text>
-<text x="37" y="344" text-anchor="start" font-size="19" font-weight="600" fill="#112d47">Reject</text>
-<rect x="149" y="329" width="164.00" height="16.00" rx="4" fill="#eaf0f7"/>
-<rect x="149" y="329" width="53.05" height="16.00" rx="4" fill="#8aa2bb"/>
-<text x="387" y="344" text-anchor="end" font-size="20" font-weight="700" fill="#112d47">32.4%</text>
-<text x="37" y="379" text-anchor="start" font-size="19" font-weight="600" fill="#112d47">Poster</text>
-<rect x="149" y="364" width="164.00" height="16.00" rx="4" fill="#eaf0f7"/>
-<rect x="149" y="364" width="60.45" height="16.00" rx="4" fill="#2859b0"/>
-<text x="387" y="379" text-anchor="end" font-size="20" font-weight="700" fill="#112d47">36.9%</text>
-<text x="37" y="414" text-anchor="start" font-size="19" font-weight="600" fill="#112d47">Spotlight</text>
-<rect x="149" y="399" width="164.00" height="16.00" rx="4" fill="#eaf0f7"/>
-<rect x="149" y="399" width="73.54" height="16.00" rx="4" fill="#2859b0"/>
-<text x="387" y="414" text-anchor="end" font-size="20" font-weight="700" fill="#112d47">44.8%</text>
-<text x="37" y="449" text-anchor="start" font-size="19" font-weight="600" fill="#112d47">Oral</text>
-<rect x="149" y="434" width="164.00" height="16.00" rx="4" fill="#eaf0f7"/>
-<rect x="149" y="434" width="117.51" height="16.00" rx="4" fill="#2859b0"/>
-<text x="387" y="449" text-anchor="end" font-size="20" font-weight="700" fill="#112d47">71.7%</text>
-<rect x="421" y="84" width="303.00" height="390.00" rx="14" fill="white"/>
-<text x="442" y="125" text-anchor="start" font-size="26" font-weight="800" fill="#112d47">Model agreement</text>
-<text x="440" y="186" text-anchor="start" font-size="56" font-weight="800" fill="#007966">0.937</text>
-<text x="597" y="183" text-anchor="start" font-size="19" font-weight="700" fill="#007966">Spearman ρ</text>
-<text x="442" y="222" text-anchor="start" font-size="19" font-weight="500" fill="#425f75">Two models · Same 60 papers</text>
-<rect x="442" y="239" width="261.00" height="1.00" rx="0" fill="#d5e1ea"/>
+<rect x="16" y="84" width="371.00" height="390.00" rx="14" fill="white"/>
+<text x="37" y="121" text-anchor="start" font-size="24" font-weight="700" fill="#112d47">ICLR 2025 decisions</text>
+<text x="35" y="187" font-size="48" font-weight="800" fill="#2859b0">0.723<tspan dx="14" font-size="22" font-weight="700">AUC</tspan></text>
+<text x="37" y="224" text-anchor="start" font-size="18" font-weight="500" fill="#425f75">60 test papers · Mean P(Accept)</text>
+<rect x="37" y="239" width="329.00" height="1.00" rx="0" fill="#d5e1ea"/>
+<text x="37" y="274" text-anchor="start" font-size="18" font-weight="600" fill="#112d47">Withdrawn</text>
+<rect x="162" y="259" width="128.00" height="16.00" rx="4" fill="#eaf0f7"/>
+<rect x="162" y="259" width="8.18" height="16.00" rx="4" fill="#8aa2bb"/>
+<text x="367" y="274" text-anchor="end" font-size="19" font-weight="700" fill="#112d47">6.4%</text>
+<text x="37" y="309" text-anchor="start" font-size="18" font-weight="600" fill="#112d47">Desk reject</text>
+<rect x="162" y="294" width="128.00" height="16.00" rx="4" fill="#eaf0f7"/>
+<rect x="162" y="294" width="29.96" height="16.00" rx="4" fill="#8aa2bb"/>
+<text x="367" y="309" text-anchor="end" font-size="19" font-weight="700" fill="#112d47">23.4%</text>
+<text x="37" y="344" text-anchor="start" font-size="18" font-weight="600" fill="#112d47">Reject</text>
+<rect x="162" y="329" width="128.00" height="16.00" rx="4" fill="#eaf0f7"/>
+<rect x="162" y="329" width="41.41" height="16.00" rx="4" fill="#8aa2bb"/>
+<text x="367" y="344" text-anchor="end" font-size="19" font-weight="700" fill="#112d47">32.4%</text>
+<text x="37" y="379" text-anchor="start" font-size="18" font-weight="600" fill="#112d47">Poster</text>
+<rect x="162" y="364" width="128.00" height="16.00" rx="4" fill="#eaf0f7"/>
+<rect x="162" y="364" width="47.18" height="16.00" rx="4" fill="#2859b0"/>
+<text x="367" y="379" text-anchor="end" font-size="19" font-weight="700" fill="#112d47">36.9%</text>
+<text x="37" y="414" text-anchor="start" font-size="18" font-weight="600" fill="#112d47">Spotlight</text>
+<rect x="162" y="399" width="128.00" height="16.00" rx="4" fill="#eaf0f7"/>
+<rect x="162" y="399" width="57.40" height="16.00" rx="4" fill="#2859b0"/>
+<text x="367" y="414" text-anchor="end" font-size="19" font-weight="700" fill="#112d47">44.8%</text>
+<text x="37" y="449" text-anchor="start" font-size="18" font-weight="600" fill="#112d47">Oral</text>
+<rect x="162" y="434" width="128.00" height="16.00" rx="4" fill="#eaf0f7"/>
+<rect x="162" y="434" width="91.71" height="16.00" rx="4" fill="#2859b0"/>
+<text x="367" y="449" text-anchor="end" font-size="19" font-weight="700" fill="#112d47">71.7%</text>
+<rect x="401" y="84" width="323.00" height="390.00" rx="14" fill="white"/>
+<text x="422" y="121" text-anchor="start" font-size="24" font-weight="700" fill="#112d47">Model agreement</text>
+<text x="420" y="187" font-size="48" font-weight="800" fill="#007966">0.937<tspan dx="14" font-size="18" font-weight="700">Spearman ρ</tspan></text>
+<text x="422" y="224" text-anchor="start" font-size="18" font-weight="500" fill="#425f75">Two models · Same 60 papers</text>
+<rect x="422" y="239" width="281.00" height="1.00" rx="0" fill="#d5e1ea"/>
+<g transform="translate(-10 0)">
 <rect x="503" y="257" width="1.00" height="168.00" rx="0" fill="#d5e1ea"/>
 <rect x="503" y="257" width="168.00" height="1.00" rx="0" fill="#d5e1ea"/>
 <rect x="545" y="257" width="1.00" height="168.00" rx="0" fill="#d5e1ea"/>
@@ -120,11 +119,11 @@
 <circle cx="662.46" cy="268.39" r="4.6" fill="#007966" fill-opacity=".76" stroke="white" stroke-width=".75"/>
 <circle cx="571.34" cy="333.88" r="4.6" fill="#007966" fill-opacity=".76" stroke="white" stroke-width=".75"/>
 <circle cx="651.07" cy="282.63" r="4.6" fill="#007966" fill-opacity=".76" stroke="white" stroke-width=".75"/>
+</g>
 <rect x="738" y="84" width="326.00" height="390.00" rx="14" fill="white"/>
-<text x="759" y="125" text-anchor="start" font-size="26" font-weight="800" fill="#112d47">Computer architecture</text>
-<text x="757" y="186" text-anchor="start" font-size="56" font-weight="800" fill="#6545b8">0.778</text>
-<text x="914" y="183" text-anchor="start" font-size="22" font-weight="700" fill="#6545b8">AUC</text>
-<text x="759" y="222" text-anchor="start" font-size="19" font-weight="500" fill="#425f75">15 winners · 30 other papers</text>
+<text x="759" y="121" text-anchor="start" font-size="24" font-weight="700" fill="#112d47">Architecture awards</text>
+<text x="757" y="187" font-size="48" font-weight="800" fill="#6545b8">0.778<tspan dx="14" font-size="22" font-weight="700">AUC</tspan></text>
+<text x="759" y="224" text-anchor="start" font-size="18" font-weight="500" fill="#425f75">15 winners · 30 other papers</text>
 <rect x="759" y="239" width="284.00" height="1.00" rx="0" fill="#d5e1ea"/>
 <rect x="762" y="422" width="276.00" height="2.00" rx="0" fill="#d5e1ea"/>
 <rect x="794" y="329.9733333333333" width="78.00" height="92.03" rx="5" fill="#617991"/>

@@ -74,31 +74,35 @@ def benchmarks(zh, engine, baseline):
     ]
 
     def panel(x, width, color, heading, score, metric, caption):
+        # Keep the gap relative to the rendered digits, even with a wider fallback font.
+        metric_size = 18 if metric == "Spearman ρ" else 22
         parts.extend([
             box(x, 84, width, 390, "white", 14),
-            text(x + 21, 125, heading, 26, INK, 800),
-            text(x + 19, 186, f"{score:.3f}", 56, color, 800),
-            text(x + 176, 183, metric, 19 if len(metric) > 5 else 22, color, 700),
-            text(x + 21, 222, caption, 19, MUTED, 500),
+            text(x + 21, 121, heading, 24, INK, 700),
+            f'<text x="{x + 19}" y="187" font-size="48" font-weight="800" fill="{color}">'
+            f'{score:.3f}<tspan dx="14" font-size="{metric_size}" font-weight="700">'
+            f'{escape(metric)}</tspan></text>',
+            text(x + 21, 224, caption, 18, MUTED, 500),
             box(x + 21, 239, width - 42, 1, GRID),
         ])
 
-    panel(16, 391, BLUE, "ICLR 2025 录用预测" if zh else "ICLR 2025 decisions",
+    panel(16, 371, BLUE, "ICLR 2025 录用预测" if zh else "ICLR 2025 decisions",
           scores["roc_auc"], "AUC",
-          f"{n} 篇独立测试论文 · 平均预测录用概率" if zh else f"{n} held-out papers · Mean P(Accept)")
+          f"{n} 篇独立测试论文 · 平均预测录用概率" if zh else f"{n} test papers · Mean P(Accept)")
     for i, (key, label, cn) in enumerate(TIERS):
         y = 267 + i * 35
         mean = test["tier_means_sol_oracle"][key]
         parts += [
-            text(37, y + 7, cn if zh else label, 19, INK, 600),
-            box(149, y - 8, 164, 16, "#eaf0f7", 4),
-            box(149, y - 8, mean * 164, 16, BLUE if i >= 3 else "#8aa2bb", 4),
-            text(387, y + 7, f"{mean:.1%}", 20, INK, 700, "end"),
+            text(37, y + 7, cn if zh else label, 18, INK, 600),
+            box(162, y - 8, 128, 16, "#eaf0f7", 4),
+            box(162, y - 8, mean * 128, 16, BLUE if i >= 3 else "#8aa2bb", 4),
+            text(367, y + 7, f"{mean:.1%}", 19, INK, 700, "end"),
         ]
 
-    panel(421, 303, TEAL, "模型排名一致性" if zh else "Model agreement",
+    panel(401, 323, TEAL, "模型排名一致性" if zh else "Model agreement",
           rho, "Spearman ρ", f"同一批 {n} 篇论文 · 两个模型" if zh else f"Two models · Same {n} papers")
     # Rank 1 is best. A point on the diagonal means both evaluators gave the same rank.
+    parts.append('<g transform="translate(-10 0)">')
     for j in range(5):
         parts.append(box(503 + j * 42, 257, 1, 168, GRID))
         parts.append(box(503, 257 + j * 42, 168, 1, GRID))
@@ -119,7 +123,9 @@ def benchmarks(zh, engine, baseline):
         parts.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4.6" fill="{TEAL}" '
                      'fill-opacity=".76" stroke="white" stroke-width=".75"/>')
 
-    panel(738, 326, violet, "计算机体系结构" if zh else "Computer architecture",
+    parts.append("</g>")
+
+    panel(738, 326, violet, "体系结构获奖预测" if zh else "Architecture awards",
           arch, "AUC",
           f"{winners} 篇获奖 · {regular} 篇普通录用论文" if zh else f"{winners} winners · {regular} other papers")
     parts.append(box(762, 422, 276, 2, GRID))
