@@ -21,6 +21,10 @@
 
 P-Accept 帮你做这个对比。默认情况下，它会从目标会议上一年录用的论文中找出十篇与你研究方向相近的工作，去除身份线索，再把你的稿件混入其中，打乱顺序进行盲评。你可以看到自己的工作处在什么水平、哪些结论缺少证据，以及投稿前最值得改什么。
 
+[![同样的 115 篇论文，直接提问与 P-Accept 的模型间平均绝对差分别为 16.4 和 10.2 个百分点。](figures/v41_agreement_zh.svg)](RESULTS.md)
+
+在 [v4.1 之前的对照实验](results/gemini_reduced_analysis.json)中，GPT-6.2-Sol 和 Gemini 4 Neon 对同一篇论文的录用概率估计更接近了。这个指标衡量两个模型的一致性，预测准不准还要对照真实录用结果。
+
 ## v4.1 有什么新变化？
 
 ### 论文写得漂亮，能骗过 AI 审稿人吗？
@@ -37,6 +41,10 @@ P-Accept 帮你做这个对比。默认情况下，它会从目标会议上一�
 | **可信度** | 论文给出的证明、实验和对比，能支撑它的核心结论吗？ |
 
 这两个问题的答案会直接影响你怎么改论文。如果想法有价值，但证据还不够，一个设计得当的实验就可能很有帮助。如果更简单的方法已经能解决同一个问题，再加几张表格又能带来多少价值？
+
+[![243 组模拟比较中，创新性较低的方案打平或胜出的次数分别为 v2.7 的 220 次、v4 ruler 的 182 次和 v4.1 的 0 次。](figures/v41_novelty_zh.svg)](results/v41/v41_cv_summary.json)
+
+[这项模拟测试](experiments/cv_v41_validation.py)把 27 组创新性较低、完成度高的评分与 9 组创新性较高、完成度略低的评分两两比较。它检验的是评分规则。能否从真实论文中识别创新性，还要用独立样本验证。
 
 [查看创新性评估提示词](prompts/v41_stage_b_value_system.md) · [帮我们发现误判](#你的论文能骗过-p-accept-吗)
 
@@ -72,6 +80,22 @@ p-accept evaluate --candidate ./draft.pdf --venue ICLR --year 2027 --lang zh --o
 
 **评估未公开的稿件前，请先确认使用哪个模型。** 自动选择模型时，程序可能调用已配置的 API 并产生费用。匿名化在本地完成，使用云端模型时，稿件内容仍会发送给服务商，其中可能包括页面图片。可通过 `--model` 指定模型。
 
+## 你会拿到什么？
+
+P-Accept 会生成 **PDF 评审报告**、Markdown 报告和 JSON 结果。建议先看审稿人认为最关键的问题，再对照各项排名，判断这个问题是否在多次比较中反复出现。
+
+[![Kinetix 的 v3.0 中文评审报告首页，估计录用概率为 91.3%，含各维度排名。](figures/report_pdf_preview_zh.png)](examples/example_report_ICLR2025_Oral_zh.pdf)
+
+*Kinetix · ICLR 2025 · v3.0 报告示例*　[查看完整中文 PDF](examples/example_report_ICLR2025_Oral_zh.pdf) · [英文 PDF](examples/example_report_ICLR2025_Oral.pdf)
+
+| v3.0 报告示例 | 目标会议 | 估计录用概率 | 评估结论 |
+|---|---|---:|---|
+| [Kinetix · 中文 PDF](examples/example_report_ICLR2025_Oral_zh.pdf) | ICLR | 91.3% | Strong Accept |
+| [Context Language Models · PDF](examples/example_report_CLM_ICLR2027.pdf) | ICLR | 86.9% | Strong Accept |
+| [RPU · PDF](examples/example_report_RPU_vs_ISCA2025.pdf) | ISCA | 17.7% | Borderline Reject |
+
+> **短稿提醒**　当程序读到正文页数上限时，如果 PDF 的正文比上限至少少三页，当前分支会直接给出 **Reject（0.5%）**。例如，上限为八页时，五页会触发规则，六页可以通过。标有 `PAGE LIMIT REJECT` 的报告没有经过学术评审，也没有创新性评分。
+
 ## 如何选择 Token 模式？
 
 **默认使用 Save。** 三种模式都会评估创新性、研究方法、实验、表达清晰度、可能导致拒稿的关键问题和整体贡献。
@@ -84,26 +108,9 @@ p-accept evaluate --candidate ./draft.pdf --venue ICLR --year 2027 --lang zh --o
 
 初稿想先看个大概，可以让助手使用 **Min**。投稿前想做更完整的检查，可以加上 `--token-mode standard`。实际消耗取决于论文长度、模型和缓存命中情况。表现较好的稿件还可能进入第二轮，与获奖论文或口头报告论文比较。加上 `--no-oral` 可以跳过第二轮。
 
-## 你会拿到什么？
-
-P-Accept 会生成 **PDF 评审报告**、Markdown 报告和 JSON 结果。建议先看审稿人认为最关键的问题，再对照各项排名，判断这个问题是否在多次比较中反复出现。
-
-<details>
-<summary>展开预览 v3.0 中文报告</summary>
-
-![录用概率与各维度相对排名示例](figures/report_pdf_preview_zh.png)
-
-</details>
-
-| v3.0 报告示例 | 目标会议 | 估计录用概率 | 评估结论 |
-|---|---|---:|---|
-| [Kinetix · 中文 PDF](examples/example_report_ICLR2025_Oral_zh.pdf) | ICLR | 91.3% | Strong Accept |
-| [Context Language Models · PDF](examples/example_report_CLM_ICLR2027.pdf) | ICLR | 86.9% | Strong Accept |
-| [RPU · PDF](examples/example_report_RPU_vs_ISCA2025.pdf) | ISCA | 17.7% | Borderline Reject |
-
-> **短稿提醒**　当程序读到正文页数上限时，如果 PDF 的正文比上限至少少三页，当前分支会直接给出 **Reject（0.5%）**。例如，上限为八页时，五页会触发规则，六页可以通过。标有 `PAGE LIMIT REJECT` 的报告没有经过学术评审，也没有创新性评分。
-
 ## 工作原理
+
+[![将稿件与十篇论文一同匿名化，打乱顺序，分别评估价值和证据，再给出录用概率与修改建议。](figures/v41_workflow_zh.svg)](prompts/README.md)
 
 1. **寻找可比的论文。** P-Accept 从 22 个会议的 55,787 条论文记录中检索相关工作，获取可下载的 PDF。运行 `p-accept search-peers --candidate ./draft.pdf --venue ICLR --year 2027` 可以预览匹配结果。
 2. **匿名盲评。** 程序去除身份线索，检查是否有遗漏，再打乱论文顺序。评审期间，模型只能依据提供的材料判断，不能联网检索。
@@ -122,6 +129,10 @@ p-accept evaluate --candidate ./draft.pdf --refs-dir ./accepted_papers \
 参评论文会随领域变化。目前各领域共用一套创新性评估提示词，请结合所在领域的实际标准判断评审意见是否合理。
 
 ## 结果有多可靠？
+
+[![在 60 篇 ICLR 2025 论文中，拒稿、海报、亮点报告和口头报告组的平均录用概率估计分别为 30.4%、33.7%、38.4% 和 72.5%。](figures/v41_outcomes_zh.svg)](results/v41/v41_cv_summary.json)
+
+口头报告组的平均得分明显更高，但拒稿组与海报组平均只差 **3.3 个百分点**。在录用线附近，建议优先看评审指出的具体问题。
 
 | v4.1 评估任务 | 论文数 | 结果 |
 |---|---:|---|
@@ -146,11 +157,11 @@ AI 生成的论文想法平平，却拿到了高分？一个真正有新意的�
 
 **请勿在公开 Issue 或 PR 中上传私密材料。** 请勿提交你以审稿人身份收到的保密稿件。
 
-**[私密提交反馈（支持中文和英文）](https://docs.google.com/forms/d/e/1FAIpQLSdqP-5tZoQCueEXCd4qZYNE1FvcNoQRaAaaH6etKGUVtW-NAA/viewform?usp=header)**
+**[上传 PDF 或留言](https://docs.google.com/forms/d/e/1FAIpQLSdqP-5tZoQCueEXCd4qZYNE1FvcNoQRaAaaH6etKGUVtW-NAA/viewform?usp=header)**
 
-只需说明评审漏掉了什么，无需上传论文。方便的话，请附上版本、模型、Token 模式和评估结论。你也可以提供已脱敏且有权分享的样本链接，请保留访问限制。
+表单只有两项，均可选。一份 PDF（最多 100 MB），以及一段说明误判原因的留言。Google 表单要求登录。上传时会记录账号姓名、邮箱和头像。请只分享有权提供的材料。
 
-仅项目负责人可查看反馈。材料只用于改进 P-Accept，90 天内删除。使用外部 AI 评估样本、公开匿名分析结论，均须分别征得你的同意。我们不会公布你的稿件或任何可识别身份的信息。如需提前删除，请使用原删除码再次提交表单。
+仅项目负责人可查看反馈，材料只用于改进 P-Accept，90 天内删除。我们不会公开稿件或身份信息。使用外部 AI 或公开匿名结论前，我们会另行征得同意。如需提前删除，请在同一表单中留言告知文件名和提交日期。
 
 ## 参与贡献
 

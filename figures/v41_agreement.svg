@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" width="1080" height="260" viewBox="0 0 1080 260" role="img">
+<title>How far apart were two models on the same paper?</title>
+<g font-family="Lato, Arial, Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="1080.00" height="260.00" rx="18" fill="#f5f9fc"/>
+<text x="42" y="51" text-anchor="start" font-size="31" font-weight="800" fill="#112d47">How far apart were two models on the same paper?</text>
+<text x="42" y="88" text-anchor="start" font-size="22" font-weight="400" fill="#425f75">Earlier benchmark  ·  115 matched papers  ·  Mean absolute gap in percentage points</text>
+<rect x="760" y="117" width="2.00" height="114.00" rx="0" fill="#d5e1ea"/>
+<text x="900" y="174" text-anchor="middle" font-size="54" font-weight="800" fill="#007966">38%</text>
+<text x="900" y="211" text-anchor="middle" font-size="23" font-weight="700" fill="#007966">smaller gap</text>
+<text x="42" y="155" text-anchor="start" font-size="23" font-weight="700" fill="#112d47">Direct prompt</text>
+<rect x="220" y="135" width="410.00" height="24.00" rx="5" fill="#56728a"/>
+<text x="648.0" y="156" text-anchor="start" font-size="27" font-weight="800" fill="#56728a">16.4</text>
+<text x="42" y="213" text-anchor="start" font-size="23" font-weight="700" fill="#112d47">P-Accept</text>
+<rect x="220" y="193" width="254.99" height="24.00" rx="5" fill="#2859b0"/>
+<text x="492.986208501041" y="214" text-anchor="start" font-size="27" font-weight="800" fill="#2859b0">10.2</text>
+</g></svg>

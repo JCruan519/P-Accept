@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="en" width="1080" height="411" viewBox="0 0 1080 411" role="img">
+<title>ICLR 2025  /  Estimated acceptance by outcome</title>
+<g font-family="Lato, Arial, Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="1080.00" height="411.00" rx="18" fill="#f5f9fc"/>
+<text x="42" y="49" text-anchor="start" font-size="31" font-weight="800" fill="#112d47">ICLR 2025  /  Estimated acceptance by outcome</text>
+<text x="42" y="86" text-anchor="start" font-size="22" font-weight="400" fill="#425f75">60 held-out papers  ·  Mean v4.1 ensemble estimates by actual outcome</text>
+<text x="90" y="352.0" text-anchor="end" font-size="18" font-weight="500" fill="#425f75">0%</text>
+<rect x="108" y="345.0" width="930.00" height="1.50" rx="0" fill="#d5e1ea"/>
+<text x="90" y="298.25" text-anchor="end" font-size="18" font-weight="500" fill="#425f75">25%</text>
+<rect x="108" y="291.25" width="930.00" height="1.50" rx="0" fill="#d5e1ea"/>
+<text x="90" y="244.5" text-anchor="end" font-size="18" font-weight="500" fill="#425f75">50%</text>
+<rect x="108" y="237.5" width="930.00" height="1.50" rx="0" fill="#d5e1ea"/>
+<text x="90" y="190.75" text-anchor="end" font-size="18" font-weight="500" fill="#425f75">75%</text>
+<rect x="108" y="183.75" width="930.00" height="1.50" rx="0" fill="#d5e1ea"/>
+<text x="90" y="137.0" text-anchor="end" font-size="18" font-weight="500" fill="#425f75">100%</text>
+<rect x="108" y="130.0" width="930.00" height="1.50" rx="0" fill="#d5e1ea"/>
+<rect x="144" y="330.509" width="84.00" height="14.49" rx="4" fill="#56728a"/>
+<text x="186" y="317.509" text-anchor="middle" font-size="23" font-weight="800" fill="#112d47">6.7%</text>
+<text x="186" y="381" text-anchor="middle" font-size="21" font-weight="600" fill="#112d47">Withdrawn</text>
+<rect x="299" y="300.237" width="84.00" height="44.76" rx="4" fill="#56728a"/>
+<text x="341" y="287.237" text-anchor="middle" font-size="23" font-weight="800" fill="#112d47">20.8%</text>
+<text x="341" y="381" text-anchor="middle" font-size="21" font-weight="600" fill="#112d47">Desk reject</text>
+<rect x="454" y="279.597" width="84.00" height="65.40" rx="4" fill="#56728a"/>
+<text x="496" y="266.597" text-anchor="middle" font-size="23" font-weight="800" fill="#112d47">30.4%</text>
+<text x="496" y="381" text-anchor="middle" font-size="21" font-weight="600" fill="#112d47">Reject</text>
+<rect x="609" y="272.5235" width="84.00" height="72.48" rx="4" fill="#007966"/>
+<text x="651" y="259.5235" text-anchor="middle" font-size="23" font-weight="800" fill="#112d47">33.7%</text>
+<text x="651" y="381" text-anchor="middle" font-size="21" font-weight="600" fill="#112d47">Poster</text>
+<rect x="764" y="262.4185" width="84.00" height="82.58" rx="4" fill="#007966"/>
+<text x="806" y="249.4185" text-anchor="middle" font-size="23" font-weight="800" fill="#112d47">38.4%</text>
+<text x="806" y="381" text-anchor="middle" font-size="21" font-weight="600" fill="#112d47">Spotlight</text>
+<rect x="919" y="189.1465" width="84.00" height="155.85" rx="4" fill="#007966"/>
+<text x="961" y="176.1465" text-anchor="middle" font-size="23" font-weight="800" fill="#112d47">72.5%</text>
+<text x="961" y="381" text-anchor="middle" font-size="21" font-weight="600" fill="#112d47">Oral</text>
+</g></svg>

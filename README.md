@@ -21,6 +21,10 @@ Ever asked an AI reviewer whether your paper could get into ICLR? A **7/10** sou
 
 P-Accept runs that comparison. By default, it finds ten related papers from the previous year, removes identifying details, and shuffles your draft in with them. You can see where your work stands, which claims need stronger evidence, and what to fix before submission.
 
+[![On the same 115 papers, the average absolute gap between two models fell from 16.4 to 10.2 percentage points.](figures/v41_agreement.svg)](RESULTS.md)
+
+In this [earlier test](results/gemini_reduced_analysis.json), GPT-6.2-Sol and Gemini 4 Neon gave closer estimates for the same papers. Agreement measures consistency. To check accuracy, [compare with real decisions](#how-reliable-is-it).
+
 ## What's new in v4.1?
 
 ### Can a well-written paper fool an AI reviewer?
@@ -37,6 +41,10 @@ Even v3.0 could give Paper B a high score. In v4.1 the reviewer considers two qu
 | **Credibility** | Do the proofs, experiments, and comparisons support those claims? |
 
 That distinction matters when you revise. If the idea is strong but the evidence is thin, a well-chosen experiment could help. If a simpler method already solves the problem, adding more tables may do little.
+
+[![In 243 simulated comparisons the lower-novelty profile tied or won 220 times with v2.7, 182 times with v4 ruler, and zero times with v4.1.](figures/v41_novelty.svg)](results/v41/v41_cv_summary.json)
+
+[This simulation](experiments/cv_v41_validation.py) pairs 27 polished, low-novelty score profiles with 9 more original profiles with weaker execution. It tests the scoring rule. Recognizing novelty in a real manuscript is a separate challenge.
 
 [See the novelty prompt](prompts/v41_stage_b_value_system.md) · [Help us catch mistakes](#can-you-fool-p-accept)
 
@@ -72,6 +80,24 @@ Prefer a guided setup? Run `p-accept wizard`. For a Chinese PDF, add `--lang zh`
 
 **Before reviewing an unpublished draft**, check your model provider. Automatic selection can use a configured API and consume paid quota. Blinding happens locally, but a cloud evaluator receives manuscript content, which can include page images. You can select a provider explicitly with `--model`.
 
+## What you get
+
+P-Accept writes a **PDF review**, a Markdown report, and a JSON result. Start with the reviewer's explanation of the biggest weakness. Use the rankings to see whether the same issue shows up across comparisons.
+
+[![Kinetix v3.0 review card showing a 91.3% acceptance estimate and peer rankings.](figures/report_pdf_preview.png)](examples/example_report_ICLR2025_Oral.pdf)
+
+*Kinetix · ICLR 2025 · v3.0 example*   [Open the full PDF](examples/example_report_ICLR2025_Oral.pdf) · [中文 PDF](examples/example_report_ICLR2025_Oral_zh.pdf)
+
+| Example from v3.0 | Target | Estimated P(Accept) | Verdict |
+|---|---|---:|---|
+| [Kinetix · PDF](examples/example_report_ICLR2025_Oral.pdf) | ICLR | 91.3% | Strong Accept |
+| [Context Language Models · PDF](examples/example_report_CLM_ICLR2027.pdf) | ICLR | 86.9% | Strong Accept |
+| [RPU · PDF](examples/example_report_RPU_vs_ISCA2025.pdf) | ISCA | 17.7% | Borderline Reject |
+
+> **Short drafts**
+>
+> When a main-text page limit is available, this branch automatically assigns **Reject (0.5%)** to PDFs more than two pages short of that limit. For an eight-page limit, five pages trigger the rule and six pass it. A `PAGE LIMIT REJECT` report contains no scientific review or novelty score.
+
 ## Choose a token mode
 
 **Save is the default.** All three modes evaluate novelty, methodology, experiments, clarity, potential reasons for rejection, and overall contribution.
@@ -84,28 +110,9 @@ Prefer a guided setup? Run `p-accept wizard`. For a Chinese PDF, add `--lang zh`
 
 Ask your agent to use **Min** for a first look or add `--token-mode standard` for a more thorough check. Actual token use depends on the papers, model, and cache. Strong submissions can trigger a second comparison with award or oral papers. Add `--no-oral` to skip it.
 
-## What you get
-
-P-Accept writes a **PDF review**, a Markdown report, and a JSON result. Start with the reviewer's explanation of the biggest weakness. Use the rankings to see whether the same issue shows up across comparisons.
-
-<details>
-<summary>Preview a v3.0 report</summary>
-
-![Example review card with acceptance estimate and peer rankings](figures/report_pdf_preview.png)
-
-</details>
-
-| Example from v3.0 | Target | Estimated P(Accept) | Verdict |
-|---|---|---:|---|
-| [Kinetix · PDF](examples/example_report_ICLR2025_Oral.pdf) | ICLR | 91.3% | Strong Accept |
-| [Context Language Models · PDF](examples/example_report_CLM_ICLR2027.pdf) | ICLR | 86.9% | Strong Accept |
-| [RPU · PDF](examples/example_report_RPU_vs_ISCA2025.pdf) | ISCA | 17.7% | Borderline Reject |
-
-> **Short drafts**
->
-> When a main-text page limit is available, this branch automatically assigns **Reject (0.5%)** to PDFs more than two pages short of that limit. For an eight-page limit, five pages trigger the rule and six pass it. A `PAGE LIMIT REJECT` report contains no scientific review or novelty score.
-
 ## How it works
+
+[![Match ten papers, hide identities, compare value and evidence, and produce a review.](figures/v41_workflow.svg)](prompts/README.md)
 
 1. **Find comparable papers.** P-Accept searches 55,787 paper records across 22 conferences and retrieves available PDFs. Preview the matches with `p-accept search-peers --candidate ./draft.pdf --venue ICLR --year 2027`.
 2. **Blind the review.** The program removes identifying cues, checks for remaining identifiers, and shuffles the papers. The evaluator reviews the supplied material without web search.
@@ -124,6 +131,10 @@ p-accept evaluate --candidate ./draft.pdf --refs-dir ./accepted_papers \
 The comparison papers change with the field. The novelty prompt is shared across disciplines, so check whether its reasoning fits your field.
 
 ## How reliable is it?
+
+[![Mean estimates on 60 ICLR 2025 papers ranged from 30.4% for rejects to 33.7% for posters, 38.4% for spotlights, and 72.5% for oral papers.](figures/v41_outcomes.svg)](results/v41/v41_cv_summary.json)
+
+Oral papers stand out. Rejected papers and posters were only **3.3 percentage points** apart on average. Near the cutoff, pay particular attention to the specific concerns in the review.
 
 | v4.1 evaluation | Papers | Result |
 |---|---:|---|
@@ -148,11 +159,11 @@ Did an AI-generated paper get a high score for a trivial idea? Did we miss a gen
 
 **Keep private material out of GitHub issues and pull requests.** Never share a manuscript you received in confidence as a reviewer.
 
-**[Send confidential feedback (English or 中文)](https://docs.google.com/forms/d/e/1FAIpQLSdqP-5tZoQCueEXCd4qZYNE1FvcNoQRaAaaH6etKGUVtW-NAA/viewform?usp=header)**
+**[Upload a PDF or leave a message](https://docs.google.com/forms/d/e/1FAIpQLSdqP-5tZoQCueEXCd4qZYNE1FvcNoQRaAaaH6etKGUVtW-NAA/viewform?usp=header)**
 
-A short description is enough. Tell us what the reviewer missed and, if possible, include the version, model, token mode, and verdict. You can optionally share a restricted link to a redacted example you have permission to share.
+Both fields are optional. Attach one PDF (up to 100 MB), tell us what the review missed, or do both. Google requires sign-in and records your account name, email, and photo when you upload a file. Share only material you have permission to share.
 
-Only the project owner reviews submissions. We use them to improve P-Accept and delete them within 90 days. External AI evaluation and publication of anonymized findings each require your separate consent. We never publish your manuscript or identifying details. To request early deletion, submit the form again with your original deletion code.
+Only the project owner reviews submissions. We use them to improve P-Accept and delete them within 90 days. We never publish your paper or identity. We’ll ask separately before using external AI or sharing anonymized findings. For early deletion, use the same form and mention the filename and submission date.
 
 ## Contributing
 
