@@ -1,6 +1,6 @@
 # P-Accept: Technical Methodology & Experimental Plan
 
-This document specifies the formal architecture, statistical calibration model, experimental protocol, and open-source software design for **P-Accept**.
+This document specifies the initial formal architecture, statistical calibration model, experimental protocol, and repository blueprint for **P-Accept** (`v1`–`v2.5`). For the active `v4_1` decoupled $V/H$ verifier specification, mathematical proofs, and closed legacy routes, see [`PROOF.md`](PROOF.md) and [`README.md`](README.md).
 
 ---
 

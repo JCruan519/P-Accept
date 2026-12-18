@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import hashlib
 import json
 import shutil
 import sys
@@ -26,12 +28,17 @@ from p_accept.blind import (
 )
 from p_accept.calibration import (
     DEFAULT_FORWARD_YEAR_RECENCY_OFFSET,
-    FEATURE_COLUMNS,
     FEATURE_COLUMNS_V2,
+    V41_FEATURE_COLUMNS,
+    MonotoneBordaCalibrator,
     PriorAdjustedCalibrator,
     apply_stage2_strong_accept_gate,
+    bayes_optimal_decision,
+    check_calibration_support,
     classify_positioning,
-    predict_fused_with_ci,
+    compute_vh_contribution_features,
+    load_calibrator,
+    predict_v41_fused_with_ci,
 )
 from p_accept.dossier import (
     TechnicalDossier,
@@ -67,7 +74,6 @@ from p_accept.oral import (
     eligible as oral_eligible,
     format_basket_mix,
     oral_references,
-    ordinal,
     recency_adjusted_score,
     search_oral_peers,
 )
@@ -84,23 +90,41 @@ from p_accept.presets import (
 from p_accept.ranking import (
     DIMENSIONS,
     DIMENSIONS_V2,
+    V41_CORE_DIMENSIONS,
+    V41_SAVE_DIM_PERMS,
+    ComparativeRankResult,
     DirectPairwiseResult,
     aggregate_pairwise_results,
     aggregate_rank_results,
+    compute_symmetric_borda,
     run_comparative_ranking,
     run_direct_pairwise_verification,
+    select_stratified_pairwise_anchors,
+    should_escalate_v41_stage_c,
 )
 from p_accept.protocol import (
+    DEFAULT_TOKEN_MODE,
+    LOW_TOKEN_MODE_PERMUTATIONS,
+    MIN_MODE_K,
     MIN_PEER_PAGES,
     PoolAuditResult,
     STANDARD_MIN_K,
+    STANDARD_MIN_PERMUTATIONS,
+    TOKEN_MODES,
     audit_reference_pool,
     build_protocol_receipt,
+    default_k_for_token_mode,
+    default_permutations_for_token_mode,
     format_protocol_block_error,
+    normalize_token_mode,
     validate_protocol_args,
 )
 from p_accept.report import format_report_markdown
 from p_accept.resources import bundled_path
+from p_accept.rubric import (
+    V41_PROMPT_VERSION,
+    reconcile_v41_fatal_flaw_severity,
+)
 from p_accept.sanity import (
     build_peer_entries_from_stage,
     classify_evaluator_model,
@@ -111,22 +135,39 @@ from p_accept.sanity import (
 )
 
 DEFAULT_VENUES_YAML = bundled_path("configs", "venues.yaml")
-DEFAULT_WEIGHTS_V1_JSON = bundled_path("configs", "calibration_weights_codex_gpt-6.2-sol.json")
 DEFAULT_WEIGHTS_V2_JSON = bundled_path("configs", "calibration_weights_v2_codex_gpt-6.2-sol.json")
 DEFAULT_WEIGHTS_PW_JSON = bundled_path("configs", "calibration_weights_v25_pairwise_sol.json")
-DEFAULT_WEIGHTS_JSON = DEFAULT_WEIGHTS_V2_JSON if DEFAULT_WEIGHTS_V2_JSON.exists() else DEFAULT_WEIGHTS_V1_JSON
+DEFAULT_WEIGHTS_V41_LW_JSON = bundled_path("configs", "calibration_weights_v41_lw.json")
+DEFAULT_WEIGHTS_V41_PW_JSON = bundled_path("configs", "calibration_weights_v41_pw.json")
+DEFAULT_WEIGHTS_JSON = DEFAULT_WEIGHTS_V41_LW_JSON
+
+
+def _lookup_venue_entry(
+    venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML
+) -> tuple[str | None, dict[str, Any], dict[str, Any]]:
+    """Resolve canonical venue name, venue dict, and optional year override dict."""
+    if not venues_yaml.exists():
+        return None, {}, {}
+    cfg = yaml.safe_load(venues_yaml.read_text(encoding="utf-8")) or {}
+    venues = cfg.get("venues") or {}
+    key_map = {k.lower(): k for k in venues}
+    canon = key_map.get(normalize_venue_name(venue).lower())
+    if not canon:
+        return None, {}, {}
+    vinfo = venues[canon] if isinstance(venues[canon], dict) else {}
+    yinfo: dict[str, Any] = {}
+    if year is not None and isinstance(vinfo.get("by_year"), dict):
+        raw_y = vinfo["by_year"].get(year) or vinfo["by_year"].get(str(year))
+        if isinstance(raw_y, dict):
+            yinfo = raw_y
+    return canon, vinfo, yinfo
 
 
 def lookup_venue_params(
     venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML, *, warn: bool = False
 ) -> tuple[float, float | None, float | None]:
     """Resolve (accept_rate pi_v, noise_ratio_v, n_reviewers) from configs/venues.yaml."""
-    if not venues_yaml.exists():
-        return 0.25, None, None
-    cfg = yaml.safe_load(venues_yaml.read_text(encoding="utf-8")) or {}
-    venues = cfg.get("venues") or {}
-    key_map = {k.lower(): k for k in venues}
-    canon = key_map.get(normalize_venue_name(venue).lower())
+    canon, vinfo, yinfo = _lookup_venue_entry(venue, year=year, venues_yaml=venues_yaml)
     if not canon:
         if warn:
             print(
@@ -135,20 +176,79 @@ def lookup_venue_params(
                 file=sys.stderr,
             )
         return 0.25, None, None
-    vinfo = venues[canon]
     pi_v = float(vinfo.get("default_accept_rate", 0.25))
     noise_v = float(vinfo["noise_ratio_v"]) if "noise_ratio_v" in vinfo else None
     n_rev = float(vinfo["n_reviewers"]) if "n_reviewers" in vinfo else None
-    if year is not None and isinstance(vinfo.get("by_year"), dict):
-        yinfo = vinfo["by_year"].get(year) or vinfo["by_year"].get(str(year))
-        if isinstance(yinfo, dict):
-            if "accept_rate" in yinfo:
-                pi_v = float(yinfo["accept_rate"])
-            if "noise_ratio_v" in yinfo:
-                noise_v = float(yinfo["noise_ratio_v"])
-            if "n_reviewers" in yinfo:
-                n_rev = float(yinfo["n_reviewers"])
+    if "accept_rate" in yinfo:
+        pi_v = float(yinfo["accept_rate"])
+    if "noise_ratio_v" in yinfo:
+        noise_v = float(yinfo["noise_ratio_v"])
+    if "n_reviewers" in yinfo:
+        n_rev = float(yinfo["n_reviewers"])
     return pi_v, noise_v, n_rev
+
+
+def lookup_venue_page_limit(
+    venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML
+) -> int | None:
+    """Resolve main-body page limit for target venue/year from configs/venues.yaml."""
+    canon, vinfo, yinfo = _lookup_venue_entry(venue, year=year, venues_yaml=venues_yaml)
+    if not canon:
+        return None
+    raw = yinfo.get("main_body_page_limit", vinfo.get("main_body_page_limit"))
+    return int(raw) if raw is not None else None
+
+
+_VENUE_META_SIDECAR = "venue_meta.json"
+
+
+def _pin_venue_page_limit(directory: Path, venue: str, year: int | None, limit: int) -> None:
+    """Persist the resolved target venue/year main-body page limit tag in a ref directory."""
+    directory.mkdir(parents=True, exist_ok=True)
+    meta_path = directory / _VENUE_META_SIDECAR
+    meta: dict[str, Any] = {}
+    if meta_path.is_file():
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except (OSError, ValueError):
+            pass
+    meta.update(
+        {
+            "venue": normalize_venue_name(venue),
+            "year": int(year) if year is not None else None,
+            "main_body_page_limit": int(limit),
+        }
+    )
+    meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+
+def _read_pinned_venue_page_limit(
+    directory: Path | None, *, venue: str | None = None, year: int | None = None
+) -> int | None:
+    """Read a pinned main-body page limit tag from refs_dir/venue_meta.json if it matches venue/year."""
+    if directory is None:
+        return None
+    meta_path = directory / _VENUE_META_SIDECAR
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if venue and data.get("venue") and normalize_venue_name(str(data["venue"])).lower() != normalize_venue_name(venue).lower():
+        return None
+    if year is not None and data.get("year") is not None:
+        try:
+            if int(data["year"]) > int(year):
+                return None
+        except (TypeError, ValueError):
+            return None
+    raw = data.get("main_body_page_limit")
+    return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
 
 
 def lookup_venue_accept_rate(venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML) -> float:
@@ -172,32 +272,6 @@ def _load_candidate(path: Path) -> RawPaper:
         source_path=str(path),
         label="candidate",
     )
-
-
-def _select_pairwise_anchors(
-    ref_ordered_keys: list[str],
-    ref_blind_map: dict[str, str],
-    n_anchors: int = 3,
-) -> list[tuple[str, str]]:
-    """Select stratified accepted anchor peers (#2, #5, #8 for K=10) for head-to-head verification."""
-    keys = [k for k in ref_ordered_keys if k in ref_blind_map]
-    if not keys:
-        keys = list(ref_blind_map.keys())
-    n = len(keys)
-    if n <= n_anchors:
-        return [(k, ref_blind_map[k]) for k in keys]
-    quantiles = (0.15, 0.45, 0.78) if n_anchors == 3 else np.linspace(0.15, 0.85, n_anchors)
-    picked: list[str] = []
-    for q in quantiles:
-        idx = int(min(n - 1, max(0, round(float(q) * (n - 1)))))
-        if keys[idx] not in picked:
-            picked.append(keys[idx])
-    for k in keys:
-        if len(picked) >= n_anchors:
-            break
-        if k not in picked:
-            picked.append(k)
-    return [(k, ref_blind_map[k]) for k in picked[:n_anchors]]
 
 
 def cmd_presets(args: argparse.Namespace) -> int:
@@ -246,10 +320,14 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
     if preset is not None and matches and args.download_dir is not None:
         result = download_preset_peers(preset, matches, k=args.k, cache_dir=args.download_dir)
         paths = result["pdf_paths"]
+    page_limit = getattr(args, "main_page_limit", None) or lookup_venue_page_limit(args.venue, year=args.year)
+    if page_limit is not None and args.download_dir is not None:
+        _pin_venue_page_limit(args.download_dir, args.venue, args.year, page_limit)
 
     if args.json:
         print(json.dumps({
-            "preset": preset, "matches": matches, "pdf_paths": [str(pdf) for pdf in paths],
+            "preset": preset, "main_body_page_limit": page_limit,
+            "matches": matches, "pdf_paths": [str(pdf) for pdf in paths],
         }, ensure_ascii=False, indent=2))
     elif preset is None:
         print(f"No preset catalog found for {args.venue}.")
@@ -267,11 +345,17 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
             print(f"Downloaded or reused {len(paths)} PDF(s)")
             for pdf in paths:
                 print(pdf)
+        if page_limit is not None:
+            print(f"[Step 1] Venue main_body_page_limit={page_limit} ({args.venue}{f' {args.year}' if args.year else ''})")
     return 0
 
 
 def cmd_fetch_refs(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir)
+    page_limit = getattr(args, "main_page_limit", None) or lookup_venue_page_limit(args.venue, year=args.year)
+    if page_limit is not None:
+        _pin_venue_page_limit(out_dir, args.venue, args.year, page_limit)
+        print(f"[Step 1] Pinned venue tag: main_body_page_limit={page_limit}")
     if args.source == "auto":
         saved = fetch_venue_references(
             venue=args.venue,
@@ -335,6 +419,7 @@ def cmd_blind(args: argparse.Namespace) -> int:
         max_body_chars=args.max_chars,
         include_title=False,
         strict=True,
+        preserve_technical_appendix=True,
     )
     arena, manifest = pool.save(args.out_dir, args.sealed_dir)
     print(f"Blinded & shuffled {len(pool.papers)} papers (ALL passed automated leakage audit).")
@@ -359,7 +444,10 @@ def _run_single_model_stages(
     ckpt: CheckpointStore | None,
     independent_dims: bool = True,
     evaluator: BaseOfflineEvaluator | None = None,
-) -> tuple[TechnicalDossier, Any]:
+    visibility_by_pid: dict[str, dict[str, Any]] | None = None,
+    active_dims: tuple[str, ...] | None = None,
+    dim_perm_limits: dict[str, int] | None = None,
+) -> tuple[TechnicalDossier, list[TechnicalDossier], Any]:
     """Run parallel Stage A dossiers and Stage B blind multi-permutation ranking for one evaluator."""
     ev = evaluator if evaluator is not None else create_evaluator(model_spec)
     ev_vision = bool(getattr(ev, "supports_vision", True))
@@ -369,26 +457,30 @@ def _run_single_model_stages(
     for r, r_txt, r_imgs in zip(refs, ref_blind_texts, ref_imgs_list):
         all_jobs.append((r.paper_id, r_txt, r_imgs if ev_vision else None))
 
+    def _run_stage_a_job(job: tuple[str, str, list[str] | None]) -> TechnicalDossier:
+        pid, txt, imgs = job
+        return extract_dossier(
+            pid,
+            txt,
+            ev,
+            checkpoint=ckpt,
+            prompt_version=prompt_ver,
+            image_paths=imgs,
+            visibility_override=(visibility_by_pid or {}).get(pid),
+        )
+
     dossiers_by_id: dict[str, TechnicalDossier] = {}
-    if workers <= 1:
-        for pid, txt, imgs in all_jobs:
-            dossiers_by_id[pid] = extract_dossier(
-                pid, txt, ev, checkpoint=ckpt, prompt_version=prompt_ver, image_paths=imgs
-            )
+    if workers <= 1 or len(all_jobs) <= 1:
+        for job in all_jobs:
+            dossiers_by_id[job[0]] = _run_stage_a_job(job)
     else:
+        fanout_jobs = all_jobs
+        # Warm up Stage A shared system-prompt KV prefix on the candidate before parallel peers.
+        if getattr(ev, "supports_kv_cache", True):
+            dossiers_by_id[all_jobs[0][0]] = _run_stage_a_job(all_jobs[0])
+            fanout_jobs = all_jobs[1:]
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = {
-                ex.submit(
-                    extract_dossier,
-                    pid,
-                    txt,
-                    ev,
-                    checkpoint=ckpt,
-                    prompt_version=prompt_ver,
-                    image_paths=imgs,
-                ): pid
-                for pid, txt, imgs in all_jobs
-            }
+            futs = {ex.submit(_run_stage_a_job, job): job[0] for job in fanout_jobs}
             for fut in as_completed(futs):
                 pid = futs[fut]
                 dossiers_by_id[pid] = fut.result()
@@ -396,7 +488,10 @@ def _run_single_model_stages(
     cand_dossier = dossiers_by_id[cand.paper_id]
     ref_dossiers = [dossiers_by_id[r.paper_id] for r in refs]
     if getattr(ev, "is_host_subagent", False) and ev.pending_tasks:
-        raise SubagentTasksPending("stage_a", ev.consume_pending_tasks())
+        pending = ev.consume_pending_tasks()
+        stages = {str(t.get("stage") or "stage_a") for t in pending}
+        pending_stage = next(iter(stages)) if len(stages) == 1 else "stage_a"
+        raise SubagentTasksPending(pending_stage, pending)
     rank_res = run_comparative_ranking(
         cand_dossier,
         ref_dossiers,
@@ -407,8 +502,10 @@ def _run_single_model_stages(
         prompt_version=prompt_ver,
         workers=workers,
         independent_dims=independent_dims,
+        active_dims=active_dims,
+        dim_perm_limits=dim_perm_limits,
     )
-    return cand_dossier, rank_res
+    return cand_dossier, ref_dossiers, rank_res
 
 
 def _evaluate_cohort_sanity(
@@ -418,21 +515,11 @@ def _evaluate_cohort_sanity(
     ensemble_rank: Any,
     per_model_results: list[tuple[str, Any, Any]],
     models_to_run: list[str],
-    venue_accept_rate: float,
-    venue_noise_ratio: float | None,
-    venue_n_reviewers: float | None,
-    ai_noise_var: float,
     strict_gate: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Compute pooled and per-model peer alignment and sanity check status."""
+    """Compute pooled and per-model peer alignment and exact-permutation sanity check."""
     pooled_entries = build_peer_entries_from_stage(references, peer_audits, ensemble_rank)
-    pooled_align = compute_peer_alignment(
-        pooled_entries,
-        venue_accept_rate=venue_accept_rate,
-        venue_noise_ratio=venue_noise_ratio,
-        venue_n_reviewers=venue_n_reviewers,
-        ai_noise_var=ai_noise_var,
-    )
+    pooled_align = compute_peer_alignment(pooled_entries)
     pooled_sanity = evaluate_peer_sanity_check(
         pooled_align,
         model_specs=models_to_run,
@@ -443,13 +530,7 @@ def _evaluate_cohort_sanity(
     if len(per_model_results) > 1:
         for m_spec, _, r_res in per_model_results:
             m_entries = build_peer_entries_from_stage(references, peer_audits, r_res)
-            m_align = compute_peer_alignment(
-                m_entries,
-                venue_accept_rate=venue_accept_rate,
-                venue_noise_ratio=venue_noise_ratio,
-                venue_n_reviewers=venue_n_reviewers,
-                ai_noise_var=ai_noise_var,
-            )
+            m_align = compute_peer_alignment(m_entries)
             m_sanity = evaluate_peer_sanity_check(
                 m_align,
                 model_specs=[m_spec],
@@ -459,6 +540,7 @@ def _evaluate_cohort_sanity(
                 {
                     "model": m_spec,
                     "status": m_sanity["status"],
+                    "verdict": m_sanity.get("verdict"),
                     "passed": m_sanity["passed"],
                     "verified": m_sanity["verified"],
                     "blocked": m_sanity["blocked"],
@@ -523,9 +605,10 @@ def _run_blind_cohort_pipeline(
     workers: int,
     ckpt: CheckpointStore | None,
     stage_prefix: str = "",
-    strict_pairwise: bool = False,
+    strict_pairwise: bool = True,
     post_stage_b_sanity: dict[str, Any] | None = None,
     codex_reasoning_effort: str | None = None,
+    token_mode: str = DEFAULT_TOKEN_MODE,
 ) -> tuple[TechnicalDossier, Any, list[tuple[str, TechnicalDossier, Any]], DirectPairwiseResult | None]:
     """Run blind Stage A + Stage B + Stage C over (candidate + K reference peers)."""
     import secrets as _secrets
@@ -553,8 +636,14 @@ def _run_blind_cohort_pipeline(
         print(
             f"{stage_prefix}[0.5/4] Vision disabled automatically: selected evaluator(s) do not support image inputs."
         )
+    is_v41 = prompt_ver == V41_PROMPT_VERSION
+    norm_token_mode = normalize_token_mode(token_mode)
+    is_low_token_mode = norm_token_mode in ("save", "min")
+    dim_perm_limits = dict(V41_SAVE_DIM_PERMS) if (is_v41 and use_indep and is_low_token_mode and permutations > 1) else None
+    use_diag_triangle = bool(is_v41 and norm_token_mode == "standard")
+    c1_c2_cand_only = bool(is_v41 and is_low_token_mode)
     eff_max_chars, eff_max_montages = compute_equalized_cohort_budget(
-        refs, max_body_chars=max_chars, max_montages=3
+        refs, max_body_chars=max_chars, max_montages=3, preserve_technical_appendix=is_v41
     )
     if eff_max_chars < max_chars or eff_max_montages < 3:
         print(
@@ -564,10 +653,19 @@ def _run_blind_cohort_pipeline(
 
     blind_by_pid: dict[str, str] = {}
     slot_by_pid: dict[str, int] = {}
+    visibility_by_pid: dict[str, dict[str, Any]] = {}
     for slot_idx, (_, raw_p, _) in enumerate(all_raw_items, start=1):
-        bp = blind_paper(raw_p, f"Paper_{slot_idx:02d}", max_body_chars=eff_max_chars, include_title=False, strict=True)
+        bp = blind_paper(
+            raw_p,
+            f"Paper_{slot_idx:02d}",
+            max_body_chars=eff_max_chars,
+            include_title=False,
+            strict=True,
+            preserve_technical_appendix=is_v41,
+        )
         blind_by_pid[raw_p.paper_id] = bp.blind_text
         slot_by_pid[raw_p.paper_id] = slot_idx
+        visibility_by_pid[raw_p.paper_id] = bp.visibility
 
     cand_blind_text = blind_by_pid[cand.paper_id]
     ref_blind_texts = [blind_by_pid[r.paper_id] for r in refs]
@@ -592,14 +690,19 @@ def _run_blind_cohort_pipeline(
         cand_imgs = imgs_by_pid[cand.paper_id]
         ref_imgs_list = [imgs_by_pid[r.paper_id] for r in refs]
 
-        dim_mode = "KV-cached independent aspect forks" if use_indep else "joint 6-dim"
+        dim_mode = (
+            ("KV-cached 6-dim aspect forks (1-perm clarity/veto)" if dim_perm_limits else "KV-cached 6-dim aspect forks")
+            if use_indep
+            else "joint 6-dim"
+        )
         print(
             f"{stage_prefix}[2/4] Running Stage B blind multi-permutation ranking "
             f"(K={len(refs)}, M={permutations}, {dim_mode}, workers={workers})..."
         )
         per_model_results: list[tuple[str, TechnicalDossier, Any]] = []
+        primary_ref_dossiers: list[TechnicalDossier] = []
         for m_spec in models_to_run:
-            c_dos, r_res = _run_single_model_stages(
+            c_dos, r_dossiers, r_res = _run_single_model_stages(
                 m_spec,
                 cand,
                 cand_blind_text,
@@ -614,8 +717,12 @@ def _run_blind_cohort_pipeline(
                 ckpt=ckpt,
                 independent_dims=use_indep,
                 evaluator=evaluators_by_spec[m_spec],
+                visibility_by_pid=visibility_by_pid,
+                dim_perm_limits=dim_perm_limits,
             )
             per_model_results.append((m_spec, c_dos, r_res))
+            if not primary_ref_dossiers:
+                primary_ref_dossiers = r_dossiers
 
     primary_dossier = per_model_results[0][1]
     ensemble_rank = aggregate_rank_results([r for _, _, r in per_model_results])
@@ -627,10 +734,6 @@ def _run_blind_cohort_pipeline(
             ensemble_rank=ensemble_rank,
             per_model_results=per_model_results,
             models_to_run=models_to_run,
-            venue_accept_rate=float(post_stage_b_sanity.get("venue_accept_rate", 0.25)),
-            venue_noise_ratio=post_stage_b_sanity.get("venue_noise_ratio"),
-            venue_n_reviewers=post_stage_b_sanity.get("venue_n_reviewers"),
-            ai_noise_var=float(post_stage_b_sanity.get("ai_noise_var", 0.80)),
             strict_gate=bool(post_stage_b_sanity.get("strict_gate", True)),
         )
         post_stage_b_sanity["result"] = pre_c_sanity
@@ -643,32 +746,114 @@ def _run_blind_cohort_pipeline(
 
     pairwise_res: DirectPairwiseResult | None = None
     if use_pairwise:
-        anchors = _select_pairwise_anchors(ensemble_rank.ref_ordered_keys, ref_blind_map, n_anchors=3)
-        duel_mode = "bidirectional A/B+B/A" if use_bidir else "single-order"
-        print(
-            f"{stage_prefix}[3/4] Running Stage C parallel direct Advocate+Skeptic pairwise verification "
-            f"({len(anchors)} anchors, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
+        canon_ref_ids = sorted([r.paper_id for r in refs if r.paper_id in ref_blind_map])
+        pw_seed = int(
+            hashlib.sha256(
+                f"pw_anchor:{seed}:{cand.paper_id}:{','.join(canon_ref_ids)}".encode("utf-8")
+            ).hexdigest()[:16],
+            16,
         )
+        stratum_sizes: list[int] | None = None
+        if is_v41:
+            ordered_ref_ids = [
+                rk for rk in (getattr(ensemble_rank, "ref_ordered_keys", None) or []) if rk in ref_blind_map
+            ]
+            if len(ordered_ref_ids) < len(canon_ref_ids):
+                seen_ids = set(ordered_ref_ids)
+                ordered_ref_ids.extend(rk for rk in canon_ref_ids if rk not in seen_ids)
+            anchors, stratum_sizes = select_stratified_pairwise_anchors(
+                ordered_ref_ids,
+                ref_blind_map,
+                n_anchors=3,
+                seed=pw_seed,
+            )
+            anchor_label = "stratified anchors" if stratum_sizes else "accepted anchors"
+        else:
+            anchors, stratum_sizes = select_stratified_pairwise_anchors(
+                canon_ref_ids,
+                ref_blind_map,
+                n_anchors=3,
+                seed=pw_seed,
+            )
+            anchor_label = "stratified anchors"
+
+        locked_meta_map: dict[str, str] | None = {primary_dossier.paper_key: primary_dossier.locked_routing_header()}
+        for rd in primary_ref_dossiers:
+            locked_meta_map[rd.paper_key] = rd.locked_routing_header()
+        v41_brief_map: dict[str, str] | None = None
+        v41_claims_context_map: dict[str, str] | None = None
+        cohort_vis: list[dict[str, Any]] = []
+        if is_v41:
+            v41_brief_map = {primary_dossier.paper_key: primary_dossier.render_v41_stage_c_brief()}
+            v41_claims_context_map = {primary_dossier.paper_key: primary_dossier.render_v41_claims_context()}
+            for rd in primary_ref_dossiers:
+                v41_brief_map[rd.paper_key] = rd.render_v41_stage_c_brief()
+                v41_claims_context_map[rd.paper_key] = rd.render_v41_claims_context()
+            cohort_vis = [visibility_by_pid.get(cand.paper_id, {})] + [
+                visibility_by_pid.get(r.paper_id, {}) for r in refs
+            ]
+
+        duel_mode = "bidirectional A/B+B/A" if use_bidir else "single-order"
+        if is_v41:
+            c1_c2_scope = "cand-only" if c1_c2_cand_only else "all-4"
+            tri_tag = " + triangle" if use_diag_triangle else ""
+            stage_c_desc = f"isolated V/H verification (C1->C2[{c1_c2_scope}] -> C3 Judge{tri_tag}"
+        else:
+            stage_c_desc = "parallel direct pairwise verification"
+        print(
+            f"{stage_prefix}[3/4] Running Stage C {stage_c_desc}, "
+            f"{len(anchors)} {anchor_label}, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
+        )
+        pw_prompt_ver = V41_PROMPT_VERSION if is_v41 else prompt_ver
         pw_results: list[DirectPairwiseResult] = []
         for m_spec in models_to_run:
-            pw_results.append(
-                run_direct_pairwise_verification(
-                    cand.paper_id,
-                    cand_blind_text,
-                    anchors,
-                    evaluators_by_spec[m_spec],
-                    seed=seed,
-                    checkpoint=ckpt,
-                    bidirectional=use_bidir,
-                    workers=workers,
-                    strict=strict_pairwise,
-                )
+            r_pw = run_direct_pairwise_verification(
+                cand.paper_id,
+                cand_blind_text,
+                anchors,
+                evaluators_by_spec[m_spec],
+                seed=seed,
+                checkpoint=ckpt,
+                prompt_version=pw_prompt_ver,
+                bidirectional=use_bidir,
+                workers=workers,
+                strict=strict_pairwise,
+                k_refs=len(refs),
+                binary_only=True,
+                locked_meta_map=locked_meta_map,
+                v41_brief_map=v41_brief_map,
+                v41_claims_context_map=v41_claims_context_map,
+                isolated_v41_arbitration=is_v41,
+                v41_c1_c2_candidate_only=c1_c2_cand_only,
+                diagnostic_triangle=use_diag_triangle,
+                stratum_sizes=stratum_sizes,
             )
+            pw_results.append(r_pw)
         pairwise_res = aggregate_pairwise_results(pw_results)
+        if is_v41:
+            _, post_esc_reasons = should_escalate_v41_stage_c(
+                ensemble_rank, pairwise_res, visibilities=cohort_vis
+            )
+            mode_reason = "v41_c1_c2_candidate_only" if c1_c2_cand_only else "v41_full_3step_arbitration"
+            esc_reasons = [mode_reason, *post_esc_reasons]
+            pairwise_res.escalated = True
+            pairwise_res.escalation_reasons = list(esc_reasons)
+            for r_pw in pw_results:
+                r_pw.escalated = True
+                r_pw.escalation_reasons = list(esc_reasons)
     else:
-        print(f"{stage_prefix}[3/4] Skipping Stage C direct pairwise verification (--no-pairwise or v1 pipeline).")
+        print(f"{stage_prefix}[3/4] Skipping Stage C direct pairwise verification (--no-pairwise).")
 
     return primary_dossier, ensemble_rank, per_model_results, pairwise_res
+
+
+def _resolve_permutations(args: Any, token_mode: str | None = None) -> int:
+    """Resolve effective blind permutation count M from CLI args and token_mode."""
+    mode = normalize_token_mode(
+        getattr(args, "token_mode", DEFAULT_TOKEN_MODE) if token_mode is None else token_mode
+    )
+    raw_m = getattr(args, "permutations", None)
+    return int(raw_m) if raw_m is not None else default_permutations_for_token_mode(mode)
 
 
 def _run_stage2_oral_cohort(
@@ -691,9 +876,6 @@ def _run_stage2_oral_cohort(
     workers: int,
     ckpt: CheckpointStore | None,
     recency_offset: float = 0.0,
-    venue_accept_rate: float = 0.25,
-    venue_noise_info: tuple[float | None, float | None] = (None, None),
-    ai_noise_var: float = 0.80,
 ) -> dict[str, Any]:
     """Run parallel Stage-2 top-tier cohort standing when Stage 1 reaches Accept or Strong Accept.
 
@@ -706,7 +888,11 @@ def _run_stage2_oral_cohort(
     if getattr(args, "no_oral", False):
         return {"status": "disabled"}
 
-    oral_k = max(3, int(getattr(args, "oral_k", ORAL_K) or ORAL_K))
+    raw_oral_k = getattr(args, "oral_k", None)
+    token_mode = normalize_token_mode(getattr(args, "token_mode", DEFAULT_TOKEN_MODE))
+    default_oral_k = default_k_for_token_mode(token_mode, standard_k=ORAL_K)
+    eff_permutations = _resolve_permutations(args, token_mode)
+    oral_k = max(3, int(raw_oral_k) if (raw_oral_k is not None and int(raw_oral_k) > 0) else default_oral_k)
     award_quota = max(0, int(getattr(args, "oral_awards", AWARD_QUOTA) if getattr(args, "oral_awards", None) is not None else AWARD_QUOTA))
     explicit = getattr(args, "oral_refs_dir", None)
     oral_dir = Path(explicit) if explicit else refs_dir / "oral"
@@ -768,13 +954,15 @@ def _run_stage2_oral_cohort(
             use_indep=use_indep,
             use_pairwise=use_pairwise,
             use_bidir=use_bidir,
-            permutations=int(args.permutations),
+            permutations=eff_permutations,
             seed=int(args.seed) + 1000,
             workers=workers,
             ckpt=ckpt,
             stage_prefix="[Stage 2] ",
+            post_stage_b_sanity=None,
             strict_pairwise=True,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
+            token_mode=token_mode,
         )
     except SubagentTasksPending:
         raise
@@ -825,10 +1013,6 @@ def _run_stage2_oral_cohort(
         ensemble_rank=oral_rank,
         per_model_results=oral_per_model,
         models_to_run=models_to_run,
-        venue_accept_rate=venue_accept_rate,
-        venue_noise_ratio=venue_noise_info[0],
-        venue_n_reviewers=venue_noise_info[1],
-        ai_noise_var=ai_noise_var,
         strict_gate=False,
     )
     if s2_alignment.get("available"):
@@ -915,6 +1099,27 @@ def _load_stage1_pool(
             -pair[1].topic_similarity,
             pair[1].sha256_short,
         ))
+        if auto_fetched and k >= 5 and len(eligible) > k:
+            _feat_set = {"award", "oral", "spotlight"}
+            def _is_feat(pair_item: tuple[RawPaper, Any]) -> bool:
+                sp = pair_item[0].source_path
+                tier = str((provenance.get(Path(sp).name, {}) if sp else {}).get("tier") or "").lower()
+                return tier in _feat_set
+            head = eligible[:k]
+            tail = eligible[k:]
+            min_feat = max(1, min(2, int(round(0.20 * k))))
+            cur_feat = sum(1 for item in head if _is_feat(item))
+            if cur_feat < min_feat:
+                spare_feat = [item for item in tail if _is_feat(item)]
+                needed = min(min_feat - cur_feat, len(spare_feat))
+                if needed > 0:
+                    head_set = set(range(len(head)))
+                    replace_pos = [idx for idx in range(len(head) - 1, -1, -1) if not _is_feat(head[idx])][:needed]
+                    promoted = spare_feat[:needed]
+                    promoted_ids = {id(it) for it in promoted}
+                    new_head = [it for idx, it in enumerate(head) if idx in head_set and idx not in set(replace_pos)] + promoted
+                    remaining_tail = [it for idx, it in enumerate(head) if idx in set(replace_pos)] + [it for it in tail if id(it) not in promoted_ids]
+                    eligible = new_head + remaining_tail
 
     # TF-IDF depends on the corpus. Refit on K, replacing any newly detected
     # near-identical copy of the candidate with the next eligible peer.
@@ -926,6 +1131,153 @@ def _load_stage1_pool(
             break
         pool = audit(pool.valid_refs + replacements)
     return pool
+
+
+def _perm_std_borda(rank_res: Any) -> float:
+    vals = getattr(rank_res, "per_perm_borda_means", None) or []
+    if len(vals) > 1:
+        return float(np.std(vals, ddof=1))
+    return float(getattr(rank_res, "perm_std_overall", 0.0))
+
+
+def _score_stage_d(
+    cal: PriorAdjustedCalibrator | MonotoneBordaCalibrator,
+    *,
+    primary_rank: Any,
+    per_model_results: list[tuple[str, TechnicalDossier, Any]],
+    pairwise_res: DirectPairwiseResult | None,
+    pi_v: float,
+    noise_v: float | None,
+    n_rev: float | None,
+    n_refs: int,
+    args: argparse.Namespace,
+    prompt_ver: str = V41_PROMPT_VERSION,
+    ref_year: int | None = None,
+) -> tuple[dict[str, Any], float]:
+    """Run Stage D probability calibration (weighted PriorAdjusted default or explicit Borda)."""
+    if len(per_model_results) == 1:
+        borda_mean = float(primary_rank.borda_mean)
+        perm_std = float(primary_rank.perm_std_overall)
+        borda_perm_std = _perm_std_borda(primary_rank)
+    else:
+        borda_mean = float(np.mean([r.borda_mean for _, _, r in per_model_results]))
+        perm_std = float(np.mean([r.perm_std_overall for _, _, r in per_model_results]))
+        borda_perm_std = float(np.mean([_perm_std_borda(r) for _, _, r in per_model_results]))
+
+    if isinstance(cal, MonotoneBordaCalibrator):
+        print("[4/4] Applying Firth-Jeffreys monotone calibration on symmetric Borda sufficient statistics...")
+        raw_proto_off = getattr(args, "protocol_offset", None)
+        proto_offset = float(raw_proto_off) if raw_proto_off is not None else None
+        cal_pred = cal.predict_with_ci(
+            borda_mean,
+            target_prior=pi_v,
+            perm_std=borda_perm_std,
+            n_permutations=_resolve_permutations(args),
+            protocol_offset=proto_offset,
+        )
+        return cal_pred, 0.0
+
+    print("[4/4] Applying OpenReview-calibrated Bayesian prior-odds & venue-noise model...")
+
+    def _extract_feat(rk: Any) -> dict[str, float]:
+        if "r_veto_resistance" in cal.feature_names:
+            return rk.feature_dict_v2()
+        if prompt_ver == V41_PROMPT_VERSION or "u_vh_harm" in cal.feature_names:
+            return compute_vh_contribution_features(rk.feature_dict_v2())
+        return rk.feature_dict()
+
+    if len(per_model_results) == 1:
+        feat_dict = _extract_feat(primary_rank)
+    else:
+        fdicts = [_extract_feat(r) for _, _, r in per_model_results]
+        feat_dict = {k: float(np.mean([fd[k] for fd in fdicts])) for k in fdicts[0]}
+
+    raw_rec_off = getattr(args, "recency_offset", None)
+    eff_ref_year = ref_year if ref_year is not None else getattr(args, "ref_year", None)
+    if raw_rec_off is not None:
+        recency_offset = float(raw_rec_off)
+    elif args.year is not None and eff_ref_year is not None and int(eff_ref_year) >= int(args.year):
+        recency_offset = 0.0
+    else:
+        recency_offset = DEFAULT_FORWARD_YEAR_RECENCY_OFFSET
+
+    if getattr(args, "pairwise_weights", None):
+        pw_weights_path = Path(args.pairwise_weights)
+    else:
+        pw_weights_path = DEFAULT_WEIGHTS_V41_PW_JSON
+    if pairwise_res is not None and pw_weights_path.exists():
+        cal_pw = PriorAdjustedCalibrator.load(pw_weights_path)
+        cal_pred = predict_v41_fused_with_ci(
+            cal,
+            cal_pw,
+            feat_dict,
+            {"pw_win_rate": pairwise_res.pw_win_rate, "pw_margin_mean": pairwise_res.pw_margin_mean},
+            venue_accept_rate=pi_v,
+            alpha_pw=float(getattr(args, "pairwise_alpha", 0.35)),
+            venue_noise_ratio=noise_v,
+            venue_n_reviewers=n_rev,
+            recency_logit_offset=recency_offset,
+            k_refs=n_refs,
+            perm_std_overall=perm_std,
+            swap_consistency_rate=pairwise_res.swap_consistency_rate,
+            cycle_diagnostics=getattr(primary_rank, "cycle_diagnostics", None),
+            escalated=bool(getattr(pairwise_res, "escalated", False)),
+            escalation_reasons=getattr(pairwise_res, "escalation_reasons", None),
+            seed=args.seed,
+        )
+    else:
+        cal_pred = cal.predict_with_ci(
+            feat_dict,
+            venue_accept_rate=pi_v,
+            venue_noise_ratio=noise_v,
+            venue_n_reviewers=n_rev,
+            recency_logit_offset=recency_offset,
+            k_refs=n_refs,
+            perm_std_overall=perm_std,
+            seed=args.seed,
+        )
+        if prompt_ver == V41_PROMPT_VERSION:
+            vh_only = compute_vh_contribution_features(feat_dict)
+            sup_meta = (cal.metadata or {}).get("feature_support")
+            cal_pred.update(
+                {
+                    "expected_scientific_contribution": round(vh_only["u_vh_harm"], 4),
+                    "value_percentile": round(vh_only["r_V"], 4),
+                    "credibility_percentile": round(vh_only["r_H"], 4),
+                    "value_credibility_gap": round(vh_only["value_credibility_gap"], 4),
+                    "support_warnings": check_calibration_support(vh_only, sup_meta),
+                }
+            )
+
+    eff_v = cal.train_noise_ratio if noise_v is None else float(noise_v)
+    eff_m = cal.train_n_reviewers if n_rev is None else float(n_rev)
+    reconciled_dossiers: list[TechnicalDossier] = []
+    def_by_paper = getattr(pairwise_res, "defender_by_paper", None) if pairwise_res is not None else None
+    for _, d_obj, _ in per_model_results:
+        if prompt_ver == V41_PROMPT_VERSION:
+            rec_sev, rec_reason = reconcile_v41_fatal_flaw_severity(
+                d_obj.dossier, def_by_paper, paper_key=d_obj.paper_key
+            )
+            d_copy = copy.deepcopy(d_obj.dossier)
+            d_copy["fatal_flaw_severity"] = rec_sev
+            d_copy["fatal_flaw_reason"] = rec_reason
+            reconciled_dossiers.append(TechnicalDossier(paper_key=d_obj.paper_key, model=d_obj.model, dossier=d_copy))
+        else:
+            reconciled_dossiers.append(d_obj)
+    agg_flaw, agg_champ = aggregate_stage_a_veto_and_champion(reconciled_dossiers)
+    cal_pred["positioning"] = classify_positioning(
+        cal_pred["p_accept"],
+        pi_v,
+        fatal_flaw_severity=agg_flaw,
+        champion_strength=agg_champ,
+        p_single_shot=cal_pred.get("p_single_shot"),
+        venue_noise_ratio=eff_v,
+        venue_n_reviewers=eff_m,
+        ai_noise_var=cal.ai_noise_var,
+    )
+    cal_pred.setdefault("borda_mean", round(borda_mean, 6))
+    cal_pred.setdefault("bayes_decision", bayes_optimal_decision(float(cal_pred["p_accept"])))
+    return cal_pred, recency_offset
 
 
 def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
@@ -945,6 +1297,28 @@ def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    raw_pipeline = str(getattr(args, "pipeline", "v2") or "v2").strip()
+    raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
+    if raw_pipeline != "v2":
+        print(
+            f"Disabled review route: '--pipeline {raw_pipeline}' is closed; only v4_1 ('--pipeline v2') is active.",
+            file=sys.stderr,
+        )
+        return 2
+    if raw_prompt_ver not in ("auto", V41_PROMPT_VERSION):
+        print(
+            f"Disabled review route: '--prompt-version {raw_prompt_ver}' is closed; only '{V41_PROMPT_VERSION}' is active.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if bool(getattr(args, "joint_dims", False)):
+        print(
+            "Disabled review route: '--joint-dims' is incompatible with v4_1 V/H channel isolation.",
+            file=sys.stderr,
+        )
+        return 2
+
     override_reason = (getattr(args, "allow_nonstandard_protocol", None) or "").strip()
     weak_override_reason = (getattr(args, "allow_weak_model", None) or "").strip()
     arg_deviations = validate_protocol_args(args)
@@ -976,18 +1350,49 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
         return 2
 
-    use_v2 = getattr(args, "pipeline", "v2") == "v2"
-    prompt_ver = "v3_full_veto" if use_v2 else "v2_forensic"
-    max_chars = args.max_chars if args.max_chars is not None else (70000 if use_v2 else 16000)
+    use_v2 = True
+    prompt_ver = V41_PROMPT_VERSION
+    max_chars = args.max_chars if args.max_chars is not None else 70000
     use_vision = use_v2 and not getattr(args, "no_vision", False)
     use_pairwise = use_v2 and not getattr(args, "no_pairwise", False)
     workers = max(1, int(getattr(args, "workers", 6)))
+
+    try:
+        token_mode = normalize_token_mode(getattr(args, "token_mode", DEFAULT_TOKEN_MODE))
+    except ValueError as exc:
+        print(f"Invalid {exc}.", file=sys.stderr)
+        return 2
+    raw_k = getattr(args, "k", None)
+    min_k_req = default_k_for_token_mode(token_mode)
+    eff_k = int(raw_k) if raw_k is not None else min_k_req
+    eff_permutations = _resolve_permutations(args, token_mode)
 
     cand_path = Path(args.candidate)
     cand = _load_candidate(cand_path)
     ref_selection = getattr(args, "ref_selection", "topic_matched")
     prior_yr = int(getattr(args, "ref_year", None) or ((args.year - 1) if args.year else 2025))
-    required_k = max(STANDARD_MIN_K, int(args.k)) if not override_reason else max(3, int(args.k))
+    required_k = max(min_k_req, eff_k) if not override_reason else max(3, eff_k)
+
+    explicit_limit = getattr(args, "main_page_limit", None)
+    refs_dir_hint = Path(args.refs_dir) if args.refs_dir else None
+    pinned_limit = explicit_limit or _read_pinned_venue_page_limit(
+        refs_dir_hint, venue=args.venue, year=args.year
+    )
+    if pinned_limit is None and not args.refs_dir:
+        pinned_limit = lookup_venue_page_limit(args.venue, year=args.year)
+    cand_main_pages = cand.metadata.get("main_body_pages") if cand_path.suffix.lower() == ".pdf" else None
+    if pinned_limit is not None and cand_main_pages is not None and int(cand_main_pages) < int(pinned_limit) - 2:
+        return _emit_page_limit_reject(
+            args=args,
+            cand=cand,
+            cand_path=cand_path,
+            cand_main_pages=int(cand_main_pages),
+            main_page_limit=int(pinned_limit),
+            prior_yr=prior_yr,
+            ref_selection=ref_selection,
+            prompt_ver=prompt_ver,
+            token_mode=token_mode,
+        )
 
     auto_fetched = False
     if args.refs_dir:
@@ -1020,9 +1425,11 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             candidate_title=cand.title,
             seed=args.seed,
         )
+        if pinned_limit is not None:
+            _pin_venue_page_limit(refs_dir, args.venue, args.year, pinned_limit)
 
     pool_audit = _load_stage1_pool(
-        cand, refs_dir, venue=args.venue, k=max(0, int(args.k)), ref_selection=ref_selection,
+        cand, refs_dir, venue=args.venue, k=max(0, eff_k), ref_selection=ref_selection,
         seed=args.seed, auto_fetched=auto_fetched,
     )
     refs = pool_audit.valid_refs
@@ -1113,7 +1520,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         if m_info["tier"] == "unverified":
             print(f"[0/4] Sanity Check notice: {m_info['reason']}.")
 
-    default_w = DEFAULT_WEIGHTS_V2_JSON if (use_v2 and DEFAULT_WEIGHTS_V2_JSON.exists()) else DEFAULT_WEIGHTS_V1_JSON
+    default_w = DEFAULT_WEIGHTS_V41_LW_JSON
     weights_path = Path(args.weights) if args.weights else default_w
     if not weights_path.exists():
         print(f"Calibration weights not found at {weights_path}. Run calibration first.", file=sys.stderr)
@@ -1121,54 +1528,42 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     if getattr(args, "pairwise_weights", None) and not Path(args.pairwise_weights).exists():
         print(f"Pairwise calibration weights not found at {args.pairwise_weights}.", file=sys.stderr)
         return 1
-    cal = PriorAdjustedCalibrator.load(weights_path)
+    cal = load_calibrator(weights_path)
+    if not override_reason and (
+        isinstance(cal, MonotoneBordaCalibrator) or tuple(cal.feature_names) != V41_FEATURE_COLUMNS
+    ):
+        print(
+            "Disabled review route: non-v4_1 listwise calibrator requires explicit '--allow-nonstandard-protocol' approval.",
+            file=sys.stderr,
+        )
+        return 2
     yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year, warn=args.accept_rate is None)
     pi_v = float(args.accept_rate) if args.accept_rate is not None else yaml_pi
     if getattr(args, "no_noise_scaling", False):
         noise_v, n_rev = None, None
 
-    is_host_subagent_run = any(
-        m.lower().startswith(("host:", "host-subagent:", "subagent:")) or m.lower() in ("host", "subagent")
-        for m in models_to_run
+    is_host_subagent_run = any(_is_host_subagent_spec(m) for m in models_to_run)
+    ckpt = _resolve_checkpoint(
+        no_cache=bool(getattr(args, "no_cache", False)),
+        checkpoint_arg=getattr(args, "checkpoint", None),
+        is_host_subagent=is_host_subagent_run,
+        subagent_dir=subagent_dir,
     )
-    if getattr(args, "no_cache", False) and not is_host_subagent_run:
-        ckpt = None
-    elif args.checkpoint:
-        ckpt = CheckpointStore(args.checkpoint)
-    elif is_host_subagent_run and getattr(args, "no_cache", False):
-        ckpt = CheckpointStore(subagent_dir / "eval_cache.jsonl")
-    else:
-        ckpt = CheckpointStore(Path.home() / ".cache" / "p-accept" / "eval_cache.jsonl")
 
     def _handle_pending_subagent(pending: SubagentTasksPending) -> int:
         assert ckpt is not None
-        tasks_path = export_subagent_tasks(
-            pending.tasks,
+        return _emit_pending_subagent_instructions(
+            pending,
             subagent_dir=subagent_dir,
-            stage=pending.stage,
             checkpoint_path=ckpt.path,
             model_spec=primary_spec,
+            resume_cmd="p-accept evaluate ...",
         )
-        resp_hint = subagent_dir / "responses.json"
-        print(
-            f"\n[HOST-SUBAGENT PENDING — {pending.stage.upper()}] Exported {len(pending.tasks)} isolated blind task(s) to:\n"
-            f"  {tasks_path}\n\n"
-            f"Next steps for the host agent (strict anti-leakage):\n"
-            f"  1. Spawn ONE fresh, isolated subagent per task in {tasks_path} (no shared history; never pass candidate/reference filenames or sealed manifests).\n"
-            f"  2. Save JSON responses keyed by cache_key (or task_id) to {resp_hint}.\n"
-            f"  3. Run: p-accept submit-subagent-results --tasks {tasks_path} --responses {resp_hint}\n"
-            f"  4. Re-run the exact same `p-accept evaluate ...` command to advance to the next stage."
-        )
-        return EXIT_SUBAGENT_PENDING
 
     use_indep = not getattr(args, "joint_dims", False)
     use_bidir = not getattr(args, "no_swap_pairwise", False)
     sanity_ctx: dict[str, Any] = {
         "peer_audits": pool_audit.peer_audits,
-        "venue_accept_rate": pi_v,
-        "venue_noise_ratio": noise_v,
-        "venue_n_reviewers": n_rev,
-        "ai_noise_var": cal.ai_noise_var,
         "strict_gate": True,
         "weak_override": bool(weak_override_reason),
     }
@@ -1187,7 +1582,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             use_indep=use_indep,
             use_pairwise=use_pairwise,
             use_bidir=use_bidir,
-            permutations=args.permutations,
+            permutations=eff_permutations,
             seed=args.seed,
             workers=workers,
             ckpt=ckpt,
@@ -1195,13 +1590,14 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             strict_pairwise=True,
             post_stage_b_sanity=sanity_ctx,
             codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
+            token_mode=token_mode,
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
     except _SanityGateBlocked as blocked_exc:
         print(
             format_protocol_block_error(
-                title="Runtime Peer-Tier Sanity Check FAILED (model inverted known higher-tier vs. base-tier peers).",
+                title="Runtime Peer-Tier Sanity Check FAILED (statistically significant tier inversion).",
                 violations=[blocked_exc.sanity["summary"]],
                 next_steps=[
                     "Re-run with a stronger frontier evaluator (e.g., GPT 6.3 Astra, GPT 6.2 Sol, Gemini 4 Neon/Carbon, or Opus 5.5).",
@@ -1212,72 +1608,18 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
         return 2
 
-    print("[4/4] Applying OpenReview-calibrated Bayesian prior-odds & venue-noise model...")
-
-    # Average peer-anchored features across ensemble models if --ensemble-model was provided
-    def _extract_feat(rk: Any) -> dict[str, float]:
-        return rk.feature_dict_v2() if "r_veto_resistance" in cal.feature_names else rk.feature_dict()
-
-    if len(per_model_results) == 1:
-        feat_dict = _extract_feat(primary_rank)
-        perm_std = primary_rank.perm_std_overall
-    else:
-        fdicts = [_extract_feat(r) for _, _, r in per_model_results]
-        feat_dict = {k: float(np.mean([fd[k] for fd in fdicts])) for k in fdicts[0]}
-        perm_std = float(np.mean([r.perm_std_overall for _, _, r in per_model_results]))
-
-    # Apply forward-year recency-drift correction when comparing against prior-year peers
-    # (0.0 automatically if user explicitly passes --ref-year == --year).
-    raw_rec_off = getattr(args, "recency_offset", None)
-    if raw_rec_off is not None:
-        recency_offset = float(raw_rec_off)
-    elif args.year is not None and getattr(args, "ref_year", None) is not None and int(args.ref_year) >= int(args.year):
-        recency_offset = 0.0
-    else:
-        recency_offset = DEFAULT_FORWARD_YEAR_RECENCY_OFFSET
-
-    pw_weights_path = Path(args.pairwise_weights) if getattr(args, "pairwise_weights", None) else DEFAULT_WEIGHTS_PW_JSON
-    if pairwise_res is not None and pw_weights_path.exists():
-        cal_pw = PriorAdjustedCalibrator.load(pw_weights_path)
-        cal_pred = predict_fused_with_ci(
-            cal,
-            cal_pw,
-            feat_dict,
-            {"pw_win_rate": pairwise_res.pw_win_rate, "pw_margin_mean": pairwise_res.pw_margin_mean},
-            venue_accept_rate=pi_v,
-            alpha_pw=float(getattr(args, "pairwise_alpha", 0.35)),
-            venue_noise_ratio=noise_v,
-            venue_n_reviewers=n_rev,
-            recency_logit_offset=recency_offset,
-            k_refs=len(refs),
-            perm_std_overall=perm_std,
-            seed=args.seed,
-        )
-    else:
-        cal_pred = cal.predict_with_ci(
-            feat_dict,
-            venue_accept_rate=pi_v,
-            venue_noise_ratio=noise_v,
-            venue_n_reviewers=n_rev,
-            recency_logit_offset=recency_offset,
-            k_refs=len(refs),
-            perm_std_overall=perm_std,
-            seed=args.seed,
-        )
-
-    # Apply Stage A forensic veto consistency guard (aggregated across ensemble when present)
-    eff_v = cal.train_noise_ratio if noise_v is None else float(noise_v)
-    eff_m = cal.train_n_reviewers if n_rev is None else float(n_rev)
-    agg_flaw, agg_champ = aggregate_stage_a_veto_and_champion([d for _, d, _ in per_model_results])
-    cal_pred["positioning"] = classify_positioning(
-        cal_pred["p_accept"],
-        pi_v,
-        fatal_flaw_severity=agg_flaw,
-        champion_strength=agg_champ,
-        p_single_shot=cal_pred.get("p_single_shot"),
-        venue_noise_ratio=eff_v,
-        venue_n_reviewers=eff_m,
-        ai_noise_var=cal.ai_noise_var,
+    cal_pred, recency_offset = _score_stage_d(
+        cal,
+        primary_rank=primary_rank,
+        per_model_results=per_model_results,
+        pairwise_res=pairwise_res,
+        pi_v=pi_v,
+        noise_v=noise_v,
+        n_rev=n_rev,
+        n_refs=len(refs),
+        args=args,
+        prompt_ver=prompt_ver,
+        ref_year=prior_yr,
     )
 
     actual_vision_used = bool(
@@ -1295,16 +1637,12 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             ensemble_rank=primary_rank,
             per_model_results=per_model_results,
             models_to_run=models_to_run,
-            venue_accept_rate=pi_v,
-            venue_noise_ratio=noise_v,
-            venue_n_reviewers=n_rev,
-            ai_noise_var=cal.ai_noise_var,
             strict_gate=True,
         )
         if stage1_sanity["status"] == "fail" and stage1_sanity["blocked"] and not weak_override_reason:
             print(
                 format_protocol_block_error(
-                    title="Runtime Peer-Tier Sanity Check FAILED (model inverted known higher-tier vs. base-tier peers).",
+                    title="Runtime Peer-Tier Sanity Check FAILED (statistically significant tier inversion).",
                     violations=[stage1_sanity["summary"]],
                     next_steps=[
                         "Re-run with a stronger frontier evaluator (e.g., GPT 6.3 Astra, GPT 6.2 Sol, Gemini 4 Neon/Carbon, or Opus 5.5).",
@@ -1316,8 +1654,6 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             return 2
     if stage1_sanity["status"] in {"warn", "fail"}:
         print(f"[Sanity Check] WARNING: {stage1_sanity['summary']}", file=sys.stderr)
-    elif stage1_sanity["status"] == "pass":
-        print(f"[Sanity Check] {stage1_sanity['summary']}")
     else:
         print(f"[Sanity Check] {stage1_sanity['summary']}")
 
@@ -1326,8 +1662,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         override_reason=override_reason or None,
         weak_model_override_reason=weak_override_reason or None,
         k_refs=len(refs),
-        permutations=int(args.permutations),
-        pipeline="v2.5" if pairwise_res is not None else ("v2" if use_v2 else "v1"),
+        permutations=eff_permutations,
+        pipeline="v2.5" if pairwise_res is not None else "v2",
         ref_selection=ref_selection,
         ref_source="auto_openalex_arxiv" if auto_fetched else f"local:{refs_dir.name}",
         ref_year=prior_yr,
@@ -1340,6 +1676,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         pool_audit=pool_audit,
         offline_isolation_mode="host_subagent" if is_host_subagent_run else "hard_sandbox",
         sanity_check=stage1_sanity,
+        token_mode=token_mode,
     )
 
     try:
@@ -1362,43 +1699,44 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             workers=workers,
             ckpt=ckpt,
             recency_offset=recency_offset,
-            venue_accept_rate=pi_v,
-            venue_noise_info=(noise_v, n_rev),
-            ai_noise_var=cal.ai_noise_var,
         )
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
-    cal_pred["positioning"] = apply_stage2_strong_accept_gate(
-        cal_pred["positioning"], oral_comparison
-    )
+    if cal_pred.get("calibrator_type") != "monotone_borda":
+        cal_pred["positioning"] = apply_stage2_strong_accept_gate(
+            cal_pred["positioning"], oral_comparison
+        )
 
     display_title = cand.title.strip() if (cand.title and cand.title.strip()) else cand_path.name
+    report_dossier = copy.deepcopy(primary_dossier.dossier)
+    if prompt_ver == V41_PROMPT_VERSION:
+        def_by_paper = getattr(pairwise_res, "defender_by_paper", None) if pairwise_res is not None else None
+        rec_sev, rec_reason = reconcile_v41_fatal_flaw_severity(
+            report_dossier, def_by_paper, paper_key=primary_dossier.paper_key
+        )
+        report_dossier["fatal_flaw_severity"] = rec_sev
+        report_dossier["fatal_flaw_reason"] = rec_reason
     report_md = format_report_markdown(
         display_title,
         args.venue,
         primary_rank,
         cal_pred,
-        primary_dossier.dossier,
+        report_dossier,
         pairwise_res=pairwise_res,
         ensemble_models=[r.model for _, _, r in per_model_results] if len(per_model_results) > 1 else None,
         venue_noise_info=(noise_v, n_rev),
         protocol_audit=protocol_receipt,
         oral_comparison=oral_comparison,
     )
-    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
-    out_raw.parent.mkdir(parents=True, exist_ok=True)
-    md_out = out_raw.with_suffix(".md") if out_raw.suffix.lower() in {".pdf", ".json"} else out_raw
-    json_out = md_out.with_suffix(".json")
-    pdf_out = out_raw if out_raw.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
-
-    md_out.write_text(report_md, encoding="utf-8")
     payload: dict[str, Any] = {
         "candidate": str(cand_path),
         "candidate_title": display_title,
         "venue": args.venue,
         "year": args.year,
         "ref_year": prior_yr,
-        "pipeline": "v2.5" if pairwise_res is not None else ("v2" if use_v2 else "v1"),
+        "pipeline": "v2.5" if pairwise_res is not None else "v2",
+        "prompt_version": prompt_ver,
+        "token_mode": token_mode,
         "venue_noise_info": {"noise_ratio_v": noise_v, "n_reviewers": n_rev},
         "protocol_audit": protocol_receipt,
         "sanity_check": stage1_sanity,
@@ -1406,13 +1744,31 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "reference_pool": protocol_receipt["references"],
         "calibration": cal_pred,
         "ranking": primary_rank.to_dict(),
-        "dossier": primary_dossier.dossier,
+        "dossier": report_dossier,
         "oral_comparison": oral_comparison,
     }
     if pairwise_res is not None:
         payload["pairwise"] = pairwise_res.to_dict()
     if len(per_model_results) > 1:
         payload["ensemble_rankings"] = [r.to_dict() for _, _, r in per_model_results]
+    return _write_evaluation_outputs(args=args, cand_path=cand_path, report_md=report_md, payload=payload)
+
+
+def _write_evaluation_outputs(
+    *,
+    args: argparse.Namespace,
+    cand_path: Path,
+    report_md: str,
+    payload: dict[str, Any],
+) -> int:
+    """Write Markdown, JSON, and optional Dashboard PDF outputs for an evaluation result."""
+    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
+    out_raw.parent.mkdir(parents=True, exist_ok=True)
+    md_out = out_raw.with_suffix(".md") if out_raw.suffix.lower() in {".pdf", ".json"} else out_raw
+    json_out = md_out.with_suffix(".json")
+    pdf_out = out_raw if out_raw.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
+
+    md_out.write_text(report_md, encoding="utf-8")
     json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     saved_msg = f"Saved report to {md_out} and JSON to {json_out}"
@@ -1427,10 +1783,216 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _emit_page_limit_reject(
+    *,
+    args: argparse.Namespace,
+    cand: RawPaper,
+    cand_path: Path,
+    cand_main_pages: int,
+    main_page_limit: int,
+    prior_yr: int,
+    ref_selection: str,
+    prompt_ver: str,
+    token_mode: str,
+) -> int:
+    """Directly reject manuscripts whose main body is more than 2 pages below the venue limit (0 LLM tokens)."""
+    yaml_pi, noise_v, n_rev = lookup_venue_params(
+        args.venue, year=args.year, warn=getattr(args, "accept_rate", None) is None
+    )
+    pi_v = float(args.accept_rate) if getattr(args, "accept_rate", None) is not None else yaml_pi
+    display_title = cand.title.strip() if (cand.title and cand.title.strip()) else cand_path.name
+    reason = (
+        f"Main-body page count ({cand_main_pages}) is below threshold {main_page_limit - 2} "
+        f"(venue main_body_page_limit={main_page_limit} for {args.venue}"
+        f"{f' {args.year}' if args.year else ''})."
+    )
+    print(f"[Page Limit Gate] Direct Reject (0 LLM tokens): {reason}")
+    reject_pos = classify_positioning(
+        0.005,
+        pi_v,
+        fatal_flaw_severity="fatal",
+        champion_strength="none",
+        p_single_shot=0.005,
+        venue_noise_ratio=noise_v,
+        venue_n_reviewers=n_rev,
+    )
+    cal_pred: dict[str, Any] = {
+        "p_accept": 0.005,
+        "ci_low": 0.005,
+        "ci_high": 0.005,
+        "p_oracle": 0.005,
+        "oracle_ci_low": 0.005,
+        "oracle_ci_high": 0.005,
+        "p_single_shot": 0.005,
+        "single_shot_ci_low": 0.005,
+        "single_shot_ci_high": 0.005,
+        "venue_accept_rate": pi_v,
+        "positioning": reject_pos,
+        "bayes_decision": "Reject",
+        "page_limit_rejected": True,
+        "main_body_pages": cand_main_pages,
+        "main_body_page_limit": main_page_limit,
+    }
+    primary_rank = ComparativeRankResult(
+        candidate_key=cand.paper_id,
+        model="rule:page_limit_gate",
+        k_refs=0,
+        n_permutations=0,
+        dim_percentiles={},
+        dim_mean_ranks={},
+        borda_mean=0.0,
+        candidate_rationales=[reason],
+    )
+    report_dossier: dict[str, Any] = {
+        "paper_core_claim": (cand.abstract[:300].strip() if cand.abstract else reason),
+        "fatal_flaw_severity": "fatal",
+        "fatal_flaw_reason": reason,
+        "key_strengths": [],
+        "key_weaknesses_and_gaps": [reason],
+        "champion_strength": "none",
+        "champion_reason": "Rejected by pre-evaluation main-body page limit gate.",
+    }
+    protocol_receipt: dict[str, Any] = {
+        "status_label": "PAGE LIMIT REJECT",
+        "compliant": True,
+        "k_refs": 0,
+        "permutations": 0,
+        "vision": False,
+        "pairwise": False,
+        "bidirectional_pairwise": False,
+        "ref_selection": ref_selection,
+        "offline_isolation_mode": "hard_sandbox",
+        "main_body_pages": cand_main_pages,
+        "main_body_page_limit": main_page_limit,
+        "references": [],
+    }
+    report_md = format_report_markdown(
+        display_title,
+        args.venue,
+        primary_rank,
+        cal_pred,
+        report_dossier,
+        venue_noise_info=(noise_v, n_rev),
+        protocol_audit=protocol_receipt,
+    )
+    payload: dict[str, Any] = {
+        "candidate": str(cand_path),
+        "candidate_title": display_title,
+        "venue": args.venue,
+        "year": args.year,
+        "ref_year": prior_yr,
+        "pipeline": "v2",
+        "prompt_version": prompt_ver,
+        "token_mode": token_mode,
+        "venue_noise_info": {"noise_ratio_v": noise_v, "n_reviewers": n_rev},
+        "protocol_audit": protocol_receipt,
+        "reference_pool": [],
+        "calibration": cal_pred,
+        "ranking": primary_rank.to_dict(),
+        "dossier": report_dossier,
+        "oral_comparison": None,
+    }
+    return _write_evaluation_outputs(args=args, cand_path=cand_path, report_md=report_md, payload=payload)
+
+
+def _is_host_subagent_spec(spec: str) -> bool:
+    low = spec.strip().lower()
+    return low.startswith(("host:", "host-subagent:", "subagent:")) or low in ("host", "subagent")
+
+
+def _resolve_checkpoint(
+    *,
+    no_cache: bool,
+    checkpoint_arg: str | Path | None,
+    is_host_subagent: bool,
+    subagent_dir: Path,
+) -> CheckpointStore | None:
+    if no_cache and not is_host_subagent:
+        return None
+    if checkpoint_arg:
+        return CheckpointStore(checkpoint_arg)
+    if is_host_subagent and no_cache:
+        return CheckpointStore(subagent_dir / "eval_cache.jsonl")
+    return CheckpointStore(Path.home() / ".cache" / "p-accept" / "eval_cache.jsonl")
+
+
+def _emit_pending_subagent_instructions(
+    pending: SubagentTasksPending,
+    *,
+    subagent_dir: Path,
+    checkpoint_path: Path,
+    model_spec: str,
+    resume_cmd: str,
+) -> int:
+    tasks_path = export_subagent_tasks(
+        pending.tasks,
+        subagent_dir=subagent_dir,
+        stage=pending.stage,
+        checkpoint_path=checkpoint_path,
+        model_spec=model_spec,
+    )
+    resp_hint = subagent_dir / "responses.json"
+    print(
+        f"\n[HOST-SUBAGENT PENDING — {pending.stage.upper()}] Exported {len(pending.tasks)} isolated blind task(s) to:\n"
+        f"  {tasks_path}\n\n"
+        f"Next steps for the host agent (strict anti-leakage):\n"
+        f"  • If `run_workflow` tool is detected (AGY): launch ONE background `run_workflow` script "
+        f"(.agents/skills/p-accept/scripts/host_subagent_workflow.py with Semaphore(3~4) driving "
+        f"A -> B -> C1 -> C2 -> C3 -> finalize and Stage A disk validation); do NOT manually loop `invoke_subagent`.\n"
+        f"  • If `run_workflow` is unavailable: if conversation context is heavy, advise starting a fresh "
+        f"conversation or `/compact` first, then run small isolated batches (<= 3-4 concurrent subagents), "
+        f"persist/validate Stage A JSON to disk (avoid truncated outputs) -> {resp_hint},\n"
+        f"    run `p-accept submit-subagent-results --tasks {tasks_path} --responses {resp_hint}`, and re-run `{resume_cmd}` until exit 0."
+    )
+    return EXIT_SUBAGENT_PENDING
+
+
+def cmd_rubric(args: argparse.Namespace) -> int:
+    """Disabled standalone diagnostic route; only v4_1 ('p-accept evaluate') is active."""
+    print(
+        "Disabled review route: standalone 'p-accept rubric' is closed; only 'p-accept evaluate' (v4_1) is active.",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def cmd_calibrate(args: argparse.Namespace) -> int:
     data = json.loads(Path(args.features_json).read_text(encoding="utf-8"))
     rows = data["rows"] if isinstance(data, dict) and "rows" in data else data
-    cols = FEATURE_COLUMNS_V2 if getattr(args, "pipeline", "v2") == "v2" else FEATURE_COLUMNS
+    y = np.array([int(r["y_accept"]) for r in rows], dtype=int)
+
+    if getattr(args, "calibrator", "prior_adjusted") == "borda":
+        scores: list[float] = []
+        for r in rows:
+            if "borda_mean" in r:
+                scores.append(float(r["borda_mean"]))
+            elif isinstance(r.get("dim_percentiles"), dict):
+                dims = DIMENSIONS_V2 if "veto_resistance" in r["dim_percentiles"] else DIMENSIONS
+                scores.append(compute_symmetric_borda(r["dim_percentiles"], dims=dims).mean_score)
+            else:
+                raise KeyError("Calibration row missing both 'borda_mean' and 'dim_percentiles'.")
+        cal_borda = MonotoneBordaCalibrator.fit(
+            scores,
+            y,
+            denom=int(getattr(args, "denom", 180)),
+            mode=str(getattr(args, "mode", "firth")),
+            protocol_offset=float(getattr(args, "protocol_offset", 0.0)),
+            metadata={"source": args.features_json},
+        )
+        cal_borda.save(args.out)
+        print(
+            f"Fitted MonotoneBordaCalibrator (N={len(y)}, mode={cal_borda.mode}, b={cal_borda.b:.4f}, "
+            f"s={cal_borda.s:.4f}, prev={cal_borda.train_prevalence:.3f}) -> {args.out}"
+        )
+        return 0
+
+    req_pipe = str(getattr(args, "pipeline", "auto") or "auto").strip()
+    if req_pipe == "v4_1" or (
+        req_pipe == "auto" and rows and ("u_vh_harm" in rows[0] or "r_V" in rows[0] or "u_vh_harm" in (rows[0].get("features_v2") or {}))
+    ):
+        cols = V41_FEATURE_COLUMNS
+    else:
+        cols = FEATURE_COLUMNS_V2
 
     def _get(row: dict[str, Any], col: str) -> float:
         if col in row:
@@ -1449,7 +2011,6 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         return [feats[c] for c in cols]
 
     X = np.array([_features(r) for r in rows], dtype=float)
-    y = np.array([int(r["y_accept"]) for r in rows], dtype=int)
     cal = PriorAdjustedCalibrator.fit(X, y, cols, metadata={"source": args.features_json})
     cal.save(args.out)
     print(f"Fitted PriorAdjustedCalibrator (N={len(y)}, d={len(cols)}, prev={cal.train_prevalence:.3f}, C={cal.c_reg}) -> {args.out}")
@@ -1496,27 +2057,47 @@ def cmd_wizard(args: argparse.Namespace) -> int:
     ns = argparse.Namespace(
         candidate=cand,
         refs_dir=str(refs_dir) if refs_dir else None,
+        oral_refs_dir=None,
+        oral_k=ORAL_K,
+        oral_awards=AWARD_QUOTA,
+        no_oral=False,
+        ref_year=None,
+        ref_topic="",
+        ref_selection="topic_matched",
         venue=venue,
         year=year,
         accept_rate=None,
         k=10,
-        permutations=3,
+        token_mode=DEFAULT_TOKEN_MODE,
+        permutations=None,
         model=model,
+        codex_reasoning_effort=None,
+        subagent_dir=None,
         ensemble_model=ens,
         pipeline="v2",
+        prompt_version=V41_PROMPT_VERSION,
         no_vision=False,
+        joint_dims=False,
         no_pairwise=False,
+        no_swap_pairwise=False,
         pairwise_alpha=0.35,
         pairwise_weights=None,
         no_noise_scaling=False,
+        recency_offset=None,
+        protocol_offset=None,
         weights=None,
         max_chars=None,
         workers=6,
         seed=42,
         checkpoint="./p_accept_cache.jsonl",
+        no_cache=False,
+        no_pdf=False,
+        lang="en",
+        allow_nonstandard_protocol=None,
+        allow_weak_model=None,
         out=out_p,
     )
-    print("\nStarting blind P-Accept v2.5 evaluation...\n")
+    print("\nStarting blind P-Accept v4.1 evaluation...\n")
     return cmd_evaluate(ns)
 
 
@@ -1579,6 +2160,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--download-dir", type=Path, help="Download verified PDFs into this directory")
     p_search.add_argument("--k", type=int, default=10, help="Maximum number of PDFs to download")
     p_search.add_argument("--oral-only", action="store_true", help="Restrict matches to tagged Oral / Award papers")
+    p_search.add_argument("--main-page-limit", type=int, default=None, help="Optional target-year main-body page limit tag to pin into --download-dir")
     p_search.add_argument("--json", action="store_true", help="Print JSON")
     p_search.set_defaults(func=cmd_search_peers)
 
@@ -1589,6 +2171,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--source", choices=["auto", "openalex", "arxiv", "local"], default="auto")
     p_fetch.add_argument("--local-dir", help="Local directory of PDFs when --source local")
     p_fetch.add_argument("--topic", default="", help="Optional topic keyword filter for arXiv")
+    p_fetch.add_argument("--main-page-limit", type=int, default=None, help="Optional target-year main-body page limit tag to pin into --out-dir")
     p_fetch.add_argument("--out-dir", required=True, help="Output folder for reference PDFs")
     p_fetch.set_defaults(func=cmd_fetch_refs)
 
@@ -1606,7 +2189,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--candidate", required=True, help="Path to candidate PDF or Markdown")
     p_eval.add_argument("--refs-dir", default=None, help="Directory of prior-year accepted PDFs (if omitted, auto-fetches via presets, OpenAlex, or arXiv!)")
     p_eval.add_argument("--oral-refs-dir", default=None, help="Optional local folder of top-tier Oral/Award PDFs for Stage 2 standing (defaults to <refs-dir>/oral or preset auto-fetch)")
-    p_eval.add_argument("--oral-k", type=int, default=ORAL_K, help=f"Number of disjoint top-tier peers for Stage 2 standing (default: {ORAL_K})")
+    p_eval.add_argument("--oral-k", type=int, default=None, help=f"Number of disjoint top-tier peers for Stage 2 standing (default: {ORAL_K}, or {MIN_MODE_K} under --token-mode min)")
     p_eval.add_argument("--oral-awards", type=int, default=AWARD_QUOTA, help=f"Target number of official Best/Award ceiling peers in Stage 2 basket (default: {AWARD_QUOTA})")
     p_eval.add_argument("--no-oral", action="store_true", help="Skip Stage 2 top-tier Oral/Award cohort standing even when Stage 1 reaches Accept or Strong Accept")
     p_eval.add_argument("--ref-year", type=int, default=None, help="Prior year for auto-fetched references (default: year - 1)")
@@ -1614,9 +2197,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_eval.add_argument("--ref-selection", choices=["topic_matched", "random"], default="topic_matched", help="Peer selection strategy: topic_matched (same subfield, default) or random (venue-wide)")
     p_eval.add_argument("--venue", required=True, help="Target venue name (e.g., ICLR, NeurIPS, ICML, CVPR, ISCA, or any custom venue)")
     p_eval.add_argument("--year", type=int, default=None, help="Optional target venue year")
+    p_eval.add_argument("--main-page-limit", type=int, default=None, help="Pinned target-year main-body page limit from Step 1; rejects main bodies with < limit - 2 pages at 0 LLM tokens")
     p_eval.add_argument("--accept-rate", type=_accept_rate, default=None, help="Override historical acceptance rate pi_v in (0,1)")
-    p_eval.add_argument("--k", type=int, default=10, help="Reference pool size K (default: 10)")
-    p_eval.add_argument("--permutations", type=int, default=3, help="Number of blind permutations M (default: 3)")
+    p_eval.add_argument("--k", type=int, default=None, help=f"Reference pool size K (default: {STANDARD_MIN_K}, or {MIN_MODE_K} under --token-mode min)")
+    p_eval.add_argument(
+        "--token-mode",
+        choices=list(TOKEN_MODES),
+        default=DEFAULT_TOKEN_MODE,
+        help=(
+            f"Token budget mode: save (default; 6-dim M={LOW_TOKEN_MODE_PERMUTATIONS}, candidate-only C1/C2, no triangle, K={STANDARD_MIN_K}), "
+            f"standard (full 6-dim M={STANDARD_MIN_PERMUTATIONS}, 4-paper C1/C2, triangle, K={STANDARD_MIN_K}), or min (save + K={MIN_MODE_K})"
+        ),
+    )
+    p_eval.add_argument(
+        "--permutations",
+        type=int,
+        default=None,
+        help=(
+            f"Number of blind permutations M (default: {LOW_TOKEN_MODE_PERMUTATIONS} under --token-mode save/min, "
+            f"or {STANDARD_MIN_PERMUTATIONS} under --token-mode standard)"
+        ),
+    )
     p_eval.add_argument(
         "--model",
         default="auto",
@@ -1637,17 +2238,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory for isolated host-subagent tasks/assets (default: <out_dir>/.p_accept_subagent)",
     )
     p_eval.add_argument("--ensemble-model", default=None, help="Optional second offline evaluator for 2-model ensembling (e.g., codex:gpt-6.2-astra)")
-    p_eval.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Pipeline version: v2 (v2.5 70k + vision + veto + pairwise + noise scaling, default) or v1 (16k text-only)")
-    p_eval.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images in v2")
-    p_eval.add_argument("--joint-dims", action="store_true", help="Rank all 6 aspects in one joint JSON call instead of default KV-cached independent aspect forks")
-    p_eval.add_argument("--no-pairwise", action="store_true", help="Disable Stage C 3-anchor direct full-paper Advocate+Skeptic pairwise verification")
+    p_eval.add_argument("--pipeline", choices=["v2"], default="v2", help="Pipeline version: v2 only (v4_1 70k + vision + V/H isolation + full Stage C 3-step + noise scaling)")
+    p_eval.add_argument(
+        "--prompt-version",
+        choices=["auto", V41_PROMPT_VERSION],
+        default="auto",
+        help="Stage A/B/C prompt engine: v4_1 only (auto resolves to v4_1; legacy routes are disabled)",
+    )
+    p_eval.add_argument("--no-vision", action="store_true", help="Disable blind-masked PDF page images")
+    p_eval.add_argument("--joint-dims", action="store_true", help="Legacy non-isolated ranking flag (blocked under v4_1)")
+    p_eval.add_argument("--no-pairwise", action="store_true", help="Disable Stage C 3-anchor V/H E[H · ΔV] pairwise verification")
     p_eval.add_argument("--no-swap-pairwise", action="store_true", help="Run single-order instead of bidirectional A/B+B/A swapped pairwise duels in Stage C")
     p_eval.add_argument("--pairwise-alpha", type=float, default=0.35, help="Fusion weight on direct pairwise LLR (default: 0.35)")
     p_eval.add_argument("--pairwise-weights", default=None, help="Path to standalone pairwise calibrator JSON")
     p_eval.add_argument("--no-noise-scaling", action="store_true", help="Disable Arbuzov et al. (2026) venue committee-noise slope scaling")
     p_eval.add_argument("--recency-offset", type=float, default=None, help="Logit recency-drift penalty vs prior-year peers (default: -0.45; 0.0 for same-year pools)")
-    p_eval.add_argument("--weights", default=None, help="Path to listwise calibration_weights.json")
-    p_eval.add_argument("--max-chars", type=int, default=None, help="Max body chars (default: 70000 for v2, 16000 for v1)")
+    p_eval.add_argument("--protocol-offset", type=float, default=None, help="Optional paired unlabeled bridge offset delta for MonotoneBordaCalibrator weights")
+    p_eval.add_argument("--weights", default=None, help="Path to listwise calibration_weights.json (default: v4_1 listwise weights)")
+    p_eval.add_argument("--max-chars", type=int, default=None, help="Max body chars (default: 70000)")
     p_eval.add_argument("--workers", type=int, default=6, help="Parallel workers for Stage A/B/C calls (default: 6)")
     p_eval.add_argument("--seed", type=int, default=42)
     p_eval.add_argument("--checkpoint", default=None, help="Optional JSONL cache file (default: ~/.cache/p-accept/eval_cache.jsonl)")
@@ -1677,9 +2285,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--lang", choices=["en", "zh"], default="en", help="PDF report language: en (English, default) or zh (Simplified Chinese)")
     p_pdf.set_defaults(func=cmd_render_pdf)
 
-    p_cal = sub.add_parser("calibrate", help="Fit Bayesian prior-odds calibration weights from OpenReview features")
+    p_cal = sub.add_parser("calibrate", help="Fit prior-odds weighted or monotone Firth-Jeffreys Borda calibration weights")
     p_cal.add_argument("--features-json", required=True)
-    p_cal.add_argument("--pipeline", choices=["v1", "v2"], default="v2", help="Feature set to fit (default: v2)")
+    p_cal.add_argument("--calibrator", choices=["prior_adjusted", "borda"], default="prior_adjusted", help="Calibrator type: prior_adjusted (weighted Core6/V2, default) or borda (2D Firth/MLE)")
+    p_cal.add_argument("--pipeline", choices=["auto", "v4_1", "v2"], default="auto", help="Feature set to fit for prior_adjusted (auto detects v4_1 vs legacy v2)")
+    p_cal.add_argument("--mode", choices=["firth", "mle"], default="firth", help="Estimator mode for borda calibrator: firth (default) or mle")
+    p_cal.add_argument("--denom", type=int, default=180, help="Sufficient-statistic bin grid denominator G for borda calibrator (default: 180)")
+    p_cal.add_argument("--protocol-offset", type=float, default=0.0, help="Paired unlabeled protocol bridge offset delta for borda calibrator (default: 0.0)")
     p_cal.add_argument("--out", required=True)
     p_cal.set_defaults(func=cmd_calibrate)
 

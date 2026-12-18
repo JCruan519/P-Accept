@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command P-Accept v2.5 skill helper script
+# One-command P-Accept v4.1 skill helper script
 # Usage: ./run_p_accept.sh <candidate.pdf> <refs_dir> <venue> [year] [model_spec] [out_report.md]
 
 set -euo pipefail
@@ -44,7 +44,8 @@ exec "${P_ACCEPT_BIN}" evaluate \
   --refs-dir "${REFS_DIR}" \
   --venue "${VENUE}" \
   ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+  --pipeline v2 \
+  --prompt-version v4_1 \
   --k 10 \
-  --permutations 3 \
   --model "${MODEL}" \
   --out "${OUT_REPORT}"

@@ -20,7 +20,11 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from p_accept.blind import RawPaper
 
 STANDARD_MIN_K = 10
+MIN_MODE_K = 6
 STANDARD_MIN_PERMUTATIONS = 3
+LOW_TOKEN_MODE_PERMUTATIONS = 1
+TOKEN_MODES: tuple[str, ...] = ("standard", "save", "min")
+DEFAULT_TOKEN_MODE: str = "save"
 STANDARD_PIPELINE = "v2"
 STANDARD_REF_SELECTION = "topic_matched"
 MIN_PEER_PAGES = 4
@@ -33,6 +37,32 @@ PEER_SOURCE_LABELS = {
     "arxiv_preprint": ("arXiv Preprint", "arXiv 预印本"),
     "local_pdf": ("Local PDF", "本地 PDF"),
 }
+
+
+def normalize_token_mode(token_mode: str | None) -> str:
+    """Normalize `--token-mode` to one of TOKEN_MODES (raises ValueError on unknown/blank)."""
+    if token_mode is None:
+        return DEFAULT_TOKEN_MODE
+    norm = str(token_mode).strip().lower()
+    if norm not in TOKEN_MODES:
+        raise ValueError(f"--token-mode {token_mode!r} must be one of {TOKEN_MODES}")
+    return norm
+
+
+def default_k_for_token_mode(token_mode: str | None, *, standard_k: int = STANDARD_MIN_K) -> int:
+    """Return default reference count K / Stage 2 oral_k for the given token_mode."""
+    return MIN_MODE_K if normalize_token_mode(token_mode) == "min" else standard_k
+
+
+def default_permutations_for_token_mode(
+    token_mode: str | None, *, standard_m: int = STANDARD_MIN_PERMUTATIONS
+) -> int:
+    """Return default / minimum permutation count M for the given token_mode."""
+    return (
+        LOW_TOKEN_MODE_PERMUTATIONS
+        if normalize_token_mode(token_mode) in ("save", "min")
+        else standard_m
+    )
 
 
 def format_peer_provenance(counts: dict[str, int], *, lang: str = "en") -> str:
@@ -76,20 +106,41 @@ class PoolAuditResult:
 def validate_protocol_args(args: Any) -> list[str]:
     """Return all deviations from the P-Accept Standard Protocol in CLI args."""
     deviations: list[str] = []
-    k_val = int(getattr(args, "k", STANDARD_MIN_K))
-    if k_val < STANDARD_MIN_K:
+    target_yr = getattr(args, "year", None)
+    ref_yr = getattr(args, "ref_year", None)
+    if target_yr is not None and ref_yr is not None and int(ref_yr) > int(target_yr):
         deviations.append(
-            f"--k {k_val} < {STANDARD_MIN_K} (Standard Protocol requires at least {STANDARD_MIN_K} prior-year accepted peers)"
+            f"--ref-year {int(ref_yr)} > --year {int(target_yr)} (future reference cohort violates historical temporal isolation)"
         )
-    m_val = int(getattr(args, "permutations", STANDARD_MIN_PERMUTATIONS))
-    if m_val < STANDARD_MIN_PERMUTATIONS:
+    try:
+        token_mode = normalize_token_mode(getattr(args, "token_mode", DEFAULT_TOKEN_MODE))
+    except ValueError as exc:
+        deviations.append(str(exc))
+        token_mode = DEFAULT_TOKEN_MODE
+    raw_k = getattr(args, "k", None)
+    min_k_req = default_k_for_token_mode(token_mode)
+    k_val = int(raw_k) if raw_k is not None else min_k_req
+    if k_val < min_k_req:
         deviations.append(
-            f"--permutations {m_val} < {STANDARD_MIN_PERMUTATIONS} (Standard Protocol requires at least {STANDARD_MIN_PERMUTATIONS} blind permutations)"
+            f"--k {k_val} < {min_k_req} ({'min mode' if token_mode == 'min' else 'Standard Protocol'} requires at least {min_k_req} prior-year accepted peers)"
+        )
+    raw_m = getattr(args, "permutations", None)
+    min_m_req = default_permutations_for_token_mode(token_mode)
+    m_val = int(raw_m) if raw_m is not None else min_m_req
+    if m_val < min_m_req:
+        mode_label = f"{token_mode} mode" if token_mode in ("save", "min") else "Standard Protocol"
+        deviations.append(
+            f"--permutations {m_val} < {min_m_req} ({mode_label} requires at least {min_m_req} blind permutations)"
         )
     pipeline = str(getattr(args, "pipeline", STANDARD_PIPELINE))
     if pipeline != STANDARD_PIPELINE:
         deviations.append(
             f"--pipeline {pipeline} != '{STANDARD_PIPELINE}' (downgraded from v2 full-paper + vision + pairwise pipeline)"
+        )
+    raw_pv = str(getattr(args, "prompt_version", "auto") or "auto").strip()
+    if raw_pv not in ("auto", "v4_1"):
+        deviations.append(
+            f"--prompt-version {raw_pv} != 'v4_1' (legacy review routes outside v4_1 are disabled)"
         )
     ref_sel = str(getattr(args, "ref_selection", STANDARD_REF_SELECTION))
     if ref_sel != STANDARD_REF_SELECTION:
@@ -99,11 +150,14 @@ def validate_protocol_args(args: Any) -> list[str]:
     if bool(getattr(args, "no_vision", False)):
         deviations.append("--no-vision enabled (blind-masked page visual audit disabled)")
     if bool(getattr(args, "no_pairwise", False)):
-        deviations.append("--no-pairwise enabled (Stage C direct Advocate+Skeptic duels disabled)")
+        deviations.append("--no-pairwise enabled (Stage C V/H E[H · ΔV] pairwise duels disabled)")
     if bool(getattr(args, "no_swap_pairwise", False)):
         deviations.append("--no-swap-pairwise enabled (bidirectional A/B+B/A swap de-biasing disabled)")
     if bool(getattr(args, "joint_dims", False)):
-        deviations.append("--joint-dims enabled (independent KV-cached aspect forks disabled)")
+        if raw_pv in ("auto", "v4_1"):
+            deviations.append("--joint-dims is forbidden with v4_1 (V/H channel isolation requires independent aspect forks)")
+        else:
+            deviations.append("--joint-dims enabled (independent KV-cached aspect forks disabled)")
     if bool(getattr(args, "no_noise_scaling", False)):
         deviations.append("--no-noise-scaling enabled (Arbuzov venue review-noise scaling disabled)")
     from p_accept.sanity import validate_model_gate
@@ -277,6 +331,54 @@ def audit_reference_pool(
     )
 
 
+PRIOR_PROTOCOL_TIERS: frozenset[str] = frozenset({"closed_book", "frozen_prior", "strict_as_of"})
+
+
+def verify_frozen_prior_snapshot(
+    records: list[dict[str, Any]],
+    *,
+    cutoff_ts: int,
+    candidate_title: str = "",
+    candidate_abstract: str = "",
+    forbidden_ids: set[str] | None = None,
+    sim_threshold: float = 0.85,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Verify and filter an offline knowledge snapshot K_{t0} for strict temporal non-interference.
+
+    Rejects any record with public timestamp >= cutoff_ts, matching forbidden IDs / hashes,
+    or high lexical similarity to the candidate manuscript (preventing version/paraphrase leaks).
+    """
+    forbidden = {str(x).strip().lower() for x in (forbidden_ids or set()) if str(x).strip()}
+    accepted: list[dict[str, Any]] = []
+    rejected: list[str] = []
+    cand_doc = f"{candidate_title}\n{candidate_abstract}".strip()
+
+    for rec in records:
+        rid = str(rec.get("canonical_work_id") or rec.get("paper_id") or "unknown")
+        pub_ts = rec.get("first_public_timestamp", rec.get("public_ts"))
+        ver_ts = rec.get("version_public_timestamp", pub_ts)
+        if pub_ts is None or int(pub_ts) >= int(cutoff_ts) or int(ver_ts) >= int(cutoff_ts):
+            rejected.append(f"{rid}:post_cutoff")
+            continue
+        if rid.lower() in forbidden:
+            rejected.append(f"{rid}:forbidden_id")
+            continue
+        rec_title = str(rec.get("title") or "")
+        rec_abs = str(rec.get("abstract") or rec.get("known_result") or "")
+        if cand_doc and (rec_title or rec_abs):
+            try:
+                vec = TfidfVectorizer(ngram_range=(1, 2), max_features=4000)
+                mat = vec.fit_transform([cand_doc, f"{rec_title}\n{rec_abs}".strip()])
+                sim = float((mat[0] @ mat[1].T).toarray()[0, 0])
+                if sim >= sim_threshold:
+                    rejected.append(f"{rid}:candidate_similarity={sim:.2f}")
+                    continue
+            except ValueError:
+                pass
+        accepted.append(rec)
+    return accepted, rejected
+
+
 def build_protocol_receipt(
     *,
     deviations: list[str],
@@ -297,10 +399,15 @@ def build_protocol_receipt(
     offline_isolation_mode: str = "hard_sandbox",
     sanity_check: dict[str, Any] | None = None,
     weak_model_override_reason: str | None = None,
+    prior_protocol_tier: str = "closed_book",
+    prior_snapshot_id: str | None = None,
+    prior_cutoff_ts: int | None = None,
+    token_mode: str = DEFAULT_TOKEN_MODE,
 ) -> dict[str, Any]:
     """Build a tamper-visible Protocol Compliance Receipt embedded in JSON/MD/PDF reports."""
+    norm_token_mode = normalize_token_mode(token_mode)
     all_devs = list(deviations)
-    if k_refs < STANDARD_MIN_K and not any("peers" in d for d in all_devs):
+    if k_refs < STANDARD_MIN_K and not any("peers" in d or "--k " in d for d in all_devs):
         all_devs.append(f"Evaluated with K={k_refs} < {STANDARD_MIN_K} peers")
     if pool_audit is not None and pool_audit.low_relevance:
         all_devs.append(
@@ -310,6 +417,8 @@ def build_protocol_receipt(
         all_devs.append(str(sanity_check.get("summary") or "Runtime peer-tier sanity check failed"))
 
     proto_ov = (override_reason or "").strip() or None
+    if norm_token_mode == "min" and proto_ov is None:
+        proto_ov = "--token-mode min"
     weak_ov = (weak_model_override_reason or "").strip() or None
     if proto_ov and weak_ov:
         combined_ov: str | None = f"{proto_ov}; Weak-model override: {weak_ov}"
@@ -321,10 +430,16 @@ def build_protocol_receipt(
         combined_ov = None
 
     compliant = len(all_devs) == 0 and combined_ov is None
+    status_label = (
+        ("STANDARD PROTOCOL VERIFIED (SAVE MODE)" if norm_token_mode == "save" else "STANDARD PROTOCOL VERIFIED")
+        if compliant
+        else "NON-STANDARD OVERRIDE"
+    )
     peers = pool_audit.peer_audits if pool_audit else []
     receipt: dict[str, Any] = {
         "compliant": compliant,
-        "status_label": "STANDARD PROTOCOL VERIFIED" if compliant else "NON-STANDARD OVERRIDE",
+        "status_label": status_label,
+        "token_mode": norm_token_mode,
         "override_reason": combined_ov,
         "protocol_override_reason": proto_ov,
         "weak_model_override_reason": weak_ov,
@@ -343,6 +458,9 @@ def build_protocol_receipt(
         "blinding_audit_passed": bool(blinding_audit_passed),
         "offline_isolated": True,
         "offline_isolation_mode": offline_isolation_mode,
+        "prior_protocol_tier": prior_protocol_tier if prior_protocol_tier in PRIOR_PROTOCOL_TIERS else "closed_book",
+        "prior_snapshot_id": prior_snapshot_id,
+        "prior_cutoff_ts": prior_cutoff_ts,
         "mean_topic_similarity": pool_audit.mean_topic_similarity if pool_audit else None,
         "min_topic_similarity": pool_audit.min_topic_similarity if pool_audit else None,
         "references": [peer.to_dict() for peer in peers],

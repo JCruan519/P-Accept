@@ -301,6 +301,7 @@ class _ScriptedEnsembleEval(BaseOfflineEvaluator):
         *,
         supports_vision: bool,
         cand_wins: bool,
+        cand_rank: int | None = None,
         flaw_severity: str = "none",
         champion_strength: str = "best_paper_caliber",
     ) -> None:
@@ -308,13 +309,14 @@ class _ScriptedEnsembleEval(BaseOfflineEvaluator):
         self.model = model
         self.supports_vision = supports_vision
         self.cand_wins = cand_wins
+        self.cand_rank = cand_rank
         self.flaw_severity = flaw_severity
         self.champion_strength = champion_strength
         self.stage_a_images: list[list | None] = []
         self.pairwise_calls: int = 0
 
     def complete_json(self, system_prompt, user_prompt, **kwargs):
-        # Stage A dossier extraction
+        # Legacy Stage A dossier extraction (must precede MANUSCRIPT TEXT check)
         if "Forensic Technical Audit" in system_prompt or "Forensic Technical Audit" in user_prompt:
             self.stage_a_images.append(kwargs.get("image_paths"))
             is_cand = "UNIQUE_CANDIDATE_MARKER" in user_prompt
@@ -325,41 +327,105 @@ class _ScriptedEnsembleEval(BaseOfflineEvaluator):
                 parsed={
                     "research_area": "ML Systems",
                     "novelty_and_delta_audit": "Strong breakthrough" if is_cand else "Incremental",
-                    "methodology_and_soundness_audit": "Rigorous",
-                    "full_evaluation_and_visual_audit": "Comprehensive",
-                    "writing_and_presentation_audit": "Clear",
-                    "fatal_flaw_severity": self.flaw_severity if is_cand else "minor",
-                    "fatal_flaw_reason": "None",
+                    "methodology_and_soundness_audit": "Formal guarantees" if is_cand else "Standard",
+                    "full_evaluation_and_visual_audit": "Strong empirical tables",
+                    "writing_and_presentation_audit": "Clear exposition",
+                    "fatal_flaw_severity": self.flaw_severity if is_cand else "none",
+                    "fatal_flaw_reason": "Major flaw" if (is_cand and self.flaw_severity != "none") else "None",
                     "champion_strength": self.champion_strength if is_cand else "solid",
-                    "champion_reason": "Strong case",
-                    "key_strengths": ["Fast"],
-                    "key_weaknesses_and_gaps": ["Minor"],
+                    "champion_reason": "Clear verdict",
+                    "key_strengths": ["S1"],
+                    "key_weaknesses_and_gaps": ["W1"],
                 },
                 metadata={"vision_used": bool(kwargs.get("image_paths"))},
             )
 
-        # Stage C pairwise verification
-        if "Advocate + Skeptic head-to-head comparison" in user_prompt:
-            self.pairwise_calls += 1
-            split_b = user_prompt.split("[Paper_B]", 1)
-            cand_in_a = "UNIQUE_CANDIDATE_MARKER" in split_b[0]
-            if self.cand_wins:
-                winner = "A" if cand_in_a else "B"
-                margin = 2 if cand_in_a else -2
-            else:
-                winner = "B" if cand_in_a else "A"
-                margin = -2 if cand_in_a else 2
+        # Stage C isolated Prosecutor / Defender (must precede routing_hypotheses check)
+        if "Blind Evidence Prosecutor" in system_prompt:
+            return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed={"charges": []})
+        if "Evidence-Bound Manuscript Defender" in system_prompt:
             return EvalResponse(
                 model=self.model,
                 provider=self.provider,
                 raw_text="{}",
                 parsed={
-                    "advocate_A": "Strong A",
-                    "advocate_B": "Strong B",
-                    "skeptic_A": "No fatal flaws",
-                    "skeptic_B": "No fatal flaws",
+                    "resolutions": [],
+                    "routing_override": {"override": False, "new_contribution_type": None, "new_evidence_paradigm": None, "evidence_reason": "None"},
+                },
+            )
+
+        # Stage A dossier extraction (v4_1)
+        if "MANUSCRIPT TEXT:" in user_prompt or "routing_hypotheses" in user_prompt:
+            import re
+
+            self.stage_a_images.append(kwargs.get("image_paths"))
+            is_cand = "UNIQUE_CANDIDATE_MARKER" in user_prompt
+            m_peer = re.search(r"(?:PeerStudy|OralStudy)(\d+)", user_prompt)
+            peer_idx = int(m_peer.group(1)) if m_peer else 9
+            tag = "Strong breakthrough" if is_cand else f"Incremental {peer_idx:02d}"
+            gaps = (
+                [{"claim_id": "C1", "status": "contradicted", "causal_path": "Secondary math slip.", "detail": "Secondary slip.", "source_spans": ["App. A"]}]
+                if (is_cand and self.flaw_severity == "major")
+                else []
+            )
+            return EvalResponse(
+                model=self.model,
+                provider=self.provider,
+                raw_text="{}",
+                parsed={
+                    "research_area": "ML Systems",
+                    "paper_core_claim": f"{tag} scheduling.",
+                    "routing_hypotheses": {
+                        "is_benchmark_paper": False,
+                        "contribution_type": "strict_novelty_ruler",
+                        "evidence_paradigm": "empirical",
+                        "compute_regime": "light_or_medium_compute",
+                        "rationale": "Factual route.",
+                        "overridable_with_evidence": True,
+                    },
+                    "prior_baseline_context": {
+                        "prior_intuition": "Standard scheduler.",
+                        "claimed_breakthrough_delta": tag,
+                    },
+                    "claims": [{"id": "C1", "statement": f"{tag} result.", "scope": "Benchmarks", "assumptions": ["Static batch"], "dependencies": [], "source_spans": ["Sec. 4"]}],
+                    "internal_counterfactual_comparisons": [{
+                        "claim_id": "C1", "baseline_type": "strong_prior", "baseline_description": tag,
+                        "matched_constraints": "Equal VRAM", "metric": "latency", "baseline_value": "10ms", "proposed_value": "5ms",
+                        "net_delta_summary": tag,
+                        "pareto_axes": {"quality_delta": "+0.2 pp", "latency_log_ratio": "2x faster", "compute_delta": "0%", "memory_delta": "0%", "robustness_delta": "0%", "voi_exclusion_note": "N/A"},
+                        "source_spans": ["Table 1"],
+                    }],
+                    "assumption_perturbation_audit": {"applicable": True, "strictest_assumptions": ["Static batch"], "origin": "exogenous_reality", "relaxation_delta_vs_baseline": "Holds cleanly.", "boundary_scientific_value": "Genuine limit."},
+                    "causal_replacement_ablations": [{"claim_id": "C1", "target": "gate", "replacement_baseline": "none", "equivalent_budget_preserved": "yes", "observed_delta": "-5%", "status": "supported", "source_spans": ["Table 2"]}],
+                    "hype_and_scope_alignment": [{"claim_in_abstract": tag, "supported_scope": "Benchmarks", "gap_evidence": "None observed", "status": "supported"}],
+                    "technical_validity_audit": {"proof_and_logic_status": "Sound.", "baseline_fairness_status": "Fair.", "leakage_or_circularity_check": "None observed.", "compute_and_artifact_status": "Disclosed.", "evidence_gaps": gaps},
+                    "visibility": {"body_truncated": False, "appendix_available": False, "appendix_included": False},
+                },
+                metadata={"vision_used": bool(kwargs.get("image_paths"))},
+            )
+
+        # Stage C pairwise verification (v4_1 binary Judge)
+        if "[Paper_A]" in user_prompt:
+            self.pairwise_calls += 1
+            split_b = user_prompt.split("\n[Paper_B]\n", 1)
+            if "UNIQUE_CANDIDATE_MARKER" in user_prompt:
+                cand_in_a = "UNIQUE_CANDIDATE_MARKER" in split_b[0]
+                winner = ("A" if cand_in_a else "B") if self.cand_wins else ("B" if cand_in_a else "A")
+            else:
+                import re
+
+                m_a = re.search(r"Incremental (\d+)", split_b[0])
+                m_b = re.search(r"Incremental (\d+)", split_b[1] if len(split_b) > 1 else "")
+                winner = "A" if (int(m_a.group(1)) if m_a else 99) <= (int(m_b.group(1)) if m_b else 99) else "B"
+            return EvalResponse(
+                model=self.model,
+                provider=self.provider,
+                raw_text="{}",
+                parsed={
+                    "value_comparison": "V compared",
+                    "credibility_comparison": "H compared",
+                    "routing_override_note": "None",
                     "winner": winner,
-                    "margin_A_minus_B": margin,
                     "verdict_reason": "Clear comparison",
                 },
             )
@@ -368,37 +434,30 @@ class _ScriptedEnsembleEval(BaseOfflineEvaluator):
         import re
 
         blocks = re.findall(r"### \[(Paper_\d+)\](.*?)(?=### \[Paper_|\Z)", user_prompt, flags=re.S)
-        ordered_ids: list[str] = []
+        peers: list[tuple[int, str]] = []
         cand_id = None
         for aid, body in blocks:
             if "Strong breakthrough" in body:
                 cand_id = aid
             else:
-                ordered_ids.append(aid)
+                m_idx = re.search(r"Incremental (\d+)", body)
+                peers.append((int(m_idx.group(1)) if m_idx else 99, aid))
+        ordered_ids = [aid for _, aid in sorted(peers)]
         if cand_id:
-            if self.cand_wins:
-                ranked = [cand_id, *ordered_ids]
+            if self.cand_rank is not None:
+                pos = max(0, min(len(ordered_ids), int(self.cand_rank)))
+                ranked = [*ordered_ids[:pos], cand_id, *ordered_ids[pos:]]
             else:
-                ranked = [*ordered_ids, cand_id]
+                ranked = [cand_id, *ordered_ids] if self.cand_wins else [*ordered_ids, cand_id]
         else:
             ranked = ordered_ids
         if not ranked:
-            ranked = re.findall(r"Paper_\d+", user_prompt)
-            # Deduplicate preserving order
-            ranked = list(dict.fromkeys(ranked))
+            ranked = list(dict.fromkeys(re.findall(r"Paper_\d+", user_prompt)))
 
-        rel_scores = {aid: (9.0 if aid == cand_id else 6.0) for aid in ranked}
-        return EvalResponse(
-            model=self.model,
-            provider=self.provider,
-            raw_text="{}",
-            parsed={
-                "ranking": ranked,
-                "rankings": {"overall": ranked},
-                "relative_scores": rel_scores,
-                "brief_rationales": {cand_id: "Top paper"} if cand_id else {},
-            },
-        )
+        parsed: dict[str, Any] = {"ranking": ranked}
+        if "OVERALL MERIT" in user_prompt and cand_id:
+            parsed["brief_rationales"] = {cand_id: "Top paper"}
+        return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=parsed)
 
 
 def test_vision_cache_tracks_ordered_image_contents_across_blind_slots(tmp_path: Path) -> None:
@@ -440,7 +499,19 @@ def test_vision_cache_ignores_legacy_image_counts_but_reuses_text(tmp_path: Path
     text_sha = hashlib.sha256(text.encode()).hexdigest()[:16]
     for mode in ("vis1", "txt"):
         key = CheckpointStore.make_key("dossier_v2", version, mode, ev.provider, ev.model, text_sha)
-        dossier = {"research_area": mode, "fatal_flaw_severity": "none", "champion_strength": "solid"}
+        dossier = {
+            "research_area": mode,
+            "novelty_and_delta_audit": "Novel delta.",
+            "methodology_and_soundness_audit": "Sound.",
+            "full_evaluation_and_visual_audit": "Strong.",
+            "writing_and_presentation_audit": "Clear.",
+            "fatal_flaw_severity": "none",
+            "fatal_flaw_reason": "None.",
+            "champion_strength": "solid",
+            "champion_reason": "Good.",
+            "key_strengths": ["Fast"],
+            "key_weaknesses_and_gaps": ["Minor"],
+        }
         cache.put(key, {"dossier": dossier, "vision_used": mode != "txt"})
 
     img = _make_dummy_image(tmp_path / "page_m1.jpg")
@@ -507,10 +578,10 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
     (oral_dir / "peer_provenance.json").write_text(json.dumps(oral_prov), encoding="utf-8")
 
     eval_a = _ScriptedEnsembleEval(
-        "codex-cli", "model-a", supports_vision=True, cand_wins=True, flaw_severity="major", champion_strength="weak"
+        "codex-cli", "model-a", supports_vision=True, cand_wins=True, cand_rank=0, flaw_severity="major", champion_strength="weak"
     )
     eval_b = _ScriptedEnsembleEval(
-        "claude-cli", "model-b", supports_vision=False, cand_wins=False, flaw_severity="none", champion_strength="best_paper_caliber"
+        "claude-cli", "model-b", supports_vision=False, cand_wins=False, cand_rank=4, flaw_severity="none", champion_strength="best_paper_caliber"
     )
     registry = {
         "codex:model-a": eval_a,
@@ -544,6 +615,8 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
             "10",
             "--permutations",
             "3",
+            "--token-mode",
+            "standard",
             "--model",
             "codex:model-a",
             "--ensemble-model",
@@ -565,9 +638,9 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
     assert all(imgs for imgs in eval_a.stage_a_images)
     assert all(imgs is None for imgs in eval_b.stage_a_images)
 
-    # 2. Both models ran Stage C pairwise in BOTH Stage 1 and Stage 2 (6 duels each per stage = 12 total)
-    assert eval_a.pairwise_calls == 12
-    assert eval_b.pairwise_calls == 12
+    # 2. Both models ran Stage C pairwise + triangle duels in BOTH Stage 1 and Stage 2 ((6 + 2) each per stage = 16 total)
+    assert eval_a.pairwise_calls == 16
+    assert eval_b.pairwise_calls == 16
 
     payload = json.loads(out_pdf.with_suffix(".json").read_text(encoding="utf-8"))
     # Protocol receipt records vision=True since primary model actually used vision
@@ -578,7 +651,7 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
     assert payload["pairwise"]["model"] == "codex-cli:model-a + claude-cli:model-b"
     assert payload["pairwise"]["pw_win_rate"] == pytest.approx(0.5)
     assert payload["ranking"]["model"] == "codex-cli:model-a + claude-cli:model-b"
-    assert payload["ranking"]["dim_percentiles"]["overall"] == pytest.approx(0.5)
+    assert payload["ranking"]["dim_percentiles"]["overall"] == pytest.approx(0.8)
 
     # Stage 2 also ran with BOTH ensemble models (not dropped to models_to_run[:1])
     oral_res = payload["oral_comparison"]
@@ -586,7 +659,7 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
     assert len(oral_res["ensemble_rankings"]) == 2
     assert oral_res["ranking"]["model"] == "codex-cli:model-a + claude-cli:model-b"
     assert oral_res["pairwise"]["model"] == "codex-cli:model-a + claude-cli:model-b"
-    assert oral_res["overall_percentile"] == pytest.approx(0.5)
+    assert oral_res["overall_percentile"] == pytest.approx(0.8)
 
     # 3. Verify vision=False in protocol receipt when NO active model supports vision
     eval_c = _ScriptedEnsembleEval("claude-cli", "model-c", supports_vision=False, cand_wins=True)
@@ -608,6 +681,8 @@ def test_pipeline_and_stage2_propagate_ensemble_and_vision(tmp_path: Path, monke
             "10",
             "--permutations",
             "3",
+            "--token-mode",
+            "standard",
             "--model",
             "claude:model-c",
             "--no-cache",

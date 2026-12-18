@@ -67,3 +67,16 @@ def test_wrapped_appendix_line_does_not_stop_montages(tmp_path: Path, word: str)
 def test_appendix_heading_block_still_stops_montages(tmp_path: Path) -> None:
     _build_pdf(tmp_path / "draft.pdf", "Appendix\nA Proofs of all lemmas")
     assert render_blind_page_montages(tmp_path / "draft.pdf", tmp_path / "m", max_montages=1) == []
+
+
+def test_wrapped_references_line_does_not_truncate_v41_main_body() -> None:
+    from p_accept.blind import split_body_and_technical_appendix
+
+    raw = (
+        "1 Introduction\n" + FILLER
+        + "\n\nThe complete list is in the\nReferences.\n\n4 Experiments\nThe router cuts training cost by 40 percent.\n\n"
+        + "References\n[1] A. Author. Some paper. 2020."
+    )
+    main_body, _app, _meta = split_body_and_technical_appendix(raw)
+    assert "The router cuts training cost by 40 percent." in main_body
+    assert "[1] A. Author" not in main_body

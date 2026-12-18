@@ -98,3 +98,21 @@ def test_cli_reports_stage2_unavailable_for_poster_only_folder(tmp_path: Path, m
     )
     assert result["status"] == "unavailable"
     assert result["n_valid"] == 0
+
+
+def test_offtopic_oral_plus_posters_does_not_return_poster_only_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    posters = _catalog("ICLR", 2025, "poster", 12)
+    offtopic_oral = {"id": "offtopic_oral_1", "title": "Quantum Chromodynamics Lattice Simulation", "tier": "oral"}
+    folder = _local_folder(tmp_path / "oral_mixed", "ICLR", 2025, posters + [offtopic_oral])
+    prov = json.loads((folder / _PEER_SIDECAR).read_text(encoding="utf-8"))
+    orig_blind = oral_mod.blind_pdf_file
+
+    def _custom_blind(path: Path, venue: str = "", label: str = "oral", **kwargs):
+        if "offtopic_oral_1" in path.name:
+            txt = "Quantum chromodynamics lattice gauge fermion renormalization." * 10
+            return RawPaper(paper_id=path.stem, title=prov[path.name]["title"], abstract=txt, raw_text=txt, source_path=str(path), label=label)
+        return orig_blind(path, venue=venue, label=label, **kwargs)
+
+    monkeypatch.setattr(oral_mod, "blind_pdf_file", _custom_blind)
+    pool, _ = oral_mod.oral_references(CAND, [], "ICLR", 2025, directory=folder, fetch=False, k=10, award_quota=3)
+    assert pool.valid_refs == []

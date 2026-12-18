@@ -13,6 +13,7 @@ from p_accept.calibration import (
 from p_accept.oral import ordinal
 from p_accept.protocol import PEER_SOURCE_LABELS, format_peer_provenance
 from p_accept.ranking import DIMENSIONS, DIMENSIONS_V2, DirectPairwiseResult
+from p_accept.rubric import V41_PROMPT_VERSION
 
 
 def _unicode_bar(frac: float, width: int = 12) -> str:
@@ -113,8 +114,11 @@ def veto_cap_note(pos: dict[str, Any], *, lang: str = "en") -> str:
 
 
 def order_margins(duel: dict[str, Any]) -> str:
-    """Both signed margins in the draft's frame (draft first / draft second)."""
+    """Both signed margins or binary A/B votes in the draft's frame (draft first / draft second)."""
     if "margin_cand_first" not in duel or "margin_ref_first" not in duel:
+        if "vote_cand_first" in duel and "vote_ref_first" in duel:
+            lbl = lambda v: "Cand" if v == "cand" else "Ref"
+            return f"{lbl(duel['vote_cand_first'])} / {lbl(duel['vote_ref_first'])}"
         return "—"
     def _fmt(v: Any) -> str:
         num = float(v)
@@ -123,10 +127,12 @@ def order_margins(duel: dict[str, Any]) -> str:
 
 
 def _anchor_ranks(ref_ordered_keys: Any, anchor_keys: Any) -> str:
-    """Blind ranks of the pairwise anchors among the peers (`#2 / #5 / #8` for K=10)."""
+    """Blind ranks of Stage C anchors among peers."""
     ordered = list(ref_ordered_keys or [])
-    if not anchor_keys or any(k not in ordered for k in anchor_keys):
-        return "#2 / #5 / #8"
+    if not anchor_keys:
+        return "SRSWOR"
+    if not ordered or any(k not in ordered for k in anchor_keys):
+        return ", ".join(str(k) for k in anchor_keys)
     return " / ".join(f"#{n}" for n in sorted(ordered.index(k) + 1 for k in anchor_keys))
 
 
@@ -148,9 +154,15 @@ def format_report_markdown(
     gamma = float(cal_pred.get("venue_noise_gamma", 1.0))
     noise_v, n_rev = venue_noise_info
 
-    # Primary reported P(Accept) is the de-noised Oracle Consensus Merit probability;
-    # Single-Shot committee lottery probability (p_single_shot) is shown alongside for transparency.
-    if "p_single_shot" in cal_pred:
+    is_borda = cal_pred.get("calibrator_type") == "monotone_borda"
+    if is_borda:
+        p_main_raw = float(cal_pred["p_accept"])
+        lo_main_raw = float(cal_pred.get("ci_low", p_main_raw))
+        hi_main_raw = float(cal_pred.get("ci_high", p_main_raw))
+        p_ss_raw = p_main_raw
+        ss_lo_raw = lo_main_raw
+        ss_hi_raw = hi_main_raw
+    elif "p_single_shot" in cal_pred:
         p_main_raw = float(cal_pred["p_accept"])
         lo_main_raw = float(cal_pred["ci_low"])
         hi_main_raw = float(cal_pred["ci_high"])
@@ -188,25 +200,32 @@ def format_report_markdown(
     pos = cal_pred.get("positioning") or classify_positioning(
         p_main_raw,
         pi_v,
-        p_single_shot=p_ss_raw,
-        venue_noise_ratio=noise_v,
-        venue_n_reviewers=n_rev,
+        p_single_shot=None if is_borda else p_ss_raw,
+        venue_noise_ratio=None if is_borda else noise_v,
+        venue_n_reviewers=None if is_borda else n_rev,
     )
-    pos = apply_stage2_strong_accept_gate(pos, oral_comparison)
+    if not is_borda:
+        pos = apply_stage2_strong_accept_gate(pos, oral_comparison)
     tier_idx = int(pos["tier_index"])
     tier_label = str(pos["label"])
     lift = float(pos["lift_vs_prior"])
     cutoffs = pos["venue_cutoffs"]
-    takeaway_text = str(pos["summary"])
-    if pos.get("stage2_capped") and pos.get("stage2_gate_note"):
+    is_page_limit_reject = bool(cal_pred.get("page_limit_rejected"))
+    takeaway_text = (
+        str(cand_dossier.get("fatal_flaw_reason") or pos["summary"])
+        if is_page_limit_reject
+        else str(pos["summary"])
+    )
+    if not is_page_limit_reject and pos.get("stage2_capped") and pos.get("stage2_gate_note"):
         takeaway_text = f"{takeaway_text} *({pos['stage2_gate_note']})*"
-    if pos.get("veto_capped"):
+    if not is_page_limit_reject and pos.get("veto_capped"):
         takeaway_text = f"{takeaway_text} *({veto_cap_note(pos)})*"
 
     model_label = " + ".join(f"`{m}`" for m in ensemble_models) if ensemble_models else f"`{rank_res.model}`"
+    borda_m = float(cal_pred.get("borda_mean", getattr(rank_res, "borda_mean", 0.5)))
     noise_note = (
         f" · review noise $v={noise_v:.2f}, m={n_rev:.1f}$ ($\\gamma_v={gamma:.3f}$)"
-        if (noise_v is not None and n_rev is not None)
+        if (not is_borda and noise_v is not None and n_rev is not None)
         else ""
     )
 
@@ -218,6 +237,8 @@ def format_report_markdown(
         sources = format_peer_provenance(protocol_audit.get("provenance_counts") or {})
         source_note = f" · Peer sources {sources}" if sources else ""
         sanity = protocol_audit.get("sanity_check") or {}
+        t_mode = str(protocol_audit.get("token_mode") or "standard").strip().lower()
+        t_note = f" · token mode `{t_mode}`" if t_mode != "standard" else ""
         if protocol_audit.get("compliant", True):
             sim_note = (
                 f" · mean topic similarity `{protocol_audit['mean_topic_similarity']:.3f}`"
@@ -226,10 +247,10 @@ def format_report_markdown(
             )
             lines.extend(
                 [
-                    f"> **Protocol Status:** `STANDARD PROTOCOL VERIFIED` · `K={protocol_audit.get('k_refs', rank_res.k_refs)}` "
+                    f"> **Protocol Status:** `{protocol_audit.get('status_label', 'STANDARD PROTOCOL VERIFIED')}` · `K={protocol_audit.get('k_refs', rank_res.k_refs)}` "
                     f"`{protocol_audit.get('ref_selection', 'topic_matched')}` peers · `M={protocol_audit.get('permutations', rank_res.n_permutations)}` "
                     f"permutations · vision `{'ON' if protocol_audit.get('vision', True) else 'OFF'}` · "
-                    f"bidirectional A/B+B/A pairwise `{'ON' if protocol_audit.get('bidirectional_pairwise', True) else 'OFF'}`{sim_note}{source_note}",
+                    f"bidirectional A/B+B/A pairwise `{'ON' if protocol_audit.get('bidirectional_pairwise', True) else 'OFF'}`{t_note}{sim_note}{source_note}",
                     "",
                 ]
             )
@@ -257,11 +278,27 @@ def format_report_markdown(
         if iso_mode == "host_subagent"
         else "Strictly blind & offline (zero web search, automated leak audit passed)"
     )
+    verdict_hdr = (
+        f"### Positioning: **{tier_label}**  |  $P(\\text{{Accept}}) = \\mathbf{{{p:.1f}\\%}}$ *(90% CI: [{lo:.1f}%, {hi:.1f}%])*  |  Symmetric Borda $m = \\mathbf{{{borda_m:.4f}}}$"
+        if is_borda
+        else f"### Positioning: **{tier_label}**  |  $P(\\text{{Accept}}) = \\mathbf{{{p:.1f}\\%}}$ *(90% CI: [{lo:.1f}%, {hi:.1f}%])*  |  Single-Shot Lottery $P_{{\\text{{1-shot}}}} = \\mathbf{{{p_ss:.1f}\\%}}$"
+    )
+    prob_rows = (
+        [
+            f"| **$P(\\text{{Accept}})$ (Calibrated Observable)** | **{p:.1f}%** *(90% CI: {lo:.1f}%–{hi:.1f}%)* | **{lift:.2f}×** the {venue} base rate ({pi_v*100:.1f}%) — monotone Firth-Jeffreys prior-odds calibration over symmetric Borda $m={borda_m:.4f}$ |",
+        ]
+        if is_borda
+        else [
+            f"| **$P(\\text{{Accept}})$ (Oracle Consensus Merit)** | **{p:.1f}%** *(90% CI: {lo:.1f}%–{hi:.1f}%)* | **{lift:.2f}×** the {venue} base rate ({pi_v*100:.1f}%) — de-noised probability of clearing the consensus bar ($s^* > \\tau^*$, removing committee lottery noise $v_v/m_v$) |",
+            f"| **Single-Shot Committee Lottery ($P_{{\\text{{1-shot}}}}$)** | **{p_ss:.1f}%** *(90% CI: {ss_lo:.1f}%–{ss_hi:.1f}%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |",
+        ]
+    )
+    strong_req_note = "" if is_borda else " & Stage 2 `>50%`"
     lines.extend(
         [
             "## Executive Verdict & Positioning",
             "",
-            f"### Positioning: **{tier_label}**  |  $P(\\text{{Accept}}) = \\mathbf{{{p:.1f}\\%}}$ *(90% CI: [{lo:.1f}%, {hi:.1f}%])*  |  Single-Shot Lottery $P_{{\\text{{1-shot}}}} = \\mathbf{{{p_ss:.1f}\\%}}$",
+            verdict_hdr,
             "",
             "```text",
             _positioning_track(tier_idx),
@@ -271,9 +308,8 @@ def format_report_markdown(
             "",
             "| Metric | Value | Interpretation |",
             "| :--- | :--- | :--- |",
-            f"| **$P(\\text{{Accept}})$ (Oracle Consensus Merit)** | **{p:.1f}%** *(90% CI: {lo:.1f}%–{hi:.1f}%)* | **{lift:.2f}×** the {venue} base rate ({pi_v*100:.1f}%) — de-noised probability of clearing the consensus bar ($s^* > \\tau^*$, removing committee lottery noise $v_v/m_v$) |",
-            f"| **Single-Shot Committee Lottery ($P_{{\\text{{1-shot}}}}$)** | **{p_ss:.1f}%** *(90% CI: {ss_lo:.1f}%–{ss_hi:.1f}%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |",
-            f"| **Positioning Tier** | **{tier_label}** (`{pos['llr_vs_prior']:+.2f}` log-odds lift) | Cutoffs at {venue}: Rej `<{cutoffs['borderline_reject']*100:.1f}%` · B-Rej `<{cutoffs['borderline_accept']*100:.1f}%` · B-Acc `<{cutoffs['accept']*100:.1f}%` · Acc `<{cutoffs['strong_accept']*100:.1f}%` · Strong `≥{cutoffs['strong_accept']*100:.1f}%` & Stage 2 `>50%` |",
+            *prob_rows,
+            f"| **Positioning Tier** | **{tier_label}** (`{pos['llr_vs_prior']:+.2f}` log-odds lift) | Cutoffs at {venue}: Rej `<{cutoffs['borderline_reject']*100:.1f}%` · B-Rej `<{cutoffs['borderline_accept']*100:.1f}%` · B-Acc `<{cutoffs['accept']*100:.1f}%` · Acc `<{cutoffs['strong_accept']*100:.1f}%` · Strong `≥{cutoffs['strong_accept']*100:.1f}%`{strong_req_note} |",
             f"| **Target Venue** | **{venue}** ($\\pi_v = {pi_v*100:.1f}\\%${noise_note}) | Benchmarked against $K = {rank_res.k_refs}$ prior-year accepted peers ($M = {rank_res.n_permutations}$ permutations) |",
             f"| **Offline Evaluator** | {model_label} | {iso_note} |",
         ]
@@ -284,10 +320,27 @@ def format_report_markdown(
             f"| **Signal Breakdown** | Listwise `{cal_pred['p_listwise']*100:.1f}%` · Direct Pairwise `{cal_pred['p_pairwise']*100:.1f}%` | "
             f"Fused with pairwise weight $\\alpha_{{pw}} = {cal_pred.get('alpha_pw', 0.35):.2f}$ |"
         )
+    if cal_pred.get("expected_scientific_contribution") is not None:
+        vh_val = float(cal_pred["expected_scientific_contribution"])
+        r_v = float(cal_pred.get("value_percentile", 0.5))
+        r_h = float(cal_pred.get("credibility_percentile", 0.5))
+        tg = cal_pred.get("toy_guard_factor")
+        tg_note = f" · anti-toy guard `{float(tg):.2f}`" if tg is not None and float(tg) < 0.999 else ""
+        lines.append(
+            f"| **Expected Scientific Contribution ($U_{{harm}}$)** | **`{vh_val*100:.1f}%`** ($V={r_v*100:.0f}\\%$, $H={r_h*100:.0f}\\%$) | "
+            f"Supermodular $V \\times H$ index preventing spotless zero-delta toys from outscoring imperfect real work{tg_note} |"
+        )
+    if cal_pred.get("support_warnings"):
+        lines.append(
+            f"| **Calibration Support Warning** | **Out-of-Support Input** | "
+            + "; ".join(str(w) for w in cal_pred["support_warnings"])
+            + " |"
+        )
     sanity_blk = (protocol_audit or {}).get("sanity_check") or {}
     align_blk = sanity_blk.get("alignment") or (protocol_audit or {}).get("peer_alignment") or {}
     if sanity_blk or align_blk:
         st_lbl = str(sanity_blk.get("status") or ("pass" if align_blk.get("available") else "insufficient_tiers")).upper()
+        verdict = str(sanity_blk.get("verdict") or "")
         if align_blk.get("available"):
             conc = float(align_blk["concordance"])
             s_d = float(align_blk["somers_d"])
@@ -300,7 +353,9 @@ def format_report_markdown(
             exp_c = align_blk.get("expected_concordance")
             exp_txt = f" · venue-noise expectation ~`{float(exp_c)*100:.0f}%`" if exp_c else ""
             p_val = align_blk.get("p_value_lower") if st_lbl == "FAIL" else align_blk.get("p_value_upper")
-            p_txt = f" · perm `p={float(p_val):.3f}`" if p_val is not None else ""
+            perm_lbl = "exact perm" if align_blk.get("exact_permutation") else "MC perm"
+            p_txt = f" · {perm_lbl} `p={float(p_val):.4f}`" if p_val is not None else ""
+            v_txt = f" ({verdict})" if verdict else ""
             tier_ranks = align_blk.get("tier_mean_ranks") or {}
             ranks_txt = (
                 " (" + " · ".join(f"{t.title()} `#{r:.1f}`" for t, r in tier_ranks.items()) + ")"
@@ -309,12 +364,12 @@ def format_report_markdown(
             )
             lines.append(
                 f"| **Peer Alignment (Sanity Check)** | **{conc*100:.1f}%** (`D={s_d:+.2f}`, {pair_txt}) | "
-                f"Gate `{st_lbl}`{p_txt}{exp_txt}{ranks_txt} |"
+                f"Gate `{st_lbl}`{v_txt}{p_txt}{exp_txt}{ranks_txt} |"
             )
         else:
             lines.append(
                 "| **Peer Alignment (Sanity Check)** | **N/A** (insufficient tier contrast) | "
-                f"Gate `{st_lbl}`: no contrasted peer tiers (unverified) |"
+                f"Gate `{st_lbl}`: no contrasted peer tiers ({verdict or 'unverified'}) |"
             )
     if oral_comparison and oral_comparison.get("status") == "scored":
         s2_align = (oral_comparison.get("sanity_check") or {}).get("alignment") or oral_comparison.get("peer_alignment") or {}
@@ -353,36 +408,56 @@ def format_report_markdown(
             f"| **{dim.replace('_', ' ').title()}** | **{pct*100:.1f}%** | `{_unicode_bar(pct)}` | {mr:.2f} | {_standing_tag(pct)} |"
         )
 
-    lines.extend(
-        [
-            "",
-            f"- **Plackett-Luce Latent Margin ($\\Delta_{{PL}}$):** `{rank_res.pl_margin:+.3f}`",
-            f"- **Cohort-Anchored Relative Score Z-Score:** `{rank_res.rel_score_z:+.2f}` (candidate `{rank_res.rel_score_candidate:.2f}` vs. ref mean `{rank_res.rel_score_ref_mean:.2f}`)",
-            f"- **Permutation Stability ($\\sigma_{{perm}}$):** `{rank_res.perm_std_overall:.3f}`",
-        ]
-    )
+    has_rel_scores = bool(getattr(rank_res, "has_rel_scores", True))
+    stat_lines = [
+        "",
+        f"- **Plackett-Luce Latent Margin ($\\Delta_{{PL}}$):** `{rank_res.pl_margin:+.3f}`",
+    ]
+    pl_w = getattr(rank_res, "pl_margin_weighted", None)
+    if pl_w is not None and abs(float(pl_w) - float(rank_res.pl_margin)) > 1e-4:
+        stat_lines.append(
+            f"- **Novelty-Prioritized Plackett-Luce Margin ($\\Delta_{{PL,w}}$):** `{float(pl_w):+.3f}`"
+        )
+    stat_lines.append(f"- **Symmetric Borda Mean ($m$):** `{borda_m:.4f}`")
+    if has_rel_scores:
+        stat_lines.append(
+            f"- **Cohort-Anchored Relative Score Z-Score:** `{rank_res.rel_score_z:+.2f}` (candidate `{rank_res.rel_score_candidate:.2f}` vs. ref mean `{rank_res.rel_score_ref_mean:.2f}`)"
+        )
+    stat_lines.append(f"- **Permutation Stability ($\\sigma_{{perm}}$):** `{rank_res.perm_std_overall:.3f}`")
+    lines.extend(stat_lines)
 
     if pairwise_res is not None and pairwise_res.anchor_details:
         wins = sum(1 for d in pairwise_res.anchor_details if d.get("outcome") == "WIN" or (d.get("outcome") is None and d.get("cand_won")))
         ties = sum(1 for d in pairwise_res.anchor_details if d.get("outcome") == "TIE")
         total_m = len(pairwise_res.anchor_details)
+        has_margin_scale = bool(getattr(pairwise_res, "has_margin_scale", True))
         swap_note = (
             f" · A/B+B/A swap-consistent `{pairwise_res.swap_consistency_rate*100:.0f}%`"
             if getattr(pairwise_res, "bidirectional", False)
             else ""
         )
+        ci_note = ""
+        if getattr(pairwise_res, "ci_high", None) is not None and getattr(pairwise_res, "ci_low", None) is not None:
+            se = float(getattr(pairwise_res, "var_hat", 0.0) or 0.0) ** 0.5
+            ci_note = f", exact 90% hypergeometric CI `[{pairwise_res.ci_low*100:.0f}%, {pairwise_res.ci_high*100:.0f}%]`, SE `{se*100:.1f}%`"
         rec_str = f"{wins}W-{ties}T-{total_m - wins - ties}L" if ties else f"{wins} / {total_m} wins"
+        margin_summary = (
+            f", mean dominance margin `{pairwise_res.pw_margin_mean:+.2f}` on $[-3, +3]$"
+            if has_margin_scale
+            else ", scoreless binary adjudication"
+        )
+        col_hdr = "Margin" if has_margin_scale else "A/B Votes"
         lines.extend(
             [
                 "",
                 "---",
                 "",
-                "## Direct Head-to-Head Pairwise Verification (Advocate + Skeptic)",
+                "## Direct Head-to-Head Pairwise Verification (Advocate + Skeptic · SRSWOR)",
                 "",
-                f"- **Record vs. Stratified Accepted Anchors (`{_anchor_ranks(getattr(rank_res, 'ref_ordered_keys', None), getattr(pairwise_res, 'anchor_keys', None))}`):** **{rec_str}** "
-                f"(`{pairwise_res.pw_win_rate*100:.0f}%`, mean dominance margin `{pairwise_res.pw_margin_mean:+.2f}` on $[-3, +3]$){swap_note}",
+                f"- **Record vs. SRSWOR Accepted Anchors (`{_anchor_ranks(getattr(rank_res, 'ref_ordered_keys', None), getattr(pairwise_res, 'anchor_keys', None))}`):** **{rec_str}** "
+                f"(`\\hat{{Q}}_C = {pairwise_res.pw_win_rate*100:.0f}%`{ci_note}{margin_summary}){swap_note}",
                 "",
-                "| Anchor Peer | Outcome | Margin | Verdict Summary |",
+                f"| Anchor Peer | Outcome | {col_hdr} | Verdict Summary |",
                 "| :--- | :---: | :---: | :--- |",
             ]
         )
@@ -395,7 +470,17 @@ def format_report_markdown(
             else:
                 outcome = "LOSS"
             reason = str(d.get("verdict_reason", "")).replace("\n", " ").replace("|", "/")
-            lines.append(f"| `{d['ref_key']}` | **{outcome}** | `{d['cand_margin']:+.1f}` | {reason} |")
+            cell = f"`{d['cand_margin']:+.1f}`" if has_margin_scale else f"`{order_margins(d)}`"
+            lines.append(f"| `{d['ref_key']}` | **{outcome}** | {cell} | {reason} |")
+        if getattr(pairwise_res, "escalated", False) or getattr(pairwise_res, "cycle_diagnostics", None):
+            reasons_txt = "; ".join(getattr(pairwise_res, "escalation_reasons", None) or []) or "conflict-triggered isolation"
+            tri = getattr(pairwise_res, "cycle_diagnostics", None) or {}
+            curl_txt = f" · diagnostic triangle curl ratio `{float(tri.get('curl_energy_ratio', 0.0)):.2f}`" if tri else ""
+            lines.append("")
+            lines.append(
+                f"- **Context-Isolated 3-Step Arbitration (`Prosecutor → Defender → Judge`):** "
+                f"{'ACTIVE' if getattr(pairwise_res, 'escalated', False) else 'OFF'} ({reasons_txt}){curl_txt}"
+            )
 
     if oral_comparison and oral_comparison.get("status") == "scored":
         cohort_lbl = str(oral_comparison.get("cohort_label") or "Oral")
@@ -437,7 +522,7 @@ def format_report_markdown(
             ref_by_id = {str(r.get("paper_id") or ""): r for r in oral_refs}
             lines.extend(
                 [
-                    f"### Top-Tier Head-to-Head Duels (`{_anchor_ranks(oral_rk.get('ref_ordered_keys'), oral_pw.get('anchor_keys'))}` Stratified Anchors)",
+                    f"### Top-Tier Head-to-Head Duels (`{_anchor_ranks(oral_rk.get('ref_ordered_keys'), oral_pw.get('anchor_keys'))}` SRSWOR Anchors)",
                     "",
                     "| Peer | Tier | Draft first / second | Result | Mean margin |",
                     "| :--- | :---: | :---: | :---: | ---: |",
@@ -472,6 +557,78 @@ def format_report_markdown(
         if flaw_s:
             lines.append(f"- **Veto Risk / Fatal Flaw Audit (`{flaw_s}`):** {flaw_r or '—'}")
         lines.append("")
+
+    if cand_dossier.get("prompt_version") == V41_PROMPT_VERSION:
+        rt_h = cand_dossier.get("routing_hypotheses") or cand_dossier.get("routing") or {}
+        comps = cand_dossier.get("internal_counterfactual_comparisons") or []
+        apa = cand_dossier.get("assumption_perturbation_audit") or {}
+        abls = cand_dossier.get("causal_replacement_ablations") or []
+        vis = cand_dossier.get("visibility") or {}
+        p1_str = (
+            f"{comps[0].get('baseline_type', 'baseline')}: {comps[0].get('net_delta_summary', '—')}"
+            if comps
+            else "—"
+        )
+        p2_str = apa.get("relaxation_delta_vs_baseline", "—")
+        p3_str = (
+            f"[{abls[0].get('status', 'unsupported')}] {abls[0].get('target', '')}: {abls[0].get('observed_delta', '—')}"
+            if abls
+            else "—"
+        )
+        lines.extend(
+            [
+                f"### Stage A Factual Skeleton Audit (`{V41_PROMPT_VERSION}`)",
+                "",
+                f"- **Soft Routing Hypotheses (overridable in Stage C):** `{rt_h.get('contribution_type', 'N/A')}` · "
+                f"`{rt_h.get('evidence_paradigm', 'N/A')}` · `{rt_h.get('compute_regime', 'N/A')}`",
+                f"- **Core Claim:** {cand_dossier.get('paper_core_claim', '—')}",
+                f"- **P1 Minimal-Baseline Delta:** {p1_str}",
+                f"- **P2 Assumption Perturbation:** {p2_str}",
+                f"- **P3 Causal Replacement:** {p3_str}",
+                f"- **Input Visibility:** body `{vis.get('body_chars_kept', 'N/A')}`/`{vis.get('body_chars_raw', 'N/A')}` chars "
+                f"(truncated=`{vis.get('body_truncated', False)}`) · appendix `{vis.get('appendix_chars_kept', 0)}` chars",
+                "",
+            ]
+        )
+
+    if cand_dossier.get("prompt_version") == "v4_ruler":
+        rt = cand_dossier.get("routing") or {}
+        clar = cand_dossier.get("clarity_and_reproducibility") or {}
+        lines.extend(
+            [
+                "### Stage A Scoreless Ruler Audit (`v4_ruler`)",
+                "",
+                f"- **Pre-Comparison Routing Lock:** Route `{rt.get('contribution_type', 'N/A')}` · "
+                f"Paradigm `{rt.get('evidence_paradigm', 'N/A')}` · "
+                f"Compute `{rt.get('compute_regime', 'N/A')}` · "
+                f"Artifacts `{clar.get('artifact_availability', 'N/A')}`",
+                f"- **Core Claim:** {cand_dossier.get('paper_core_claim', '—')}",
+                "",
+            ]
+        )
+
+    rubric = cand_dossier.get("rubric_assessment")
+    if isinstance(rubric, dict) and isinstance(rubric.get("scores"), dict):
+        r_sc = rubric["scores"]
+        r_rt = rubric.get("routing") or {}
+        r_vd = rubric.get("verdicts") or {}
+        lines.extend(
+            [
+                "### Stage A Built-In Rubric Breakdown (`v4_rubric`)",
+                "",
+                f"- **Routing & Regime:** Paradigm `{r_rt.get('evidence_paradigm', 'N/A')}` · "
+                f"Compute `{r_rt.get('compute_regime', 'N/A')}` · "
+                f"Novelty Route `{r_rt.get('novelty_routing_mode', 'N/A')}` · "
+                f"Rubric Verdict `{r_vd.get('positioning_verdict', 'N/A')}`",
+                f"- **Rubric Scores (0–10):** Novelty `{r_sc.get('novelty', 'N/A')}` ({r_vd.get('novelty_tier', 'N/A')}) · "
+                f"Methodology `{r_sc.get('methodology', 'N/A')}` · "
+                f"Experiments `{r_sc.get('experiments', 'N/A')}` · "
+                f"Clarity `{r_sc.get('clarity', 'N/A')}` · "
+                f"Veto Resistance `{r_sc.get('veto_resistance', 'N/A')}` · "
+                f"Overall `{r_sc.get('overall', 'N/A')}`",
+                "",
+            ]
+        )
 
     lines.append("### Where Your Draft Beats Accepted Peers")
     for s in (cand_dossier.get("key_strengths") or [])[:4]:

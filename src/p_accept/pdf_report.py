@@ -24,7 +24,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from p_accept.calibration import (
-    POSITIONING_TIERS,
     apply_stage2_strong_accept_gate,
     classify_positioning,
     oracle_merit_probability,
@@ -113,7 +112,15 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
     noise_v = vn.get("noise_ratio_v")
     n_rev = vn.get("n_reviewers")
 
-    if "p_single_shot" in cal:
+    is_borda = cal.get("calibrator_type") == "monotone_borda"
+    if is_borda:
+        p_main = float(cal.get("p_accept", pi_v))
+        lo_main = float(cal.get("ci_low", p_main))
+        hi_main = float(cal.get("ci_high", p_main))
+        p_ss = p_main
+        ss_lo = lo_main
+        ss_hi = hi_main
+    elif "p_single_shot" in cal:
         p_main = float(cal["p_accept"])
         lo_main = float(cal["ci_low"])
         hi_main = float(cal["ci_high"])
@@ -139,13 +146,14 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
     pos = cal.get("positioning") or classify_positioning(
         p_main,
         pi_v,
-        fatal_flaw_severity=dos.get("fatal_flaw_severity"),
-        champion_strength=dos.get("champion_strength"),
-        p_single_shot=p_ss,
-        venue_noise_ratio=noise_v,
-        venue_n_reviewers=n_rev,
+        fatal_flaw_severity=None if is_borda else dos.get("fatal_flaw_severity"),
+        champion_strength=None if is_borda else dos.get("champion_strength"),
+        p_single_shot=None if is_borda else p_ss,
+        venue_noise_ratio=None if is_borda else noise_v,
+        venue_n_reviewers=None if is_borda else n_rev,
     )
-    pos = apply_stage2_strong_accept_gate(pos, oral)
+    if not is_borda:
+        pos = apply_stage2_strong_accept_gate(pos, oral)
 
     cand_raw = str(payload.get("candidate_title") or "").strip()
     if not cand_raw:
@@ -181,6 +189,8 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
         "p_ss": p_ss,
         "ss_lo": ss_lo,
         "ss_hi": ss_hi,
+        "is_borda": is_borda,
+        "borda_mean": float(cal.get("borda_mean", rk.get("borda_mean", overall_pct))),
         "pos": pos,
         "k_refs": k_refs,
         "n_perm": n_perm,
@@ -195,6 +205,7 @@ def _extract_normalized_metrics(payload: dict[str, Any]) -> dict[str, Any]:
         "oral": payload.get("oral_comparison") or {},
         "sanity": (audit or {}).get("sanity_check") or payload.get("sanity_check") or {},
         "recency_offset": float(cal.get("recency_logit_offset") or 0.0),
+        "support_warnings": list(cal.get("support_warnings") or []),
     }
 
 
@@ -574,7 +585,7 @@ def _render_hex_profile_svg(vm: dict[str, Any], accent: str, *, lang: str = "en"
     data_pts: list[tuple[float, float, float, str]] = []
     for i, dim in enumerate(hex_dims):
         pct = max(0.0, min(1.0, float(dim_pcts[dim])))
-        r_val = radius * max(0.08, pct)
+        r_val = radius * pct
         vx, vy = _pt(r_val, angles[i])
         data_pts.append((vx, vy, pct, dim))
 
@@ -996,16 +1007,17 @@ def _render_dotplot_svg(vm: dict[str, Any], accent: str, *, lang: str = "en", co
     return "\n".join(parts)
 
 
-def _render_mini_margin_svg(margin: float, outcome: str) -> str:
-    """Delicate inline hairline margin indicator on [-3, +3]."""
-    m = max(-3.0, min(3.0, float(margin)))
+def _render_mini_margin_svg(margin: float, outcome: str, *, scale: float = 3.0) -> str:
+    """Delicate inline hairline margin indicator scaled cleanly by max magnitude."""
+    cap = max(float(scale), 1.0)
+    m = max(-cap, min(cap, float(margin)))
     w, h = 92, 16
     pad = 6
     inner = w - 2 * pad
     mid = w / 2.0
     cy = h / 2.0
     c = INK["green"] if outcome == "WIN" else (INK["crimson"] if outcome == "LOSS" else INK["ochre"])
-    dot_x = mid + (m / 3.0) * (inner / 2.0)
+    dot_x = mid + (m / cap) * (inner / 2.0)
     return (
         f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" xmlns="http://www.w3.org/2000/svg" style="vertical-align:middle;">'
         f'<line x1="{pad}" y1="{cy}" x2="{w - pad}" y2="{cy}" stroke="{INK["rule"]}" stroke-width="1.2"/>'
@@ -1031,6 +1043,8 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
     lo_main = vm["lo_main"] * 100.0
     hi_main = vm["hi_main"] * 100.0
     p_ss = vm["p_ss"] * 100.0
+    is_borda = bool(vm.get("is_borda", False))
+    borda_m = float(vm.get("borda_mean", 0.5))
     pi_pct = vm["pi_v"] * 100.0
     lift = float(pos["lift_vs_prior"])
     n_total = vm["k_refs"] + 1
@@ -1045,12 +1059,18 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             status_txt = f"标准流程核验 · {vm['k_refs']} 篇同行" if proto_ok else f"基准评测 · {vm['k_refs']} 篇同行"
         else:
             status_txt = f"Verified · {vm['k_refs']} peers" if proto_ok else f"Benchmark · {vm['k_refs']} peers"
+    elif audit.get("status_label") == "PAGE LIMIT REJECT":
+        status_dot = INK["crimson"]
+        status_txt = "正文页数不足直接拒稿 · 0 LLM tokens" if is_zh else "Page Limit Gate Reject · 0 LLM tokens"
     elif audit.get("compliant", True):
         status_dot = INK["green"]
+        mode_tag = str(audit.get("token_mode") or "standard").strip().lower()
+        mode_suffix_zh = "（省量模式）" if mode_tag == "save" else ""
+        mode_suffix_en = " [Save Mode]" if mode_tag == "save" else ""
         if is_zh:
-            status_txt = f"标准流程核验 · {audit['k_refs']} 篇同行 · {audit['permutations']} 轮"
+            status_txt = f"标准流程核验{mode_suffix_zh} · {audit['k_refs']} 篇同行 · {audit['permutations']} 轮"
         else:
-            status_txt = f"Verified · {audit['k_refs']} peers, {audit['permutations']} runs"
+            status_txt = f"Verified{mode_suffix_en} · {audit['k_refs']} peers, {audit['permutations']} runs"
     else:
         status_dot = INK["crimson"]
         reason = html.escape(str(audit.get("override_reason") or ("自定义流程覆盖" if is_zh else "Custom override")))
@@ -1077,6 +1097,13 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
                 f'<div class="override-note" style="border-color:{b_col};color:{b_col};">'
                 f"<strong>{b_lbl}</strong> {banner_msg}</div>"
             )
+    if vm.get("support_warnings"):
+        sw_msg = html.escape("; ".join(str(w) for w in vm["support_warnings"]))
+        sw_lbl = "外推告警：" if is_zh else "Calibration Support Warning:"
+        override_note += (
+            f'<div class="override-note" style="border-color:{INK["ochre"]};color:{INK["ochre"]};">'
+            f"<strong>{sw_lbl}</strong> {sw_msg}</div>"
+        )
 
     # Brief, human-readable 2-sentence Review Card summary
     pw = vm["pairwise"]
@@ -1092,7 +1119,14 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         else:
             pw_clause = f" In direct head-to-head comparisons against accepted peers, it finished {wins}–{ties}–{losses}." if ties else f" In direct head-to-head comparisons, it won {wins} of {len(details)} matchups against accepted peers."
 
-    if is_zh:
+    is_page_limit_reject = bool((payload.get("calibration") or {}).get("page_limit_rejected"))
+    if is_page_limit_reject:
+        card_summary = (
+            "稿件未通过预检正文页数门控（0 LLM token 直接拒稿），未执行同行排名与学术评审。"
+            if is_zh
+            else "Rejected by the pre-evaluation main-body page-limit gate (0 LLM tokens); no peer ranking or scientific evaluation was performed."
+        )
+    elif is_zh:
         base_sum = _ZH_TIER_SUMMARIES.get(tier_idx, str(pos.get("summary", "")))
         s2_gate = f"{pos['stage2_gate_note_zh']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note_zh")) else ""
         card_summary = (
@@ -1108,7 +1142,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             f"Evaluated blindly against {vm['k_refs']} accepted {vm['venue']} papers, this manuscript ranks "
             f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the venue's {pi_pct:.1f}% acceptance rate).{pw_clause}{s2_gate}{veto_note}"
         )
-    s2_status = oral_summary(vm["oral"], lang=lang_code) if vm["oral"].get("status") != "scored" else ""
+    s2_status = "" if is_page_limit_reject else (oral_summary(vm["oral"], lang=lang_code) if vm["oral"].get("status") != "scored" else "")
     if s2_status:
         card_summary += s2_status if is_zh else f" {s2_status}"
 
@@ -1159,19 +1193,23 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
                 out_key, out_lbl, out_c = "WIN", ("胜" if is_zh else "Win"), INK["green"]
             else:
                 out_key, out_lbl, out_c = "LOSS", ("负" if is_zh else "Loss"), INK["crimson"]
+            has_margin_scale = bool(pw.get("has_margin_scale", True))
             margin = float(d.get("cand_margin", 0.0))
+            if not has_margin_scale:
+                margin = 1.0 if out_key == "WIN" else (-1.0 if out_key == "LOSS" else 0.0)
             ref_key = str(d.get("ref_key", f"Peer #{idx_d+1}"))
             peer_lbl = peer_labels.get(ref_key) or _clean_peer_name(ref_key)
             reason = html.escape(str(d.get("verdict_reason", "")).strip())
-            mini_svg = _render_mini_margin_svg(margin, out_key)
+            mini_svg = _render_mini_margin_svg(margin, out_key, scale=3.0 if has_margin_scale else 1.0)
             vs_prefix = "对比 " if is_zh else "vs. "
+            duel_val_lbl = f"{out_lbl} ({margin:+.1f})" if has_margin_scale else out_lbl
             duel_blocks.append(
                 f'<div class="duel-item">'
                 f'  <div class="duel-head">'
                 f'    <span class="duel-peer">{vs_prefix}{html.escape(peer_lbl)}</span>'
                 f'    <span class="duel-score">'
                 f'      {mini_svg}'
-                f'      <strong style="color:{out_c};">{out_lbl} ({margin:+.1f})</strong>'
+                f'      <strong style="color:{out_c};">{duel_val_lbl}</strong>'
                 f'    </span>'
                 f'  </div>'
                 f'  <p class="duel-body">{reason}</p>'
@@ -1211,22 +1249,40 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             d_val = float(sanity_align["somers_d"])
             tied_cnt = int(sanity_align.get("tied_pairs") or 0)
             exp_c = sanity_align.get("expected_concordance")
+            p_u = sanity_align.get("p_value_upper")
+            p_l = sanity_align.get("p_value_lower")
             if is_zh:
                 pair_s = (
                     f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} 胜、{tied_cnt} 平"
                     if tied_cnt > 0
                     else f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} 对"
                 )
-                exp_s = f"，会议噪声预期 ~{float(exp_c)*100:.0f}%" if exp_c else ""
-                align_sub = f"同行层级对齐度 {conc_pct:.0f}%（D={d_val:+.2f}，{pair_s}{exp_s}）"
+                extra_s = (
+                    f"，会议噪声预期 ~{float(exp_c)*100:.0f}%"
+                    if exp_c
+                    else (
+                        f"，p_low={float(p_l):.4f}"
+                        if sanity_status == "fail" and p_l is not None
+                        else (f"，p_up={float(p_u):.4f}" if p_u is not None else "")
+                    )
+                )
+                align_sub = f"同行层级对齐度 {conc_pct:.0f}%（D={d_val:+.2f}，{pair_s}{extra_s}）"
             else:
                 pair_s = (
                     f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']}, {tied_cnt} ties"
                     if tied_cnt > 0
                     else f"{sanity_align['concordant_pairs']}/{sanity_align['n_pairs']} pairs"
                 )
-                exp_s = f", venue-noise expectation ~{float(exp_c)*100:.0f}%" if exp_c else ""
-                align_sub = f"Peer Alignment {conc_pct:.0f}% (D={d_val:+.2f}, {pair_s}{exp_s})"
+                extra_s = (
+                    f", venue-noise expectation ~{float(exp_c)*100:.0f}%"
+                    if exp_c
+                    else (
+                        f", perm p_lower={float(p_l):.4f}"
+                        if sanity_status == "fail" and p_l is not None
+                        else (f", perm p_upper={float(p_u):.4f}" if p_u is not None else "")
+                    )
+                )
+                align_sub = f"Peer Alignment {conc_pct:.0f}% (D={d_val:+.2f}, {pair_s}{extra_s})"
         elif sanity:
             align_sub = (
                 "同行层级对齐度：未验证（参考池层级对比不足）"
@@ -1315,7 +1371,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "verdict_eye": "综合定位",
             "prob_eye": "录用概率",
             "range_lbl": "90% 置信区间：",
-            "ss_lbl": "单次抽签：",
+            "ss_lbl": "Borda 均分：" if is_borda else "单次抽签：",
             "venue_avg_lbl": "历史录用率：",
             "profile_h2": "多维度同行站位",
             "profile_sub": f"{vm['k_refs']} 篇往年录用同行",
@@ -1344,7 +1400,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             "verdict_eye": "Standing Verdict",
             "prob_eye": "Acceptance Probability",
             "range_lbl": "90% range: ",
-            "ss_lbl": "Single-shot odds: ",
+            "ss_lbl": "Borda mean: " if is_borda else "Single-shot odds: ",
             "venue_avg_lbl": "Venue avg: ",
             "profile_h2": "Peer-Anchored Profile",
             "profile_sub": f"{vm['k_refs']} accepted peers",
@@ -1886,7 +1942,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         <div class="prob-display">{p_main:.1f}%</div>
         <div class="prob-meta">
           {txt['range_lbl']}<strong>{lo_main:.1f}%–{hi_main:.1f}%</strong><br/>
-          {txt['ss_lbl']}<strong>{p_ss:.1f}%</strong> &nbsp;·&nbsp; {txt['venue_avg_lbl']}{pi_pct:.1f}%
+          {txt['ss_lbl']}<strong>{f"{borda_m:.3f}" if is_borda else f"{p_ss:.1f}%"}</strong> &nbsp;·&nbsp; {txt['venue_avg_lbl']}{pi_pct:.1f}%
         </div>
       </div>
       {stage2_card_html}
@@ -2125,15 +2181,23 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax.plot([4.55, 4.55], [7.88, 8.82], color=INK["rule"], linewidth=0.9)
         ax.text(4.82, 8.74, "ACCEPTANCE PROBABILITY", fontsize=8, fontweight="bold", color=INK["light"])
         ax.text(4.82, 8.15, f"{vm['p_main']*100:.1f}%", fontsize=30, fontweight="bold", color=INK["black"])
-        ax.text(4.82, 7.82, f"90% range: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Single-shot: {vm['p_ss']*100:.1f}%", fontsize=8.4, color=INK["muted"])
+        sub_prob_line = (
+            f"90% CI: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Borda: {vm['borda_mean']:.3f}"
+            if vm.get("is_borda")
+            else f"90% range: {vm['lo_main']*100:.1f}%–{vm['hi_main']*100:.1f}%  |  Single-shot: {vm['p_ss']*100:.1f}%"
+        )
+        ax.text(4.82, 7.82, sub_prob_line, fontsize=8.4, color=INK["muted"])
         ax.plot([0.95, 7.55], [7.55, 7.55], color=INK["rule_soft"], linewidth=0.8)
 
-        s2_gate = f" {pos['stage2_gate_note']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note")) else ""
-        veto_note = f" {veto_cap_note(pos)}" if pos.get("veto_capped") else ""
-        s2_status = oral_summary(vm["oral"])
-        if s2_status:
-            s2_status = f" Stage 2 {s2_status}." if vm["oral"].get("status") == "scored" else f" {s2_status}"
-        summary_txt = f"{pos['summary']} Ranked #{vm['overall_rank']:.1f} of {vm['k_refs']+1} against accepted {vm['venue']} papers ({pos['lift_vs_prior']:.2f}x the {vm['pi_v']*100:.1f}% venue rate).{s2_gate}{veto_note}{s2_status}"
+        if payload.get("calibration", {}).get("page_limit_rejected"):
+            summary_txt = "Rejected by the pre-evaluation main-body page-limit gate (0 LLM tokens); no peer ranking or scientific evaluation was performed."
+        else:
+            s2_gate = f" {pos['stage2_gate_note']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note")) else ""
+            veto_note = f" {veto_cap_note(pos)}" if pos.get("veto_capped") else ""
+            s2_status = oral_summary(vm["oral"])
+            if s2_status:
+                s2_status = f" Stage 2 {s2_status}." if vm["oral"].get("status") == "scored" else f" {s2_status}"
+            summary_txt = f"{pos['summary']} Ranked #{vm['overall_rank']:.1f} of {vm['k_refs']+1} against accepted {vm['venue']} papers ({pos['lift_vs_prior']:.2f}x the {vm['pi_v']*100:.1f}% venue rate).{s2_gate}{veto_note}{s2_status}"
         summary = textwrap.fill(summary_txt, width=84)
         summary_fs, summary_ls = 10, 1.45
         if summary.count("\n") > 4:  # cap and Stage 2 notes: smaller type keeps the summary inside the card frame
@@ -2186,7 +2250,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
             align_mpl = ""
         if audit and not audit.get("compliant", True):
             ov_txt = str(audit.get("override_reason") or "Override")
-            ov_lbl = f"非标准覆盖: {ov_txt}" if lang == "zh" else f"Override: {ov_txt}"
+            ov_lbl = f"非标准流程覆盖: {ov_txt}" if lang == "zh" else f"NON-STANDARD OVERRIDE: {ov_txt}"
             ax.text(0.68, 1.30, ov_lbl[:96], fontproperties=font_foot, fontsize=8.0, color=INK["crimson"])
         elif s_st in {"warn", "fail"}:
             s_note = str(s_obj.get("summary_zh" if lang == "zh" else "summary") or "")

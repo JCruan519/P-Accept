@@ -32,6 +32,146 @@ class EvalResponse:
         return asdict(self)
 
 
+_POST_SUBSCORES_KEYS: frozenset[str] = frozenset(
+    {
+        "generalization_bonus",
+        "total_score",
+        "summary",
+        "primary_veto_risks",
+        "positioning_verdict",
+        "human_pc_chair_summary",
+    }
+)
+
+
+def _repair_json_structure(candidate: str) -> str:
+    """Conservatively repair common LLM single-line JSON brace slips before fallback parsing."""
+    s = re.sub(r",\s*([}\]])", r"\1", candidate.strip())
+    out: list[str] = []
+    stack: list[list[Any]] = []
+    in_str = False
+    esc = False
+    just_read_key: str | None = None
+    i = 0
+    n = len(s)
+
+    def _peek_nonws(pos: int) -> tuple[str, int]:
+        while pos < n and s[pos].isspace():
+            pos += 1
+        return (s[pos], pos) if pos < n else ("", n)
+
+    def _read_quoted_at(pos: int) -> tuple[str, int] | None:
+        if pos >= n or s[pos] != '"':
+            return None
+        j = pos + 1
+        q_esc = False
+        chars: list[str] = []
+        while j < n:
+            c = s[j]
+            if q_esc:
+                chars.append(c)
+                q_esc = False
+            elif c == "\\":
+                chars.append(c)
+                q_esc = True
+            elif c == '"':
+                return "".join(chars), j + 1
+            else:
+                chars.append(c)
+            j += 1
+        return None
+
+    while i < n:
+        ch = s[i]
+        if esc:
+            out.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\":
+            out.append(ch)
+            esc = True
+            i += 1
+            continue
+        if ch == '"':
+            if not in_str:
+                q = _read_quoted_at(i)
+                if q is not None:
+                    tok, after_q = q
+                    nxt_ch, _ = _peek_nonws(after_q)
+                    just_read_key = tok if nxt_ch == ":" else None
+                    out.append(s[i:after_q])
+                    i = after_q
+                    continue
+                in_str = True
+            else:
+                in_str = False
+            out.append(ch)
+            i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == "{":
+            stack.append(["{", just_read_key])
+            just_read_key = None
+            out.append(ch)
+        elif ch == "[":
+            stack.append(["[", just_read_key])
+            just_read_key = None
+            out.append(ch)
+        elif ch == "}":
+            just_read_key = None
+            if stack and stack[-1][0] == "{":
+                stack.pop()
+                out.append(ch)
+            elif not stack:
+                # Drop unmatched extra closing brace in fallback repair.
+                pass
+            else:
+                out.append(ch)
+        elif ch == "]":
+            just_read_key = None
+            if stack and stack[-1][0] == "[":
+                stack.pop()
+            out.append(ch)
+        elif ch == "," and stack and stack[-1][0] == "{":
+            just_read_key = None
+            nxt_ch, nxt_pos = _peek_nonws(i + 1)
+            if nxt_ch == "{":
+                k_ch, k_pos = _peek_nonws(nxt_pos + 1)
+                if k_ch == '"':
+                    q = _read_quoted_at(k_pos)
+                    if q is not None and _peek_nonws(q[1])[0] == ":":
+                        if stack[-1][1] == "sub_scores" and q[0] in _POST_SUBSCORES_KEYS:
+                            stack.pop()
+                            out.append("},")
+                        else:
+                            out.append(",")
+                        i = k_pos
+                        continue
+            elif stack[-1][1] == "sub_scores" and nxt_ch == '"':
+                q = _read_quoted_at(nxt_pos)
+                if q is not None and q[0] in _POST_SUBSCORES_KEYS and _peek_nonws(q[1])[0] == ":":
+                    stack.pop()
+                    out.append("},")
+                    i += 1
+                    continue
+            out.append(ch)
+        else:
+            if not ch.isspace() and ch != ":":
+                just_read_key = None
+            out.append(ch)
+        i += 1
+
+    while stack:
+        top = stack.pop()
+        out.append("}" if top[0] == "{" else "]")
+    return "".join(out)
+
+
 def extract_json_object(text: str) -> dict[str, Any]:
     """Robustly extract a JSON object from LLM text output."""
     text = text.strip()
@@ -65,9 +205,22 @@ def extract_json_object(text: str) -> dict[str, Any]:
         except json.JSONDecodeError:
             # Remove trailing commas before } or ]
             cleaned = re.sub(r",\s*([}\]])", r"\1", candidate)
-            obj = json.loads(cleaned)
-            if isinstance(obj, dict):
-                return obj
+            try:
+                obj = json.loads(cleaned)
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                repaired = _repair_json_structure(candidate)
+                try:
+                    obj = json.loads(repaired)
+                    if isinstance(obj, dict):
+                        return obj
+                except json.JSONDecodeError as exc:
+                    snippet = candidate[max(0, exc.pos - 60) : exc.pos + 60]
+                    raise ValueError(
+                        f"Invalid JSON object ({exc.msg} at char {exc.pos}; "
+                        f"braces {candidate.count('{')}/{candidate.count('}')}): {snippet!r}"
+                    ) from exc
 
     raise ValueError(f"Could not extract valid JSON object from model output: {text[:300]!r}")
 
@@ -88,8 +241,10 @@ class CheckpointStore:
                         continue
                     try:
                         rec = json.loads(line.decode("utf-8"))
+                        if not isinstance(rec, dict):
+                            continue
                         key = rec.get("cache_key")
-                        if key is not None:
+                        if isinstance(key, str):
                             self._cache[key] = rec
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         continue

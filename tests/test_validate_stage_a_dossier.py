@@ -11,8 +11,19 @@ from p_accept.evaluators.base import BaseOfflineEvaluator, CheckpointStore, Eval
 from p_accept.evaluators.subagent import _validate_subagent_payload
 
 TEXT = "# [Paper_01]\nAbstract. We prove a central theorem."
-GOOD = {"research_area": "theory", "fatal_flaw_severity": " Fatal ", "fatal_flaw_reason": "Central theorem is false.",
-        "champion_strength": "Strong Champion"}
+GOOD = {
+    "research_area": "theory",
+    "novelty_and_delta_audit": "New theorem.",
+    "methodology_and_soundness_audit": "Proof attempt.",
+    "full_evaluation_and_visual_audit": "Main lemma fails.",
+    "writing_and_presentation_audit": "Clear notation.",
+    "fatal_flaw_severity": " Fatal ",
+    "fatal_flaw_reason": "Central theorem is false.",
+    "champion_strength": "Strong Champion",
+    "champion_reason": "Would be strong if fixed.",
+    "key_strengths": ["Clean setup"],
+    "key_weaknesses_and_gaps": ["Main theorem false"],
+}
 BAD = {
     "missing_severity": {k: v for k, v in GOOD.items() if k != "fatal_flaw_severity"},
     "free_text_severity": {**GOOD, "fatal_flaw_severity": "minor (not fatal)"},
@@ -53,7 +64,16 @@ def test_invalid_labels_on_every_attempt_raise():
 
 
 def test_older_prompt_version_needs_no_labels():
-    ev = ScriptedEvaluator([{"research_area": "theory"}])
+    ev = ScriptedEvaluator([{
+        "research_area": "theory",
+        "core_contribution_and_novelty_verdict": "Sound theorem.",
+        "methodology_and_soundness_audit": "Valid proof.",
+        "empirical_strength_and_baseline_audit": "N/A theory.",
+        "writing_and_presentation_audit": "Clear.",
+        "overall_technical_severity": "minor",
+        "key_strengths": ["Exact bound"],
+        "key_weaknesses_and_gaps": ["None"],
+    }])
     d = extract_dossier("C", TEXT, ev, prompt_version="v2_forensic")
     assert ev.calls == 1
     assert "fatal_flaw_severity" not in d.dossier

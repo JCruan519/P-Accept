@@ -221,3 +221,33 @@ Evaluating our pure, unbiased ICLR 2023 v2.5 calibrator on **184 held-out ICLR 2
 3. **Reference cohort sampling variance:** Drawing $K = 10$ random prior-year accepted papers introduces finite-cohort variance (captured in P-Accept's reported 90% CI via $\sqrt{r(1-r)/K}$); increasing $K$ to 15 further reduces ECE (`0.094 → 0.060`).
 4. **Pretraining memorization:** Despite aggressive title/author/venue stripping and visual margin masking, pre-2026 papers may exist in model pretraining corpora. Our strictly post-cutoff **2026** slices (`ISCA/ASPLOS/HPCA 2026`, where v2.5 achieves `AUROC 0.773` vs. naive `0.473`) provide clean anti-memorization validation.
 5. **Development pilots:** Early pilot runs tested weaker models (`gpt-5.4-mini`, `gemini-3-flash-preview`, `deepseek-chat`) and a descriptive (non-forensic) Stage A prompt; switching to the Forensic Technical Audit raised 30-paper pilot AUC from `0.718` to `0.822` and cut permutation variance by 34%. Only the frontier runs (`GPT-6.2-Sol`, `GPT-6.2-Astra`, `Gemini 4 Neon`) are reported above.
+
+---
+
+## 8. P-Accept v4.1 — Decoupled V/H Isolation, Hermite Safe-Toy Guard & Out-of-Time Validation
+
+All cross-validation, out-of-time, and stress-test metrics below come directly from `results/v41/v41_cv_summary.json` (Sections 1–7 above preserve the earlier `v1`, `v2`, and `v2.5` benchmark tables).
+
+### 8A. ICLR 2023 Out-of-Fold Calibration & Clean ICLR 2025 Ensemble (`results/v41/v41_cv_summary.json`)
+
+| Evaluation Split / Metric | Result | Notes |
+| :--- | :---: | :--- |
+| **ICLR 2023 OOF Fused** ($N = 120$) | `ROC-AUC = 0.824` `[0.743, 0.897]` | `PR-AUC = 0.761`, `Brier = 0.174`, `ECE = 0.091` |
+| **ICLR 2023 OOF Listwise** ($N = 200$) | `ROC-AUC = 0.778` `[0.711, 0.840]` | `Brier = 0.187`, `ECE = 0.042`, mean pred `0.408` vs. empirical `0.410` |
+| **Clean Held-Out ICLR 2025 (`sol_1shot`)** ($N = 60$) | `ROC-AUC = 0.723` `[0.581, 0.844]` | Spearman rating $\rho = 0.494$ ($p = 6.0 \times 10^{-5}$) |
+| **Clean Held-Out ICLR 2025 (`ens_1shot`)** ($N = 60$) | `ROC-AUC = 0.713` `[0.572, 0.837]` | Inter-model Spearman $\rho = 0.937$ (`Pearson 0.930`, `MAE = 0.053`) |
+| **Clean ICLR 2025 Ensemble Tier Means (`Oracle`)** | `Withdrawn 6.7% < Desk-Rej 20.8% < Reject 30.4% < Poster 33.7% < Spotlight 38.4% < Oral 72.5%` | Strictly monotonic across all 6 submission tiers |
+
+### 8B. Zero-Shot Computer Architecture & Safe-Toy Stress Test (`results/v41/v41_cv_summary.json`)
+
+| Benchmark | Result | Details |
+| :--- | :---: | :--- |
+| **Architecture Zero-Shot (`ISCA/ASPLOS/MICRO/HPCA`, $N = 45$)** | `ROC-AUC = 0.778` `[0.611, 0.912]` | Mann-Whitney $p = 0.00136$, mean lift `+24.4 pp` |
+| **Architecture 2026 Post-Cutoff ($n = 20$)** | `ROC-AUC = 0.707` `[0.443, 0.934]` | Mann-Whitney $p = 0.0987$, mean lift `+12.1 pp` |
+| **Safe-Toy Stress Test ($N = 243$ pairs)** | `0%` inversions (`0 / 243`) | Real mean $P_{\text{1shot}} = 0.559$ vs. Toy mean `0.357` (`+0.202` separation) |
+
+### 8C. Anonymized 8-Paper Blind Mixed Evaluation
+
+Across an anonymized 8-paper blind mixed evaluation (4 auto-generated/negative manuscripts vs. 4 strong manuscripts), `v4_1` separates both groups cleanly:
+- **Negative / auto-generated specimens (`4/4`):** `2 Reject`, `2 Borderline Reject` (attenuated by the Safe-Toy guard and Stage C duels).
+- **Strong manuscripts (`4/4`):** `2 Strong Accept`, `2 Accept`.

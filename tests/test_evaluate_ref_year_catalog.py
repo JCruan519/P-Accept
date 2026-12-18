@@ -66,3 +66,39 @@ def test_evaluate_auto_fetch_uses_catalog_year(monkeypatch, tmp_path: Path, caps
     assert "No CVPR 2026 preset catalog; using the 2025 catalog" in out
     assert "accepted CVPR (2025) papers" in out
     assert "refs_CVPR_2026" not in out
+
+
+def test_score_stage_d_uses_resolved_ref_year_and_fetch_skips_future_presets(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+    from p_accept.calibration import PriorAdjustedCalibrator
+    from p_accept.dossier import TechnicalDossier
+    from p_accept.fetchers import datasets as datasets_mod
+    from p_accept.ranking import ComparativeRankResult
+
+    cal = PriorAdjustedCalibrator.load(cli.DEFAULT_WEIGHTS_V41_LW_JSON)
+    rk = ComparativeRankResult(
+        candidate_key="C", model="m", k_refs=10, n_permutations=1,
+        dim_percentiles={d: 0.75 for d in ("novelty", "methodology", "experiments", "clarity", "veto_resistance", "overall")},
+        dim_mean_ranks={d: 3.5 for d in ("novelty", "methodology", "experiments", "clarity", "veto_resistance", "overall")},
+        pl_theta_candidate=0.5, pl_margin=0.4, rel_score_candidate=0.0, rel_score_ref_mean=0.0,
+        rel_score_ref_std=1.0, rel_score_z=0.0, perm_std_overall=0.0,
+    )
+    dos = TechnicalDossier("C", "m", {"fatal_flaw_severity": "none", "champion_strength": "solid"})
+    # Requesting CVPR 2026 peers when actual catalog fell back to 2025 must apply -0.45 recency offset
+    args_same_req = SimpleNamespace(year=2026, ref_year=2026, recency_offset=None, pairwise_weights=None, seed=42)
+    _, off_fallback = cli._score_stage_d(
+        cal, primary_rank=rk, per_model_results=[("m", dos, rk)], pairwise_res=None,
+        pi_v=0.25, noise_v=2.5, n_rev=3.0, n_refs=10, args=args_same_req, ref_year=2025,
+    )
+    _, off_true_same = cli._score_stage_d(
+        cal, primary_rank=rk, per_model_results=[("m", dos, rk)], pairwise_res=None,
+        pi_v=0.25, noise_v=2.5, n_rev=3.0, n_refs=10, args=args_same_req, ref_year=2026,
+    )
+    assert off_fallback == cli.DEFAULT_FORWARD_YEAR_RECENCY_OFFSET
+    assert off_true_same == 0.0
+
+    # Fetching historical year 2023 must NOT use future 2024+ presets
+    monkeypatch.setattr(datasets_mod, "download_preset_peers", lambda *a, **k: (_ for _ in ()).throw(AssertionError("future preset used")))
+    monkeypatch.setattr(datasets_mod, "fetch_openalex_references", lambda *a, **k: [])
+    monkeypatch.setattr(datasets_mod, "fetch_arxiv_references", lambda *a, **k: [])
+    assert datasets_mod.fetch_venue_references("CVPR", 2023, tmp_path / "cvpr23", count=5) == []

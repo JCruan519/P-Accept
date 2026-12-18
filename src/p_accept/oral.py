@@ -643,6 +643,8 @@ def oral_references(
         else audit_reference_pool(candidate, [], required_k=0, min_pages=min_pages)
     )
     selected_refs = [*award_refs[:target_awards], *other_pool.valid_refs[:need_other]]
+    if not award_refs and not any(p.label in TOP_TIER_FALLBACK for p in selected_refs):
+        selected_refs = []
     combined = audit_reference_pool(
         candidate, selected_refs, required_k=k, min_pages=min_pages, peer_provenance=provenance
     )

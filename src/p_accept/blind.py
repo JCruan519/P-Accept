@@ -130,6 +130,7 @@ _TERMINAL_SECTION_RE = re.compile(
     r"author\s+contributions?|"
     r"competing\s+interests?|"
     r"ethics\s+statement|"
+    r"impact\s+statement|"
     r"reproducibility\s+statement|"
     r"broader\s+impact|"
     r"artifact\s+appendix|"
@@ -174,6 +175,7 @@ class BlindedPaper:
     char_count: int
     audit_passed: bool
     audit_findings: list[str] = field(default_factory=list)
+    visibility: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -275,12 +277,8 @@ _AFFILIATION_FOOTNOTE_RE = re.compile(
 )
 
 
-def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -> tuple[str, list[str], str]:
-    """Extract PDF text using PyMuPDF block geometry, stripping running headers/footers.
-
-    Returns:
-        (cleaned_text, detected_metadata_authors, detected_metadata_title)
-    """
+def _extract_cleaned_pages(pdf_path: str | Path, max_pages: int = 20) -> tuple[list[str], list[str], str]:
+    """Extract per-page geometry-cleaned PDF text alongside metadata title and authors."""
     doc = pymupdf.open(str(pdf_path))
     meta_title, meta_authors = _detect_pdf_title_and_authors(doc)
 
@@ -424,10 +422,37 @@ def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -
         if cleaned_blocks:
             out_pages.append("\n\n".join(cleaned_blocks))
 
+    return out_pages, meta_authors, meta_title
+
+
+def extract_pdf_text_geometry_clean(pdf_path: str | Path, max_pages: int = 20) -> tuple[str, list[str], str]:
+    """Extract PDF text using PyMuPDF block geometry, stripping running headers/footers.
+
+    Returns:
+        (cleaned_text, detected_metadata_authors, detected_metadata_title)
+    """
+    out_pages, meta_authors, meta_title = _extract_cleaned_pages(pdf_path, max_pages=max_pages)
     full_text = "\n\n".join(out_pages)
     # Rejoin hyphenated line breaks from two-column PDFs (e.g., "architec-\nture" -> "architecture")
     full_text = re.sub(r"([A-Za-z])-\n([a-z])", r"\1\2", full_text)
     return full_text, meta_authors, meta_title
+
+
+def count_main_body_pages_from_pages(out_pages: list[str]) -> int:
+    """Count PDF pages containing substantive main body before References/Appendix."""
+    if not out_pages:
+        return 0
+    joined = "\n\n".join(out_pages)
+    main_body, _, _ = split_body_and_technical_appendix(joined)
+    main_end = len(main_body)
+    offset = 0
+    last_page = 1
+    for idx, page_txt in enumerate(out_pages, start=1):
+        page_end = offset + len(page_txt)
+        if main_end >= page_end or (main_end - offset >= 80):
+            last_page = idx
+        offset = page_end + 2
+    return last_page
 
 
 def _looks_like_banner_or_venue(text: str) -> bool:
@@ -544,6 +569,105 @@ def _strip_preamble_keep_from_abstract(
     return abstract_text, body_text, preamble_names
 
 
+_TECHNICAL_APPENDIX_HEADER_RE = re.compile(
+    r"(?im)^[^\S\r\n]*(?:(?:#{1,4}|\*{2})[^\S\r\n]*)?"
+    r"(?P<header>(?:"
+    r"appendix(?:[^\S\r\n]+(?-i:[A-Z0-9]+)(?:\.\d+)*)?(?:[^\S\r\n]*[:.\-–—][^\S\r\n]*[^\r\n]+)?|"
+    r"supplementary[^\S\r\n]+material(?:[^\S\r\n]*[:.\-–—][^\S\r\n]*[^\r\n]+)?|"
+    r"(?-i:[A-Z])(?:\.\d+)?\.?[^\S\r\n]+(?:proofs?|additional|extended|technical|algorithm|ablation|experiment|hyperparameter|detail|setup|preliminar)[^\r\n]{0,80}"
+    r"))\r?$"
+)
+
+_NON_TECHNICAL_TERMINAL_PREFIXES = (
+    "references",
+    "bibliography",
+    "r e f e r e n c e s",
+    "b i b l i o g r a p h y",
+    "acknowledg",
+    "a c k n o w l e d g",
+    "funding",
+    "author contribution",
+    "competing interest",
+    "ethics statement",
+    "impact statement",
+    "broader impact",
+    "reproducibility statement",
+    "artifact appendix",
+    "neurips paper checklist",
+)
+
+
+def _is_wrapped_appendix_prose_match(text: str, match: re.Match[str]) -> bool:
+    """Reject mid-sentence wrapped 'Appendix' prose refs (e.g., 'deferred to\\nAppendix\\nF.', 'in\\nAppendix B.1.', 'Appendix G. For example, ...')."""
+    header_raw = match.group("header").strip()
+    if not re.match(r"(?i)^appendix\b", header_raw):
+        return False
+    # Preserve explicit section numbers / markdown headings like "7. Appendix" or "## Appendix A"
+    if match.group(0).strip().lower() != header_raw.lower():
+        return False
+    if header_raw.lstrip().startswith(("#", "*")):
+        return False
+
+    before = text[: match.start()].rstrip()
+    prev_line = before.splitlines()[-1].strip() if before.splitlines() else ""
+    after = text[match.end() :].lstrip()
+    next_line = after.splitlines()[0].strip() if after.splitlines() else ""
+
+    prev_incomplete = False
+    if prev_line:
+        last_char = prev_line[-1]
+        raw_last_tok = prev_line.split()[-1]
+        clean_last_tok = raw_last_tok.strip("\"'([{*.,;:)]}")
+        if last_char in ",;(-–—[":
+            prev_incomplete = True
+        elif last_char not in ".!?:;)]":
+            if (clean_last_tok.isalpha() and clean_last_tok.islower()) or raw_last_tok.lower().rstrip(".,;:") in {
+                "see", "cf", "vs", "e.g", "i.e", "in", "to", "of", "from", "with", "and", "or", "by", "on", "at", "for", "sec", "app",
+            }:
+                prev_incomplete = True
+
+    if header_raw.lower().rstrip(".:") == "appendix":
+        if prev_incomplete:
+            return True
+        if re.match(r"^[A-Z](?:\.\d+)*(?:[.:](?:\s|$)|$)", next_line) or next_line[:1].islower():
+            return True
+        return False
+
+    if re.fullmatch(r"(?i)appendix\s+(?-i:[A-Z0-9]+)(?:\.\d+)*[.:]?", header_raw):
+        return prev_incomplete or next_line[:1].islower()
+
+    m_id = re.match(r"(?i)^appendix(?:\s+(?-i:[A-Z0-9]+)(?:\.\d+)*)?\s*([.:—–-])\s*(.+)$", header_raw)
+    if m_id:
+        sep, rest = m_id.group(1), m_id.group(2).strip()
+        if prev_incomplete:
+            return True
+        if sep == ".":
+            if rest[:1].islower():
+                return True
+            if re.match(
+                r"(?i)^(?:for\s+(?:example|instance)|however|moreover|furthermore|therefore|thus|similarly|"
+                r"specifically|in\s+(?:particular|addition|contrast)|on\s+the\s+other\s+hand|note\s+that|"
+                r"here\s+we|this\s+(?:section|appendix|table|figure)\s+(?:shows|presents|gives|provides)|"
+                r"we\s+(?:now|also|first|next|present|provide|show|evaluate|defer)|it\s+(?:follows|turns|is)|see\s+also)\b",
+                rest,
+            ):
+                return True
+            rest_words = rest.split()
+            if rest.endswith(".") and (", " in rest or len(rest_words) >= 9 or bool(re.search(r"\.\s+[A-Z]", rest))):
+                return True
+    return False
+
+
+def _is_non_technical_header(header_text: str) -> bool:
+    norm = re.sub(r"\s+", " ", header_text.strip().lower()).lstrip("#* ")
+    norm = re.sub(
+        r"^(?:appendix(?:\s+[a-z0-9]+(?:\.\d+)*)?|supplementary\s+material|[a-z](?:\.\d+)?|\d+(?:\.\d+)*)\s*(?:[:.\-–—]\s*|\s+)",
+        "",
+        norm,
+    ).strip()
+    return any(norm.startswith(p) for p in _NON_TECHNICAL_TERMINAL_PREFIXES)
+
+
 def _is_terminal_heading(text: str, match: re.Match[str]) -> bool:
     """Tell a real terminal section header from a wrapped sentence that ends on a line of its own.
 
@@ -563,11 +687,12 @@ def _is_terminal_heading(text: str, match: re.Match[str]) -> bool:
 
 def _strip_terminal_sections(text: str) -> str:
     """Truncate text at Acknowledgments / References / Appendix / Funding."""
-    # Only strip if the match appears after the first 20% of the document (avoid TOC false hits)
     min_pos = int(0.20 * len(text))
     earliest = len(text)
     for match in _TERMINAL_SECTION_RE.finditer(text):
         if not _is_terminal_heading(text, match):
+            continue
+        if _is_wrapped_appendix_prose_match(text, match):
             continue
         if match.start("header") >= min_pos:
             earliest = match.start()
@@ -578,6 +703,117 @@ def _strip_terminal_sections(text: str) -> str:
             earliest = min(earliest, match.start())
             break
     return text[:earliest].strip()
+
+
+def split_body_and_technical_appendix(text: str) -> tuple[str, str, dict[str, Any]]:
+    """Split manuscript into main body and sanitized-ready technical appendix sections.
+
+    Drops non-technical terminal sections (References, Bibliography, Acknowledgments, Funding,
+    Author Contributions, Competing Interests, Ethics Statement, Broader Impact, Artifact Appendix)
+    while preserving Appendix proofs, derivations, ablations, and experimental specifications.
+    """
+    min_pos = int(0.20 * len(text))
+    inline_min_pos = int(0.35 * len(text))
+
+    anchor_events: list[tuple[int, int, str, str]] = []
+    bare_lettered_events: list[tuple[int, int, str, str]] = []
+    guard_triggered = False
+    for m in _TERMINAL_SECTION_RE.finditer(text):
+        hdr = m.group("header")
+        if _is_wrapped_appendix_prose_match(text, m):
+            guard_triggered = True
+            continue
+        if not _is_terminal_heading(text, m):
+            continue
+        if m.start("header") >= min_pos:
+            kind = "drop" if _is_non_technical_header(hdr) else "appendix"
+            anchor_events.append((m.start(), m.end(), kind, hdr))
+
+    for m in _INLINE_TERMINAL_SECTION_RE.finditer(text):
+        if m.start() >= inline_min_pos:
+            anchor_events.append((m.start(), m.end(), "drop", m.group(0)))
+
+    for m in _TECHNICAL_APPENDIX_HEADER_RE.finditer(text):
+        hdr = m.group("header")
+        if _is_wrapped_appendix_prose_match(text, m):
+            guard_triggered = True
+            continue
+        if m.start() >= min_pos:
+            kind = "drop" if _is_non_technical_header(hdr) else "appendix"
+            ev = (m.start(), m.end(), kind, hdr)
+            if re.match(r"(?i)^(?:appendix|supplementary\b)", hdr.strip()):
+                anchor_events.append(ev)
+            else:
+                bare_lettered_events.append(ev)
+
+    # Bare lettered headings (e.g., "A. Experimental Setup") BEFORE References / Appendix are IEEE/ACM
+    # main-body subsections; only accept them AFTER at least one terminal/explicit-appendix anchor.
+    events = list(anchor_events)
+    if anchor_events and bare_lettered_events:
+        earliest_anchor = min(ev[0] for ev in anchor_events)
+        events.extend(ev for ev in bare_lettered_events if ev[0] > earliest_anchor)
+
+    if not events:
+        return text.strip(), "", {"appendix_available": False, "mid_sentence_guard_triggered": guard_triggered}
+
+    events.sort(key=lambda e: (e[0], 0 if e[2] == "drop" else 1))
+    dedup: list[tuple[int, int, str, str]] = []
+    for ev in events:
+        if dedup and abs(ev[0] - dedup[-1][0]) <= 12:
+            if dedup[-1][2] == "appendix" and ev[2] == "drop":
+                dedup[-1] = ev
+            continue
+        dedup.append(ev)
+
+    first_cut = dedup[0][0]
+    main_body = text[:first_cut].strip()
+
+    appendix_chunks: list[str] = []
+    for idx, (start, _end, kind, _hdr) in enumerate(dedup):
+        seg_end = dedup[idx + 1][0] if idx + 1 < len(dedup) else len(text)
+        if kind == "appendix":
+            seg = text[start:seg_end].strip()
+            if seg:
+                appendix_chunks.append(seg)
+
+    tech_app = "\n\n".join(appendix_chunks).strip()
+    return main_body, tech_app, {
+        "appendix_available": bool(tech_app),
+        "mid_sentence_guard_triggered": guard_triggered,
+    }
+
+
+def _truncate_body_head_tail(clean_text: str, budget: int, *, head_ratio: float = 0.80) -> tuple[str, bool]:
+    """Uniform head+tail truncation preserving sentence/paragraph boundaries."""
+    if len(clean_text) <= budget:
+        return clean_text, False
+    omission_marker = (
+        "\n\n[... middle section omitted due to uniform cohort character budget; "
+        "record omitted material as unobservable rather than nonexistent ...]\n\n"
+    )
+    avail = max(400, budget - len(omission_marker))
+    head_budget = int(head_ratio * avail)
+    tail_budget = avail - head_budget
+
+    head_raw = clean_text[:head_budget]
+    last_para = head_raw.rfind("\n\n")
+    last_sent = head_raw.rfind(". ")
+    if last_para > int(0.80 * head_budget):
+        head_part = head_raw[:last_para].strip()
+    elif last_sent > int(0.80 * head_budget):
+        head_part = head_raw[: last_sent + 1].strip()
+    else:
+        head_part = head_raw.strip()
+
+    tail_raw = clean_text[-tail_budget:] if tail_budget > 0 else ""
+    first_para = tail_raw.find("\n\n")
+    if 0 < first_para < int(0.25 * max(tail_budget, 1)):
+        tail_part = tail_raw[first_para + 2 :].strip()
+    else:
+        tail_part = tail_raw.strip()
+
+    combined = f"{head_part}{omission_marker}{tail_part}".strip() if tail_part else f"{head_part}{omission_marker}".strip()
+    return combined, True
 
 
 def _sanitize_text_block(
@@ -714,6 +950,7 @@ def blind_paper(
     max_abstract_chars: int = 2400,
     include_title: bool = False,
     strict: bool = True,
+    preserve_technical_appendix: bool = False,
 ) -> BlindedPaper:
     """Convert a RawPaper into a uniformly formatted, length-equalized BlindedPaper."""
     raw_text = paper.raw_text
@@ -725,47 +962,62 @@ def blind_paper(
     )
     known_authors.extend(preamble_names)
 
-    # Strip references, acknowledgments, funding, appendices
-    body_text = _strip_terminal_sections(body_text)
-
     title_to_scrub = None if include_title else paper.title
     clean_abstract = _sanitize_text_block(
         abstract_text, known_authors=known_authors, title_to_scrub=title_to_scrub
     )[:max_abstract_chars].strip()
-    clean_body = _sanitize_text_block(
-        body_text, known_authors=known_authors, title_to_scrub=title_to_scrub
-    )
 
-    # Uniform length truncation preserving BOTH head (80%) and tail (20%) on clean boundaries
-    # so long papers (especially theory papers with later proofs/conclusions) never appear to end
-    # abruptly mid-proof and trigger false "missing proofs" flags.
-    if len(clean_body) > max_body_chars:
-        omission_marker = (
-            "\n\n[... middle section omitted due to uniform cohort character budget; "
-            "do NOT treat omitted middle/appendix proofs or details as missing ...]\n\n"
+    visibility: dict[str, Any]
+    if preserve_technical_appendix:
+        main_raw, app_raw, split_meta = split_body_and_technical_appendix(body_text)
+        clean_main = _sanitize_text_block(
+            main_raw, known_authors=known_authors, title_to_scrub=title_to_scrub
         )
-        avail = max(400, max_body_chars - len(omission_marker))
-        head_budget = int(0.80 * avail)
-        tail_budget = avail - head_budget
+        clean_app = (
+            _sanitize_text_block(app_raw, known_authors=known_authors, title_to_scrub=title_to_scrub)
+            if app_raw
+            else ""
+        )
+        app_available = bool(clean_app)
+        # Main-Body-First priority: never truncate the main body just to reserve space for appendices.
+        main_budget = max_body_chars
 
-        head_raw = clean_body[:head_budget]
-        last_para = head_raw.rfind("\n\n")
-        last_sent = head_raw.rfind(". ")
-        if last_para > int(0.80 * head_budget):
-            head_part = head_raw[:last_para].strip()
-        elif last_sent > int(0.80 * head_budget):
-            head_part = head_raw[: last_sent + 1].strip()
-        else:
-            head_part = head_raw.strip()
+        clean_body, body_truncated = _truncate_body_head_tail(clean_main, main_budget)
+        remaining_budget = max(0, max_body_chars - len(clean_body))
+        app_part = ""
+        app_truncated = False
+        if app_available and remaining_budget >= 400:
+            app_part, app_truncated = _truncate_body_head_tail(clean_app, remaining_budget, head_ratio=0.85)
 
-        tail_raw = clean_body[-tail_budget:]
-        first_para = tail_raw.find("\n\n")
-        if 0 < first_para < int(0.25 * tail_budget):
-            tail_part = tail_raw[first_para + 2 :].strip()
-        else:
-            tail_part = tail_raw.strip()
-
-        clean_body = f"{head_part}{omission_marker}{tail_part}"
+        visibility = {
+            "body_truncated": body_truncated,
+            "appendix_available": app_available,
+            "appendix_included": bool(app_part),
+            "appendix_truncated": app_truncated,
+            "body_chars_raw": len(clean_main),
+            "body_chars_kept": len(clean_body),
+            "appendix_chars_raw": len(clean_app),
+            "appendix_chars_kept": len(app_part),
+            "mid_sentence_guard_triggered": bool(split_meta.get("mid_sentence_guard_triggered", False)),
+        }
+    else:
+        body_text = _strip_terminal_sections(body_text)
+        clean_main = _sanitize_text_block(
+            body_text, known_authors=known_authors, title_to_scrub=title_to_scrub
+        )
+        clean_body, body_truncated = _truncate_body_head_tail(clean_main, max_body_chars)
+        app_part = ""
+        visibility = {
+            "body_truncated": body_truncated,
+            "appendix_available": False,
+            "appendix_included": False,
+            "appendix_truncated": False,
+            "body_chars_raw": len(clean_main),
+            "body_chars_kept": len(clean_body),
+            "appendix_chars_raw": 0,
+            "appendix_chars_kept": 0,
+            "mid_sentence_guard_triggered": False,
+        }
 
     sections = [f"# [{anon_id}]"]
     if include_title and paper.title:
@@ -773,6 +1025,8 @@ def blind_paper(
         sections.append(f"## Title\n{clean_title}")
     sections.append(f"## Abstract\n{clean_abstract}")
     sections.append(f"## Main Body\n{clean_body}")
+    if app_part:
+        sections.append(f"## Technical Appendix (Sanitized Proofs & Extended Results)\n{app_part}")
 
     blind_text = "\n\n".join(sections)
 
@@ -792,6 +1046,7 @@ def blind_paper(
         char_count=len(blind_text),
         audit_passed=passed,
         audit_findings=findings,
+        visibility=visibility,
     )
 
 
@@ -807,7 +1062,9 @@ def blind_pdf_file(
 ) -> RawPaper:
     """Load a PDF file via geometry-aware extraction into a RawPaper ready for blinding."""
     p = Path(pdf_path)
-    raw_text, meta_authors, meta_title = extract_pdf_text_geometry_clean(p)
+    out_pages, meta_authors, meta_title = _extract_cleaned_pages(p)
+    raw_text = re.sub(r"([A-Za-z])-\n([a-z])", r"\1\2", "\n\n".join(out_pages))
+    main_body_pages = count_main_body_pages_from_pages(out_pages)
     all_authors = list(authors or []) + meta_authors
     return RawPaper(
         paper_id=paper_id or p.stem,
@@ -818,6 +1075,7 @@ def blind_pdf_file(
         venue=venue,
         year=year,
         label=label,
+        metadata={"main_body_pages": main_body_pages},
     )
 
 
@@ -825,9 +1083,10 @@ def create_sealed_pool(
     candidate: RawPaper | None,
     references: list[RawPaper],
     *,
-    max_body_chars: int = 16000,
+    max_body_chars: int = 70000,
     include_title: bool = False,
     strict: bool = True,
+    preserve_technical_appendix: bool = True,
 ) -> SealedPool:
     """Cryptographically shuffle candidate + reference papers and seal the identity map."""
     items: list[tuple[bool, RawPaper]] = [(False, r) for r in references]
@@ -849,6 +1108,7 @@ def create_sealed_pool(
             max_body_chars=max_body_chars,
             include_title=include_title,
             strict=strict,
+            preserve_technical_appendix=preserve_technical_appendix,
         )
         blinded_papers.append(bp)
         key_map[anon_id] = {
@@ -1515,6 +1775,7 @@ def compute_equalized_cohort_budget(
     max_body_chars: int = 70000,
     max_montages: int = 3,
     length_headroom: float = 1.15,
+    preserve_technical_appendix: bool = False,
 ) -> tuple[int, int]:
     """Compute uniform (body_chars, max_montages) caps matched to the reference venue's page format.
 
@@ -1525,10 +1786,19 @@ def compute_equalized_cohort_budget(
         return max_body_chars, max_montages
 
     ref_chars: list[int] = []
+    ref_body_raw: list[int] = []
     ref_pages: list[int] = []
     for r in references:
-        bp = blind_paper(r, "Paper_00", max_body_chars=max_body_chars, include_title=False, strict=False)
+        bp = blind_paper(
+            r,
+            "Paper_00",
+            max_body_chars=max_body_chars,
+            include_title=False,
+            strict=False,
+            preserve_technical_appendix=preserve_technical_appendix,
+        )
         ref_chars.append(bp.char_count)
+        ref_body_raw.append(int((bp.visibility or {}).get("body_chars_raw", bp.char_count)))
         if r.source_path and Path(r.source_path).suffix.lower() == ".pdf" and Path(r.source_path).exists():
             try:
                 with pymupdf.open(str(r.source_path)) as doc:
@@ -1537,7 +1807,13 @@ def compute_equalized_cohort_budget(
                 pass
 
     med_chars = sorted(ref_chars)[len(ref_chars) // 2]
-    eff_chars = min(max_body_chars, max(12000, int(round(med_chars * length_headroom))))
+    eff_total = int(round(med_chars * length_headroom))
+    if preserve_technical_appendix and ref_body_raw:
+        med_body = sorted(ref_body_raw)[len(ref_body_raw) // 2]
+        eff_main = int(round(med_body * max(length_headroom, 1.25)))
+        eff_chars = min(max_body_chars, max(12000, max(eff_main, eff_total)))
+    else:
+        eff_chars = min(max_body_chars, max(12000, eff_total))
 
     eff_montages = max_montages
     if ref_pages:

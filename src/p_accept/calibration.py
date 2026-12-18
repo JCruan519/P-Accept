@@ -8,9 +8,10 @@ P(Accept | x; pi_v) that transfers zero-shot across venues via prior-odds adjust
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Sequence
 
 import numpy as np
 from scipy import optimize, stats
@@ -46,6 +47,20 @@ CORE6_FEATURE_COLUMNS: tuple[str, ...] = (
     "r_overall", "r_novelty", "r_experiments", "r_min_core", "pl_margin", "rel_score_z",
 )
 
+RANK5_FEATURE_COLUMNS: tuple[str, ...] = (
+    "r_overall", "r_novelty", "r_experiments", "r_min_core", "pl_margin",
+)
+
+V41_FEATURE_COLUMNS: tuple[str, ...] = (
+    "r_overall",
+    "r_V",
+    "u_vh_harm",
+    "r_experiments",
+    "pl_margin",
+)
+
+PW_WINRATE_COLUMNS: tuple[str, ...] = ("pw_win_rate",)
+
 FEATURE_COLUMNS_V25: tuple[str, ...] = (
     "r_overall",
     "r_novelty",
@@ -59,6 +74,8 @@ FEATURE_COLUMNS_V25: tuple[str, ...] = (
     "pw_win_rate",
     "pw_margin_mean",
 )
+
+DEFAULT_BORDA_DENOM: int = 180
 
 
 POSITIONING_TIERS: tuple[dict[str, Any], ...] = (
@@ -300,6 +317,600 @@ def oracle_merit_probability(
     mu_post = tau_conf + z_conf * float(np.sqrt(post_var + comm_var))
     z_orac = (mu_post - tau_star) / float(np.sqrt(post_var))
     return float(np.clip(stats.norm.cdf(z_orac), 1e-5, 1.0 - 1e-5))
+
+
+def bayes_optimal_decision(
+    p_accept: float,
+    *,
+    c_fp: float = 1.0,
+    c_fn: float = 1.0,
+) -> dict[str, float | int]:
+    """Return the minimum-expected-risk binary accept/reject decision for cost ratio (c_fp, c_fn)."""
+    if c_fp <= 0.0 or c_fn <= 0.0:
+        raise ValueError(f"Bayes costs c_fp and c_fn must be > 0, got ({c_fp}, {c_fn}).")
+    p = float(clip_prob(p_accept, eps=1e-6))
+    tau = float(c_fp / (c_fp + c_fn))
+    dec = 1 if p > tau else 0
+    return {
+        "decision": dec,
+        "threshold": round(tau, 6),
+        "expected_risk_accept": round(c_fp * (1.0 - p), 6),
+        "expected_risk_reject": round(c_fn * p, 6),
+    }
+
+
+def _solve_mle_from_stats(
+    xg: np.ndarray,
+    ng: np.ndarray,
+    ag: np.ndarray,
+    prev: float,
+) -> tuple[float, float, bool]:
+    init = np.array([float(logit(prev)), 1.0], dtype=float)
+
+    def _obj_grad(params: np.ndarray) -> tuple[float, np.ndarray]:
+        b, s = float(params[0]), float(params[1])
+        z = b + s * xg
+        ll = float(np.sum(ng * np.logaddexp(0.0, z) - ag * z))
+        diff = ng * expit(z) - ag
+        return ll, np.array([float(np.sum(diff)), float(np.sum(diff * xg))], dtype=float)
+
+    res = optimize.minimize(
+        _obj_grad,
+        init,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=[(None, None), (0.0, None)],
+        options={"maxiter": 1000, "ftol": 1e-14, "gtol": 1e-11},
+    )
+    return float(res.x[0]), float(res.x[1]), bool(res.success)
+
+
+def _solve_firth_from_stats(
+    xg: np.ndarray,
+    ng: np.ndarray,
+    ag: np.ndarray,
+    prev: float,
+) -> tuple[float, float, bool]:
+    if len(xg) < 2:
+        return _solve_mle_from_stats(xg, ng, ag, prev)
+
+    def _obj_grad(params: np.ndarray) -> tuple[float, np.ndarray]:
+        b, s = float(params[0]), float(params[1])
+        z = b + s * xg
+        ll = float(np.sum(ng * np.logaddexp(0.0, z) - ag * z))
+        pr = expit(z)
+        wt = np.maximum(ng * pr * (1.0 - pr), 1e-15)
+        i00 = float(np.sum(wt))
+        i01 = float(np.sum(wt * xg))
+        i11 = float(np.sum(wt * xg * xg))
+        det = i00 * i11 - i01 * i01
+        if det <= 1e-24:
+            return 1e15, np.array([0.0, 0.0], dtype=float)
+        h = wt * ((i11 - 2.0 * i01 * xg + i00 * xg * xg) / det)
+        score = (ng * pr - ag) + h * (pr - 0.5)
+        obj = ll - 0.5 * math.log(det)
+        return float(obj), np.array([float(np.sum(score)), float(np.sum(score * xg))], dtype=float)
+
+    best_res = None
+    prior_logit = float(logit(prev))
+    for s0 in (1.0, 3.0):
+        init = np.array([prior_logit - 0.5 * s0, s0], dtype=float)
+        res = optimize.minimize(
+            _obj_grad,
+            init,
+            jac=True,
+            method="L-BFGS-B",
+            bounds=[(None, None), (0.0, None)],
+            options={"maxiter": 1000, "ftol": 1e-14, "gtol": 1e-11},
+        )
+        if best_res is None or res.fun < best_res.fun:
+            best_res = res
+    assert best_res is not None
+    return float(best_res.x[0]), float(best_res.x[1]), bool(best_res.success)
+
+
+def _fisher_info_inv(xg: np.ndarray, ng: np.ndarray, b: float, s: float) -> list[list[float]]:
+    pr = expit(b + s * xg)
+    wt = ng * pr * (1.0 - pr)
+    i00 = float(np.sum(wt))
+    i01 = float(np.sum(wt * xg))
+    i11 = float(np.sum(wt * xg * xg))
+    info = np.array([[i00, i01], [i01, i11]], dtype=float)
+    det = i00 * i11 - i01 * i01
+    if det > 1e-18:
+        inv = np.array([[i11 / det, -i01 / det], [-i01 / det, i00 / det]], dtype=float)
+    else:
+        inv = np.linalg.pinv(info + 1e-6 * np.eye(2))
+    return inv.tolist()
+
+
+@dataclass
+class MonotoneBordaCalibrator:
+    """Two-parameter monotone logistic calibrator on discrete symmetric Borda sufficient statistics.
+
+    Model:
+        logit P(Accept | m; pi_v) = b + s * (m - delta_protocol) + logit(pi_v) - logit(pi_train),  s >= 0.
+    """
+
+    b: float
+    s: float
+    train_prevalence: float
+    denom: int
+    mode: str
+    protocol_offset: float
+    x_grid: np.ndarray
+    n_counts: np.ndarray
+    a_counts: np.ndarray
+    fisher_inv: list[list[float]] = field(default_factory=lambda: [[0.0, 0.0], [0.0, 0.0]])
+    converged: bool = True
+    separated: bool = False
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @staticmethod
+    def build_sufficient_stats(
+        scores: Sequence[float] | np.ndarray,
+        y: Sequence[int | float] | np.ndarray,
+        *,
+        sample_weight: Sequence[float] | np.ndarray | None = None,
+        denom: int = DEFAULT_BORDA_DENOM,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Compress observations (m_i, y_i, w_i) into exact discrete bin sufficient statistics."""
+        s = np.asarray(scores, dtype=float).ravel()
+        yt = np.asarray(y, dtype=float).ravel()
+        w = np.ones_like(s) if sample_weight is None else np.asarray(sample_weight, dtype=float).ravel()
+        if s.shape != yt.shape or s.shape != w.shape:
+            raise ValueError("scores, y, and sample_weight must have identical length.")
+        k_idx = np.clip(np.rint(s * denom).astype(int), 0, denom)
+        n_counts = np.zeros(denom + 1, dtype=float)
+        a_counts = np.zeros(denom + 1, dtype=float)
+        np.add.at(n_counts, k_idx, w)
+        np.add.at(a_counts, k_idx, w * yt)
+        x_grid = np.arange(denom + 1, dtype=float) / float(denom)
+        return x_grid, n_counts, a_counts
+
+    @classmethod
+    def fit(
+        cls,
+        scores: Sequence[float] | np.ndarray,
+        y: Sequence[int | float] | np.ndarray,
+        *,
+        sample_weight: Sequence[float] | np.ndarray | None = None,
+        denom: int = DEFAULT_BORDA_DENOM,
+        mode: str = "firth",
+        protocol_offset: float = 0.0,
+        metadata: dict[str, Any] | None = None,
+    ) -> "MonotoneBordaCalibrator":
+        """Fit 2D monotone logistic calibration from raw Borda mean scores and binary labels."""
+        x_grid, n_counts, a_counts = cls.build_sufficient_stats(
+            scores, y, sample_weight=sample_weight, denom=denom
+        )
+        return cls.from_sufficient_stats(
+            x_grid,
+            n_counts,
+            a_counts,
+            denom=denom,
+            mode=mode,
+            protocol_offset=protocol_offset,
+            metadata=metadata,
+        )
+
+    @classmethod
+    def from_sufficient_stats(
+        cls,
+        x_grid: np.ndarray,
+        n_counts: np.ndarray,
+        a_counts: np.ndarray,
+        *,
+        denom: int = DEFAULT_BORDA_DENOM,
+        mode: str = "firth",
+        protocol_offset: float = 0.0,
+        metadata: dict[str, Any] | None = None,
+    ) -> "MonotoneBordaCalibrator":
+        """Fit directly from sufficient statistic arrays (x_k, N_k, A_k)."""
+        n_arr = np.array(n_counts, dtype=float, copy=True)
+        a_arr = np.array(a_counts, dtype=float, copy=True)
+        mask = n_arr > 0.0
+        xg, ng, ag = x_grid[mask], n_arr[mask], a_arr[mask]
+        tot_n = float(np.sum(ng))
+        tot_a = float(np.sum(ag))
+        if tot_n <= 0.0 or len(xg) == 0:
+            raise ValueError("Cannot fit calibrator with zero total weight.")
+
+        prev = float(clip_prob(tot_a / tot_n, eps=1e-6))
+        pos_bins = xg[ag > 0.0]
+        neg_bins = xg[(ng - ag) > 0.0]
+        separated = (
+            len(pos_bins) == 0
+            or len(neg_bins) == 0
+            or float(np.min(pos_bins)) >= float(np.max(neg_bins))
+        )
+
+        if mode == "firth":
+            b, s, conv = _solve_firth_from_stats(xg, ng, ag, prev)
+        elif mode == "mle":
+            b, s, conv = _solve_mle_from_stats(xg, ng, ag, prev)
+        else:
+            raise ValueError(f"Unsupported calibration mode {mode!r}; expected 'firth' or 'mle'.")
+
+        f_inv = _fisher_info_inv(xg, ng, b, s)
+        return cls(
+            b=b,
+            s=s,
+            train_prevalence=prev,
+            denom=int(denom),
+            mode=mode,
+            protocol_offset=float(protocol_offset),
+            x_grid=np.array(x_grid, dtype=float, copy=True),
+            n_counts=n_arr,
+            a_counts=a_arr,
+            fisher_inv=f_inv,
+            converged=conv,
+            separated=bool(separated),
+            metadata=dict(metadata or {}),
+        )
+
+    def predict_proba(
+        self,
+        scores: np.ndarray | float,
+        *,
+        target_prior: float | None = None,
+        protocol_offset: float | None = None,
+    ) -> np.ndarray:
+        """Predict prior-shifted calibrated acceptance probabilities."""
+        eff_off = self.protocol_offset if protocol_offset is None else float(protocol_offset)
+        x = np.asarray(scores, dtype=float) - eff_off
+        shift = 0.0
+        if target_prior is not None:
+            pi_t = float(clip_prob(target_prior, eps=1e-6))
+            shift = float(logit(pi_t) - logit(self.train_prevalence))
+        return expit(self.b + self.s * x + shift)
+
+    def predict_with_ci(
+        self,
+        borda_mean: float,
+        *,
+        target_prior: float,
+        alpha: float = 0.10,
+        perm_std: float = 0.0,
+        n_permutations: int = 3,
+        protocol_offset: float | None = None,
+    ) -> dict[str, Any]:
+        """Predict calibrated P(Accept) and closed-form Fisher/delta-method (1-alpha) CI."""
+        pi_v = float(clip_prob(target_prior, eps=1e-4))
+        eff_off = self.protocol_offset if protocol_offset is None else float(protocol_offset)
+        x_val = float(borda_mean) - eff_off
+        prior_shift = float(logit(pi_v) - logit(self.train_prevalence))
+        eta = self.b + self.s * x_val + prior_shift
+        p_accept = float(expit(eta))
+
+        grad = np.array([1.0, x_val], dtype=float)
+        f_inv = np.asarray(self.fisher_inv, dtype=float)
+        var_fit = max(0.0, float(grad @ f_inv @ grad))
+        var_perm = (self.s ** 2) * (float(perm_std) ** 2) / max(1, int(n_permutations))
+        logit_se = float(math.sqrt(var_fit + var_perm))
+        z_alpha = float(stats.norm.ppf(1.0 - 0.5 * float(alpha)))
+        ci_low = float(expit(eta - z_alpha * logit_se))
+        ci_high = float(expit(eta + z_alpha * logit_se))
+
+        return {
+            "calibrator_type": "monotone_borda",
+            "p_accept": p_accept,
+            "ci_low": ci_low,
+            "ci_high": ci_high,
+            "ci_level": round(1.0 - float(alpha), 4),
+            "ci_alpha": float(alpha),
+            "borda_mean": float(borda_mean),
+            "venue_accept_rate": pi_v,
+            "protocol_offset": eff_off,
+            "logit": eta,
+            "logit_se": logit_se,
+            "prior_shift": prior_shift,
+            "positioning": classify_positioning(p_accept, pi_v),
+            "bayes_decision": bayes_optimal_decision(p_accept),
+        }
+
+    def unlearn_candidates(
+        self,
+        forget_scores: Sequence[float] | np.ndarray,
+        forget_y: Sequence[int | float] | np.ndarray,
+        *,
+        forget_weight: Sequence[float] | np.ndarray | None = None,
+    ) -> "MonotoneBordaCalibrator":
+        """Exact (epsilon=0, delta=0) retraining-equivalent deletion via sufficient statistics."""
+        _, dn, da = self.build_sufficient_stats(
+            forget_scores, forget_y, sample_weight=forget_weight, denom=self.denom
+        )
+        tol = 1e-9
+        if (
+            np.any(dn > self.n_counts + tol)
+            or np.any(da > self.a_counts + tol)
+            or np.any((dn - da) > (self.n_counts - self.a_counts) + tol)
+        ):
+            raise ValueError(
+                "Forget sufficient statistics exceed stored calibrator counts; exact deletion is invalid."
+            )
+        n_new = np.maximum(0.0, self.n_counts - dn)
+        a_new = np.clip(self.a_counts - da, 0.0, n_new)
+        return self.from_sufficient_stats(
+            self.x_grid,
+            n_new,
+            a_new,
+            denom=self.denom,
+            mode=self.mode,
+            protocol_offset=self.protocol_offset,
+            metadata=self.metadata,
+        )
+
+    def exact_loo_sensitivity(
+        self,
+        query_scores: Sequence[float] | np.ndarray,
+        *,
+        target_prior: float | None = None,
+    ) -> dict[str, Any]:
+        """Exact leave-one-candidate-out max probability and parameter sensitivity across all active bins."""
+        q = np.asarray(query_scores, dtype=float)
+        p_full = self.predict_proba(q, target_prior=target_prior)
+        max_dp = 0.0
+        max_db = 0.0
+        max_ds = 0.0
+        worst: dict[str, Any] = {}
+        for k_idx in range(len(self.n_counts)):
+            nv, av = float(self.n_counts[k_idx]), float(self.a_counts[k_idx])
+            for y_val, present in ((1.0, av >= 1.0 - 1e-12), (0.0, (nv - av) >= 1.0 - 1e-12)):
+                if not present:
+                    continue
+                n_new = self.n_counts.copy()
+                a_new = self.a_counts.copy()
+                n_new[k_idx] = max(0.0, n_new[k_idx] - 1.0)
+                a_new[k_idx] = max(0.0, min(n_new[k_idx], a_new[k_idx] - y_val))
+                cal_loo = self.from_sufficient_stats(
+                    self.x_grid,
+                    n_new,
+                    a_new,
+                    denom=self.denom,
+                    mode=self.mode,
+                    protocol_offset=self.protocol_offset,
+                )
+                dp = float(np.max(np.abs(p_full - cal_loo.predict_proba(q, target_prior=target_prior))))
+                if dp > max_dp:
+                    max_dp = dp
+                    max_db = abs(self.b - cal_loo.b)
+                    max_ds = abs(self.s - cal_loo.s)
+                    worst = {
+                        "deleted_bin": k_idx,
+                        "deleted_score": float(self.x_grid[k_idx]),
+                        "deleted_y": int(y_val),
+                    }
+        return {
+            "max_prob_shift": max_dp,
+            "max_b_shift": max_db,
+            "max_s_shift": max_ds,
+            "worst_case": worst,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize calibrator and sparse sufficient statistics for reproducible persistence."""
+        sparse_bins = [
+            [int(k), float(self.n_counts[k]), float(self.a_counts[k])]
+            for k in range(len(self.n_counts))
+            if self.n_counts[k] > 0.0
+        ]
+        return {
+            "schema_version": 1,
+            "mode": self.mode,
+            "denom": self.denom,
+            "b": self.b,
+            "s": self.s,
+            "train_prevalence": self.train_prevalence,
+            "protocol_offset": self.protocol_offset,
+            "fisher_inv": self.fisher_inv,
+            "converged": self.converged,
+            "separated": self.separated,
+            "sufficient_stats_bins": sparse_bins,
+            "metadata": self.metadata,
+        }
+
+    def save(self, path: str | Path) -> None:
+        out = Path(path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: str | Path) -> "MonotoneBordaCalibrator":
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if "b" not in data or "s" not in data or "denom" not in data:
+            raise ValueError(f"Unsupported calibration weights format in {path}.")
+        denom = int(data["denom"])
+        x_grid = np.arange(denom + 1, dtype=float) / float(denom)
+        n_counts = np.zeros(denom + 1, dtype=float)
+        a_counts = np.zeros(denom + 1, dtype=float)
+        for k_idx, nk, ak in data.get("sufficient_stats_bins", []):
+            n_counts[int(k_idx)] = float(nk)
+            a_counts[int(k_idx)] = float(ak)
+        return cls(
+            b=float(data["b"]),
+            s=float(data["s"]),
+            train_prevalence=float(data["train_prevalence"]),
+            denom=denom,
+            mode=str(data.get("mode", "firth")),
+            protocol_offset=float(data.get("protocol_offset", 0.0)),
+            x_grid=x_grid,
+            n_counts=n_counts,
+            a_counts=a_counts,
+            fisher_inv=data.get("fisher_inv") or _fisher_info_inv(
+                x_grid[n_counts > 0], n_counts[n_counts > 0], float(data["b"]), float(data["s"])
+            ),
+            converged=bool(data.get("converged", True)),
+            separated=bool(data.get("separated", False)),
+            metadata=dict(data.get("metadata") or {}),
+        )
+
+
+def compute_paired_bridge_offset(
+    scores_source_protocol: Sequence[float] | np.ndarray,
+    scores_target_protocol: Sequence[float] | np.ndarray,
+) -> float:
+    """Closed-form OLS additive protocol shift delta_{s->t} = mean(m^(t) - m^(s)) using unlabeled pairs."""
+    src = np.asarray(scores_source_protocol, dtype=float)
+    tgt = np.asarray(scores_target_protocol, dtype=float)
+    if src.shape != tgt.shape or len(src) == 0:
+        raise ValueError("Source and target paired score arrays must be non-empty and identically shaped.")
+    return float(np.mean(tgt - src))
+
+
+class ProvenanceUnlearningDAG:
+    """Exact dependency-frontier unlearning DAG for shared reference cohorts.
+
+    Deleting a reference paper r_j changes cohort orderings non-composably; this DAG tracks the exact
+    candidate frontier depending on r_j, invalidates and recomputes only those frontier candidates,
+    and refits the exact sufficient-statistic calibrator matching full from-scratch retraining.
+    """
+
+    def __init__(self, *, denom: int = DEFAULT_BORDA_DENOM, mode: str = "firth") -> None:
+        self.denom = int(denom)
+        self.mode = mode
+        self.candidates: dict[str, dict[str, Any]] = {}
+        self.ref_to_cands: dict[str, set[str]] = {}
+
+    def register_candidate(
+        self,
+        cand_id: str,
+        *,
+        y_accept: int,
+        ref_ids: Sequence[str],
+        borda_mean: float,
+    ) -> None:
+        """Record a candidate evaluation and its reference cohort dependencies."""
+        old_entry = self.candidates.get(cand_id)
+        if old_entry is not None:
+            for old_rid in old_entry.get("ref_ids", ()):
+                if old_rid in self.ref_to_cands:
+                    self.ref_to_cands[old_rid].discard(cand_id)
+                    if not self.ref_to_cands[old_rid]:
+                        del self.ref_to_cands[old_rid]
+        self.candidates[cand_id] = {
+            "y": int(y_accept),
+            "ref_ids": list(ref_ids),
+            "borda_mean": float(borda_mean),
+        }
+        for rid in set(ref_ids):
+            self.ref_to_cands.setdefault(rid, set()).add(cand_id)
+
+    def fit_calibrator(self) -> MonotoneBordaCalibrator:
+        """Fit a MonotoneBordaCalibrator over all currently registered candidates."""
+        scores = np.array([entry["borda_mean"] for entry in self.candidates.values()], dtype=float)
+        ys = np.array([entry["y"] for entry in self.candidates.values()], dtype=int)
+        return MonotoneBordaCalibrator.fit(scores, ys, denom=self.denom, mode=self.mode)
+
+    def unlearn_reference(
+        self,
+        ref_id: str,
+        recompute_fn: Callable[[str, list[str]], tuple[list[str], float]],
+    ) -> dict[str, Any]:
+        """Invalidate only candidates whose reference cohort contained `ref_id` and recompute them."""
+        affected = sorted(self.ref_to_cands.pop(ref_id, set()))
+        for cid in affected:
+            entry = self.candidates[cid]
+            for old_rid in entry["ref_ids"]:
+                if old_rid in self.ref_to_cands:
+                    self.ref_to_cands[old_rid].discard(cid)
+                    if not self.ref_to_cands[old_rid]:
+                        del self.ref_to_cands[old_rid]
+            new_refs, new_borda = recompute_fn(cid, [r for r in entry["ref_ids"] if r != ref_id])
+            if ref_id in new_refs:
+                raise ValueError(f"Recomputed cohort for {cid} still contains deleted reference {ref_id}.")
+            self.register_candidate(
+                cid,
+                y_accept=entry["y"],
+                ref_ids=new_refs,
+                borda_mean=new_borda,
+            )
+        return {
+            "deleted_ref": ref_id,
+            "affected_count": len(affected),
+            "total_candidates": len(self.candidates),
+            "affected_ids": affected,
+            "calibrator": self.fit_calibrator(),
+        }
+
+
+@dataclass(frozen=True)
+class ScreeningCertificate:
+    """Certified B-TreeWM min-marginal early-stopping certificate."""
+
+    can_stop: bool
+    decision: int | None
+    p_lo: float
+    p_hi: float
+    rho_1: float
+    rho_0: float
+    worst_case_regret: float
+    units_evaluated: int
+    units_total: int
+
+
+class MinMarginalScreener:
+    """B-TreeWM min-marginal completion bounds and hard Bayes-regret wall screener.
+
+    At epsilon = 0.0, guarantees zero decision flips relative to completing all units.
+    At epsilon > 0.0, bounds pointwise expected Bayes regret strictly by <= epsilon.
+    """
+
+    def __init__(
+        self,
+        b: float,
+        s: float,
+        *,
+        prior_shift: float = 0.0,
+        protocol_offset: float = 0.0,
+        c_fp: float = 1.0,
+        c_fn: float = 1.0,
+        epsilon: float = 0.0,
+    ) -> None:
+        if s < 0.0:
+            raise ValueError("Monotone slope s must be >= 0.")
+        if c_fp <= 0.0 or c_fn <= 0.0:
+            raise ValueError("Bayes costs c_fp and c_fn must be > 0.")
+        if epsilon < 0.0:
+            raise ValueError("Hard regret wall epsilon must be >= 0.")
+        self.b = float(b)
+        self.s = float(s)
+        self.prior_shift = float(prior_shift)
+        self.protocol_offset = float(protocol_offset)
+        self.c_fp = float(c_fp)
+        self.c_fn = float(c_fn)
+        self.epsilon = float(epsilon)
+        self.tau = float(c_fp / (c_fp + c_fn))
+
+    def evaluate_prefix(self, observed_values: Sequence[float], total_units: int) -> ScreeningCertificate:
+        """Compute exact [p_lo, p_hi] completion bounds and regret certificate after t of T units."""
+        t = len(observed_values)
+        total = int(total_units)
+        if t > total or total <= 0:
+            raise ValueError(f"Invalid prefix length t={t} for total_units={total}.")
+        sum_obs = float(sum(observed_values))
+        m_lo = sum_obs / float(total)
+        m_hi = (sum_obs + float(total - t)) / float(total)
+        eff_shift = self.prior_shift + self.protocol_offset
+        p_lo = float(expit(self.b + self.s * m_lo + eff_shift))
+        p_hi = float(expit(self.b + self.s * m_hi + eff_shift))
+
+        denom_c = self.c_fp + self.c_fn
+        rho_1 = max(0.0, self.c_fp - denom_c * p_lo)
+        rho_0 = max(0.0, denom_c * p_hi - self.c_fp)
+        wc_regret = min(rho_0, rho_1)
+
+        if self.epsilon == 0.0:
+            if p_lo > self.tau:
+                return ScreeningCertificate(True, 1, p_lo, p_hi, rho_1, rho_0, 0.0, t, total)
+            if p_hi <= self.tau:
+                return ScreeningCertificate(True, 0, p_lo, p_hi, rho_1, rho_0, 0.0, t, total)
+            return ScreeningCertificate(False, None, p_lo, p_hi, rho_1, rho_0, wc_regret, t, total)
+
+        if wc_regret <= self.epsilon:
+            dec = 1 if rho_1 <= rho_0 else 0
+            return ScreeningCertificate(True, dec, p_lo, p_hi, rho_1, rho_0, wc_regret, t, total)
+        return ScreeningCertificate(False, None, p_lo, p_hi, rho_1, rho_0, wc_regret, t, total)
 
 
 def expected_calibration_error(
@@ -988,6 +1599,361 @@ def predict_fused_with_ci(
     }
 
 
+def compute_vh_contribution_features(features: dict[str, float]) -> dict[str, float]:
+    """Derive strictly monotone Value x Credibility (V, H, U_harm, U_geom) features from ranking metrics."""
+    r_v = float(np.clip(features.get("r_V", features.get("r_novelty", 0.5)), 0.01, 0.99))
+    r_m = float(np.clip(features.get("r_methodology", features.get("r_H", 0.5)), 0.01, 0.99))
+    r_e = float(np.clip(features.get("r_experiments", features.get("r_H", 0.5)), 0.01, 0.99))
+    r_h = float(np.clip(features.get("r_H", 0.5 * (r_m + r_e)), 0.01, 0.99))
+    r_vt = float(np.clip(features.get("r_veto_resistance", r_h), 0.01, 0.99))
+    low, mid, _ = sorted((r_v, r_m, r_e))
+    r_min_core = 0.5 * low + 0.5 * mid
+    u_harm = float(2.0 * r_v * r_h / max(r_v + r_h, 1e-6))
+    u_geom = float(np.sqrt(r_v * r_h))
+    return {
+        **features,
+        "r_overall": float(features.get("r_overall", 0.5)),
+        "r_V": r_v,
+        "r_H": r_h,
+        "r_methodology": r_m,
+        "r_experiments": r_e,
+        "r_veto_resistance": r_vt,
+        "r_min_core": float(features.get("r_min_core", r_min_core)),
+        "u_vh_harm": u_harm,
+        "u_vh_geom": u_geom,
+        "u_vh_prod": float(r_v * r_h),
+        "value_credibility_gap": abs(r_v - r_h),
+        "pl_margin": float(features.get("pl_margin", 0.0)),
+    }
+
+
+def compute_feature_support(
+    X: np.ndarray,
+    feature_names: Sequence[str],
+) -> dict[str, dict[str, float]]:
+    """Summarize min/max and quantile support bounds from training feature matrix X."""
+    arr = np.asarray(X, dtype=float)
+    out: dict[str, dict[str, float]] = {}
+    for idx, fname in enumerate(feature_names):
+        col = arr[:, idx]
+        out[str(fname)] = {
+            "min": float(np.min(col)),
+            "max": float(np.max(col)),
+            "q05": float(np.quantile(col, 0.05)),
+            "q95": float(np.quantile(col, 0.95)),
+        }
+    return out
+
+
+DEFAULT_V41_FEATURE_SUPPORT: dict[str, dict[str, float]] = {
+    "r_overall": {"min": 0.0, "max": 1.0, "q05": 0.0, "q95": 1.0},
+    "r_V": {"min": 0.01, "max": 0.99, "q05": 0.01, "q95": 0.99},
+    "u_vh_harm": {"min": 0.01, "max": 0.99, "q05": 0.05, "q95": 0.90},
+    "r_experiments": {"min": 0.0, "max": 1.0, "q05": 0.0, "q95": 1.0},
+    "pl_margin": {"min": -6.849, "max": 3.286, "q05": -3.15, "q95": 2.10},
+}
+
+
+_BOUNDED_01_FEATURES: frozenset[str] = frozenset(
+    {
+        "r_overall",
+        "r_novelty",
+        "r_methodology",
+        "r_experiments",
+        "r_clarity",
+        "r_veto_resistance",
+        "r_min_core",
+        "r_V",
+        "r_H",
+        "u_vh_harm",
+        "u_vh_geom",
+        "u_vh_prod",
+        "pw_win_rate",
+    }
+)
+
+
+def check_calibration_support(
+    features: dict[str, float],
+    support_bounds: dict[str, dict[str, float]] | None = None,
+) -> list[str]:
+    """Return human-readable warnings when input features extrapolate outside training support."""
+    bounds = support_bounds or DEFAULT_V41_FEATURE_SUPPORT
+    warnings: list[str] = []
+    for fname, lims in bounds.items():
+        if fname not in features:
+            continue
+        val = float(features[fname])
+        if fname in _BOUNDED_01_FEATURES:
+            lo, hi = 0.0, 1.0
+        else:
+            lo = float(lims.get("min", -float("inf")))
+            hi = float(lims.get("max", float("inf")))
+        if val < lo - 1e-6:
+            warnings.append(f"{fname}={val:.3f} < train min {lo:.3f} (extrapolation)")
+        elif val > hi + 1e-6:
+            warnings.append(f"{fname}={val:.3f} > train max {hi:.3f} (extrapolation)")
+    return warnings
+
+
+V41_TOY_GUARD_LAMBDA: float = 4.0
+V41_TOY_GUARD_FUSED_CAP: float = 0.65
+
+
+def compute_v41_toy_guard(
+    r_V: float,
+    r_H: float,
+    *,
+    lam: float = V41_TOY_GUARD_LAMBDA,
+) -> float:
+    """C^1-smooth Hermite scissor-gap damping factor for Safe-Toy inflation in v4_1.
+
+    Identically ``1.0`` whenever ``r_V >= 0.55`` or ``r_H - r_V <= 0.25``. As ``r_V`` drops below
+    ``0.55`` with high cleanliness-minus-value excess ``r_H - r_V > 0.25``, smoothly decays using
+    a cubic Hermite ramp ``t^2 * (3 - 2*t)`` on ``t = clip((0.55 - r_V) / 0.15, 0, 1)``.
+    """
+    rv = float(np.clip(r_V, 0.0, 1.0))
+    rh = float(np.clip(r_H, 0.0, 1.0))
+    t = float(np.clip((0.55 - rv) / 0.15, 0.0, 1.0))
+    smooth_ramp = t * t * (3.0 - 2.0 * t)
+    scissor_excess = max(0.0, rh - rv - 0.25)
+    return float(np.exp(-float(lam) * smooth_ramp * (1.0 - rv) * scissor_excess))
+
+
+def fuse_v41_llrs(
+    llr_lw: float,
+    llr_pw: float,
+    *,
+    r_V: float,
+    r_H: float,
+    alpha_pw_eff: float,
+    recency_logit_offset: float = 0.0,
+    lam: float = V41_TOY_GUARD_LAMBDA,
+    c_max: float = V41_TOY_GUARD_FUSED_CAP,
+) -> tuple[float, float, float]:
+    """Fuse listwise and pairwise v4_1 log-likelihood ratios with smooth Safe-Toy protection.
+
+    Returns ``(llr_fused, llr_pw_eff, toy_guard_factor)``.
+    """
+    toy_guard = compute_v41_toy_guard(r_V, r_H, lam=lam)
+    lp = float(llr_pw)
+    llr_pw_eff = lp * toy_guard if lp > 0.0 else lp
+    a_pw = float(np.clip(alpha_pw_eff, 0.0, 1.0))
+    raw_fused = (1.0 - a_pw) * float(llr_lw) + a_pw * llr_pw_eff
+    if raw_fused > 0.0 and c_max > 0.0 and toy_guard < 1.0:
+        eff_fused = raw_fused * (1.0 - float(c_max) * (1.0 - toy_guard))
+    else:
+        eff_fused = raw_fused
+    return float(eff_fused + float(recency_logit_offset)), float(llr_pw_eff), float(toy_guard)
+
+
+def predict_v41_fused_with_ci(
+    listwise_cal: PriorAdjustedCalibrator,
+    pairwise_cal: PriorAdjustedCalibrator,
+    listwise_features: dict[str, float],
+    pairwise_features: dict[str, float],
+    *,
+    venue_accept_rate: float,
+    alpha_pw: float = 0.35,
+    venue_noise_ratio: float | None = None,
+    venue_n_reviewers: float | None = None,
+    recency_logit_offset: float = 0.0,
+    k_refs: int = 10,
+    perm_std_overall: float = 0.0,
+    swap_consistency_rate: float = 1.0,
+    cycle_diagnostics: dict[str, Any] | None = None,
+    escalated: bool = False,
+    escalation_reasons: Sequence[str] | None = None,
+    alpha: float = 0.10,
+    n_mc: int = 1000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """V x H interaction & conflict-aware Bayesian fusion for v4_1 with CI inflation and support guards."""
+    vh = compute_vh_contribution_features(listwise_features)
+    support_meta = (listwise_cal.metadata or {}).get("feature_support") or DEFAULT_V41_FEATURE_SUPPORT
+    support_warnings = check_calibration_support(vh, support_meta)
+
+    pi_v = float(np.clip(venue_accept_rate, 1e-4, 1.0 - 1e-4))
+    logit_pi_v = float(logit(pi_v))
+
+    x_lw = np.array([[float(vh[f]) for f in listwise_cal.feature_names]], dtype=float)
+    x_pw = np.array([[float(pairwise_features[f]) for f in pairwise_cal.feature_names]], dtype=float)
+
+    llr_lw = float(
+        listwise_cal.predict_log_likelihood_ratio(
+            x_lw, venue_noise_ratio=venue_noise_ratio, venue_n_reviewers=venue_n_reviewers
+        )[0]
+    )
+    llr_pw = float(
+        pairwise_cal.predict_log_likelihood_ratio(
+            x_pw, venue_noise_ratio=venue_noise_ratio, venue_n_reviewers=venue_n_reviewers
+        )[0]
+    )
+
+    swap_cons = float(np.clip(swap_consistency_rate, 0.0, 1.0))
+    alpha_pw_base = float(np.clip(alpha_pw, 0.0, 1.0))
+    alpha_pw_eff = alpha_pw_base * (0.5 + 0.5 * swap_cons)
+
+    rec_off = float(recency_logit_offset)
+    llr_fused, llr_pw_eff, toy_guard_factor = fuse_v41_llrs(
+        llr_lw,
+        llr_pw,
+        r_V=vh["r_V"],
+        r_H=vh["r_H"],
+        alpha_pw_eff=alpha_pw_eff,
+        recency_logit_offset=rec_off,
+    )
+    point = float(expit(logit_pi_v + llr_fused))
+    p_lw = float(expit(logit_pi_v + llr_lw + rec_off))
+    p_pw = float(expit(logit_pi_v + llr_pw_eff + rec_off))
+
+    gamma_lw = listwise_cal.venue_noise_gamma(venue_noise_ratio, venue_n_reviewers)
+    gamma_pw = pairwise_cal.venue_noise_gamma(venue_noise_ratio, venue_n_reviewers)
+
+    ov_cycles = int(((cycle_diagnostics or {}).get("overall") or {}).get("condorcet_3cycles", 0))
+    val_cycles = int(((cycle_diagnostics or {}).get("novelty") or {}).get("condorcet_3cycles", 0))
+    llr_gap = abs(llr_lw - llr_pw)
+    ci_inflation = 1.0 + 0.35 * (1.0 - swap_cons) + (0.15 if llr_gap > 1.2 else 0.0) + (0.12 if (ov_cycles + val_cycles) > 0 else 0.0)
+
+    r_ov = float(np.clip(vh.get("r_overall", 0.5), 0.05, 0.95))
+    sigma_k = float(np.sqrt(r_ov * (1.0 - r_ov) / max(k_refs, 1)))
+    sigma_total_r = float(np.sqrt(sigma_k**2 + perm_std_overall**2)) * ci_inflation
+
+    rng = np.random.default_rng(seed)
+    means_lw = np.asarray(listwise_cal.feature_means, dtype=float)
+    stds_lw = np.asarray(listwise_cal.feature_stds, dtype=float)
+    means_pw = np.asarray(pairwise_cal.feature_means, dtype=float)
+    stds_pw = np.asarray(pairwise_cal.feature_stds, dtype=float)
+    nb_lw = len(listwise_cal.boot_weights)
+    nb_pw = len(pairwise_cal.boot_weights)
+
+    samples: list[float] = []
+    pw_std_win = 0.12 * (1.0 + 0.75 * (1.0 - swap_cons))
+    pw_std_margin = 0.35 * (1.0 + 0.75 * (1.0 - swap_cons))
+    for _ in range(n_mc):
+        eps_common = rng.normal(0.0, 0.85 * sigma_total_r)
+        vh_mc = dict(vh)
+        vh_mc.pop("r_min_core", None)
+        eps_map = {
+            "r_overall": eps_common + rng.normal(0.0, 0.35 * sigma_total_r),
+            "r_V": eps_common + rng.normal(0.0, 0.35 * sigma_total_r),
+            "r_methodology": eps_common + rng.normal(0.0, 0.35 * sigma_total_r),
+            "r_experiments": eps_common + rng.normal(0.0, 0.35 * sigma_total_r),
+        }
+        for rk, eps_k in eps_map.items():
+            if rk in vh_mc:
+                vh_mc[rk] = float(np.clip(vh_mc[rk] + eps_k, 0.01, 0.99))
+        vh_mc["r_novelty"] = vh_mc["r_V"]
+        vh_mc["r_H"] = 0.5 * (vh_mc["r_methodology"] + vh_mc["r_experiments"])
+        vh_mc = compute_vh_contribution_features(vh_mc)
+        vh_mc["pl_margin"] = vh["pl_margin"] + rng.normal(0.0, max(0.15, sigma_total_r))
+        xl = np.array([float(vh_mc[f]) for f in listwise_cal.feature_names], dtype=float)
+
+        xp = x_pw[0].copy()
+        for idx, fname in enumerate(pairwise_cal.feature_names):
+            if fname == "pw_win_rate":
+                xp[idx] = float(np.clip(xp[idx] + rng.normal(0.0, pw_std_win), 0.0, 1.0))
+            elif fname == "pw_margin_mean":
+                xp[idx] += rng.normal(0.0, pw_std_margin)
+
+        xsl = (xl - means_lw) / stds_lw
+        xsp = (xp - means_pw) / stds_pw
+
+        if nb_lw > 0:
+            bi = int(rng.integers(0, nb_lw))
+            wl = np.asarray(listwise_cal.boot_weights[bi], dtype=float)
+            bl = float(listwise_cal.boot_intercepts[bi])
+        else:
+            wl = np.asarray(listwise_cal.weights, dtype=float)
+            bl = float(listwise_cal.intercept)
+
+        if nb_pw > 0:
+            bi = int(rng.integers(0, nb_pw))
+            wp = np.asarray(pairwise_cal.boot_weights[bi], dtype=float)
+            bp = float(pairwise_cal.boot_intercepts[bi])
+        else:
+            wp = np.asarray(pairwise_cal.weights, dtype=float)
+            bp = float(pairwise_cal.intercept)
+
+        ll_mc = listwise_cal._temperature_adjusted_llr(bl + float(xsl @ wl)) * gamma_lw
+        lp_mc = pairwise_cal._temperature_adjusted_llr(bp + float(xsp @ wp)) * gamma_pw
+        fused_mc, _, _ = fuse_v41_llrs(
+            ll_mc,
+            lp_mc,
+            r_V=vh_mc["r_V"],
+            r_H=vh_mc["r_H"],
+            alpha_pw_eff=alpha_pw_eff,
+            recency_logit_offset=rec_off,
+        )
+        samples.append(float(expit(logit_pi_v + fused_mc)))
+
+    lo = float(np.quantile(samples, alpha / 2.0))
+    hi = float(np.quantile(samples, 1.0 - alpha / 2.0))
+    eff_v = listwise_cal.train_noise_ratio if venue_noise_ratio is None else float(venue_noise_ratio)
+    eff_m = listwise_cal.train_n_reviewers if venue_n_reviewers is None else float(venue_n_reviewers)
+    p_orac = oracle_merit_probability(
+        point, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    orac_lo = oracle_merit_probability(
+        lo, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    orac_hi = oracle_merit_probability(
+        hi, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    p_lw_orac = oracle_merit_probability(
+        p_lw, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    p_pw_orac = oracle_merit_probability(
+        p_pw, pi_v, venue_noise_ratio=eff_v, venue_n_reviewers=eff_m, ai_noise_var=listwise_cal.ai_noise_var
+    )
+    return {
+        "p_accept": p_orac,
+        "ci_low": orac_lo,
+        "ci_high": orac_hi,
+        "p_oracle": p_orac,
+        "oracle_ci_low": orac_lo,
+        "oracle_ci_high": orac_hi,
+        "p_single_shot": point,
+        "single_shot_ci_low": lo,
+        "single_shot_ci_high": hi,
+        "ci_level": 1.0 - alpha,
+        "venue_accept_rate": pi_v,
+        "venue_noise_gamma": gamma_lw,
+        "recency_logit_offset": rec_off,
+        "p_listwise": p_lw_orac,
+        "p_pairwise": p_pw_orac,
+        "p_listwise_single_shot": p_lw,
+        "p_pairwise_single_shot": p_pw,
+        "alpha_pw": round(alpha_pw_eff, 4),
+        "alpha_pw_requested": alpha_pw_base,
+        "expected_scientific_contribution": round(vh["u_vh_harm"], 4),
+        "value_percentile": round(vh["r_V"], 4),
+        "credibility_percentile": round(vh["r_H"], 4),
+        "value_credibility_gap": round(vh["value_credibility_gap"], 4),
+        "toy_guard_factor": round(toy_guard_factor, 4),
+        "support_warnings": support_warnings,
+        "conflict_diagnostics": {
+            "llr_listwise": round(llr_lw, 4),
+            "llr_pairwise_raw": round(llr_pw, 4),
+            "llr_pairwise_effective": round(llr_pw_eff, 4),
+            "llr_gap": round(llr_gap, 4),
+            "swap_consistency_rate": round(swap_cons, 4),
+            "stage_b_condorcet_3cycles": ov_cycles + val_cycles,
+            "escalated_to_isolated_c": bool(escalated),
+            "escalation_reasons": list(escalation_reasons or []),
+            "ci_inflation_factor": round(ci_inflation, 4),
+        },
+        "positioning": classify_positioning(
+            p_orac,
+            pi_v,
+            p_single_shot=point,
+            venue_noise_ratio=eff_v,
+            venue_n_reviewers=eff_m,
+            ai_noise_var=listwise_cal.ai_noise_var,
+        ),
+    }
+
+
 class BetaCalibrator:
     """Beta calibration on 1D rank percentile r in (0, 1): logit p = a*log(r) - b*log(1-r) + c."""
 
@@ -1029,3 +1995,11 @@ class IsotonicPriorCalibrator:
             return p
         pi_v = float(np.clip(venue_accept_rate, 1e-4, 1.0 - 1e-4))
         return expit(float(logit(pi_v) - logit(self.train_prevalence)) + logit(p))
+
+
+def load_calibrator(path: str | Path) -> PriorAdjustedCalibrator | MonotoneBordaCalibrator:
+    """Load either a PriorAdjustedCalibrator (weighted schema) or MonotoneBordaCalibrator from JSON."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(raw, dict) and "b" in raw and "s" in raw and "denom" in raw:
+        return MonotoneBordaCalibrator.load(path)
+    return PriorAdjustedCalibrator.load(path)

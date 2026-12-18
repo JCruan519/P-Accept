@@ -1,136 +1,176 @@
 <div align="center">
 
-# P-Accept v3.0
+# P-Accept v4.1
 
-### Know where your AI paper really stands — *before* you wait 6 months for reviews.
+### Know where your paper stands — *before* you wait months for reviews.
 
-**Blind, peer-anchored acceptance probability & positioning for top AI conferences (`ICLR`, `NeurIPS`, `ICML`, `CVPR`, `ACL`) — and technically works for *any* peer-reviewed conference or journal (`ISCA`, `ASPLOS`, `MICRO`, `HPCA`, `OSDI`, `SOSP`, `CHI`, `CCS`, or any custom venue).**
+**Compare your draft with real papers accepted at your target conference. Get an acceptance estimate and a review you can use to revise it.**
 
-[English](README.md) · [简体中文](README_CN.md) · [**Technical Report (PDF)**](docs/P_Accept_Technical_Report.pdf) · [**Example Review Report (PDF)**](examples/example_report_ICLR2025_Oral.pdf)
+[English](README.md) · [简体中文](README_CN.md) · [Quick start](#quick-start) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
 
-[![Version](https://img.shields.io/badge/version-v3.0-0f172a.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-v4.1-0f172a.svg)](pyproject.toml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-1d4ed8.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0d9488.svg)](LICENSE)
-[![Technical Report](https://img.shields.io/badge/Technical%20Report-v3.0%20PDF-dc2626.svg)](docs/P_Accept_Technical_Report.pdf)
-[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Codex%20%C2%B7%20Claude%20%C2%B7%20Gemini%20%C2%B7%20Cursor-15803d.svg)](#1-use-directly-with-your-ai-agent-recommended)
+[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Codex%20%C2%B7%20Claude%20%C2%B7%20Gemini%20%C2%B7%20Cursor-15803d.svg)](#quick-start)
 
 </div>
 
----
+[![P-Accept v4.1 benchmarks. ICLR 2025 acceptance AUC 0.723, rank correlation 0.937 between evaluators, and architecture award AUC 0.778 compared with 0.529 for direct GPT scoring.](figures/v41_benchmarks.svg)](RESULTS.md)
 
-![P-Accept At-a-Glance Benchmark Results](figures/hero_summary.png)
+**An AI reviewer gives your paper 7/10. How would it score the papers that got in?**
 
-> *Full methodology, three-verifier Oracle analysis, v3.0 Stage-2 Best-Paper plateau standing, calibration theory, ablations, and multi-model benchmarks (`GPT-6.2-Sol`, `GPT-6.2-Astra`, `GPT-6.3-Astra`, `Gemini 4 Neon`) are in the **[P-Accept v3.0 Technical Report (PDF)](docs/P_Accept_Technical_Report.pdf)**.*
+By default, P-Accept finds ten related papers accepted at your target conference the year before, removes identifying details, and shuffles your draft in with them.
 
----
+## What's new in v4.1?
 
-## How It Works & Why It Transfers to Any Venue
+### Can a well-written paper fool an AI reviewer?
 
-Asking an LLM to *"rate my paper 1–10"* in isolation fails because different models have wildly different harshness scales (**2+ point gaps** on identical papers), *"this is my draft"* cues trigger sycophancy or over-correction, and raw scores ignore real conference acceptance bars.
+**Paper A** solves a long-standing problem with a simple idea and two convincing experiments.
 
-**P-Accept solves this by reframing review as a blind, peer-anchored comparison:** because your draft is ranked directly against ~10 real accepted papers from your target venue's previous year, model harshness cancels out and the relative standing naturally transfers across disciplines—even to closed-review venues with no public rejected papers, using only the venue's historical acceptance rate $\pi_v$.
+**Paper B** introduces elaborate mathematics and pages of experiments. Its advantage disappears as soon as a baseline is allowed to use a standard technique.
 
-![How P-Accept Works](figures/workflow_overview.png)
+Even v3.0 could give Paper B a high score. In v4.1 the reviewer considers two questions separately.
 
-- **Built-In Preset Conference Catalog (Preset-First Same-Field Fetching):** Ships a compact, metadata-only catalog of **36 top conferences / 55,787 verified accepted main-track papers** (`data/presets/`: `ICLR`, `NeurIPS`, `ICML`, `COLM`, `AAAI`, `CVPR`, `ICCV`, `ECCV`, `ACL`, `EMNLP`, `KDD`, `ISCA`, `ASPLOS`, `MICRO`, `HPCA`, `DAC`, `OSDI`, `SOSP`, `SIGMOD`, `CHI`, `CCS`, `MICCAI`). Just pass your target venue and year—P-Accept **searches the preset catalog locally first** via TF-IDF (excluding self-matches and balancing Poster/Spotlight/Oral tiers), downloads the top-10 verified open-access PDFs directly (with exact-title arXiv resolution for ACM/IEEE & OpenReview papers, falling back to OpenAlex only for custom venues), and *then* locks into strict offline mode. If fewer than 10 public PDFs exist for a paywalled venue, P-Accept prints the exact closest preset paper titles & DOIs for `--refs-dir` rather than substituting off-topic papers.
-- **Zero-Leak Blinding & Cohort Equalization:** Cryptographically shuffles candidate and peers into identical opaque slots (`Paper_01..Paper_N`, `doc_01..doc_N/page_m*.jpg`) and automatically equalizes text length & visual page-montage counts to match the target venue's format (so a 13-page draft never gets 2× more text than 6-page DAC/ASP-DAC peers).
-- **Independent Aspects, Bidirectional Duels & Fast Caching:** Ranks all 6 aspects (`novelty`, `methodology`, `experiments`, `clarity`, `veto_resistance`, `overall`) via **KV-cached Read-Then-Fork independent calls** (preventing LLM cross-aspect "balancing" without 6× prefill cost), runs parallel **bidirectional `A/B + B/A` swapped Advocate vs. Skeptic duels** (exact zero position bias), and caches unchanged peer dossiers by SHA-256 content hash (`~/.cache/p-accept/eval_cache.jsonl`) for ~60–90s re-runs after draft edits.
-- **Automatic Stage-2 Top-Tier (Best Paper + Oral / Nominees) Standing:** Whenever Stage 1 yields **Accept** or **Strong Accept**, P-Accept informs you that your draft has a strong chance of acceptance and automatically runs the same parallel blind cohort protocol against **10 disjoint top-tier peers** (**3 verified official Best / Outstanding / Honorable Mention papers + 7 same-field Oral/Spotlight peers** on AI venues, or **official Best Papers & Best Paper Nominees topped up from nearest sister venues** on architecture/systems venues like `ISCA`, `MICRO`, `ASPLOS`, `HPCA`, `OSDI`, `SOSP`) with a stronger prior-year bar-inflation penalty—measuring your **Accepted Score** *within* accepted papers without recalibrating or altering Stage 1's headline $P(\text{Accept})$ (pass `--oral-awards` to adjust Best-Paper slots, `--no-oral` to skip, or `--oral-refs-dir` for a custom local folder).
-- **Strict Anti-Shortcut Protocol Lock:** Enforces the full Standard Protocol in code (`K >= 10` unique valid same-field peers, `M >= 3` permutations, vision ON, independent aspect forks ON, bidirectional `A/B + B/A` pairwise ON)—refusing silent degradation by AI agents without explicit user permission (`--allow-nonstandard-protocol`) and stamping a tamper-visible **Protocol Compliance Receipt** onto Page 1 of every report.
-- **Evaluator Sanity Check & Peer-Tier Alignment:** Enforces pre-flight model capability gating and runtime reference-tier auditing (`src/p_accept/sanity.py`) while keeping Stage 1's reference sampling distribution intact. Before Stage A, pre-flight validation blocks known lightweight, distilled, or `<30B` models (`*-mini`, `*-nano`, `*-flash`, `*-haiku`, `*-lite`, `*-distill`), reserving overrides for explicit `--allow-weak-model "<reason>"`, while opaque or uncatalogued specs proceed as `unverified`. Right after Stage B blind ranking and before Stage C, runtime scoring across available `Award > Oral > Spotlight > Poster/Main` peer pairs computes concordance ($C_{\text{tier}}$), Somers' $D$, a permutation $p$-value, and a venue-noise Gaussian expectation: concordance `<35%` ($\ge 6$ pairs) halts before Stage C, `<55%` raises a warning banner, and single-tier pools report `insufficient_tiers` (`UNVERIFIED`).
-- **Supports Any Venue:** Works out of the box for **19 built-in conferences** (`configs/venues.yaml`: `ICLR`, `NeurIPS`, `ICML`, `CVPR`, `ACL`, `ISCA`, `ASPLOS`, `MICRO`, `HPCA`, `DAC`, `ASP-DAC`, `DATE`, `ICCAD`, `OSDI`, `SOSP`, `SIGMOD`, `CHI`, `CCS`, `MICCAI`) and **any custom conference or journal** (`--accept-rate 0.25`), with forward-year recency-drift correction and forensic veto-consistency guards.
+| | What the reviewer asks |
+|---|---|
+| **Scientific value** | If the claims hold, what can we do or understand today that we couldn't before? |
+| **Credibility** | Do the proofs, experiments, and comparisons support those claims? |
 
----
+That distinction matters when you revise. If the idea is strong but the evidence is thin, a well-chosen experiment could help. If a simpler method already solves the problem, adding more tables may do little.
 
-## What Your Agent Returns (Editorial Two-Part PDF Review Report — EN & 中文)
+[![In 243 simulated comparisons the lower-novelty profile tied or won 220 times with v2.7, 182 times with v4 ruler, and zero times with v4.1.](figures/v41_novelty.svg)](results/v41/v41_cv_summary.json)
 
-Just ask your AI agent to evaluate your manuscript PDF. P-Accept automatically outputs a clean, publication-grade two-part **PDF Review Report** (**Part I: Review Card** featuring a **unified Stage 1 + Stage 2 Positioning S-Curve** (`Paper Quality → P(Accept)`, showing Below Bar → steep Borderline → saturated Top-Tier Plateau against **3 Best/Award + 7 Oral/Spotlight** peers with a prior-year recency penalty) paired side-by-side with a **6-Axis Hexagonal Peer Profile**; and **Part II: Review Feedback**, supporting both English `--lang en` and Simplified Chinese `--lang zh`, alongside `.md` and `.json`):
+[This simulation](experiments/cv_v41_validation.py) pairs 27 polished, low-novelty score profiles with 9 more original profiles with weaker execution. It tests the scoring rule. Recognizing novelty in a real manuscript is a separate challenge.
 
-![P-Accept Editorial PDF Review Report Preview](figures/report_pdf_preview.png)
+[See the novelty prompt](prompts/v41_stage_b_value_system.md) · [Help us catch mistakes](#can-you-fool-p-accept)
 
-| Positioning Tier | What It Means for Your Submission |
-| :--- | :--- |
-| **Strong Accept** | Well above accepted peers **and**, when Stage 2 is scored, Stage 2 Accepted Score **> 50%** — competitive for Oral / Spotlight / Best Paper *(if Stage 2 is unavailable, disabled or failed, the Stage 1 label is kept and the report shows the Stage 2 status in place of a score)* |
-| **Accept** | Comfortably above the target venue's typical acceptance bar *(also caps Stage 1 Strong Accept drafts whose Stage 2 score is ≤ 50%)* |
-| **Borderline Accept** | Right around the cutoff — reviewer assignment and rebuttal matter heavily |
-| **Borderline Reject** | Below accepted peer median — targeted revisions recommended before submitting |
-| **Reject** | Substantially below accepted peers — major technical or empirical rework needed |
+## Quick start
 
-*Inspect real v3.0 generated PDF & Markdown reports: **[ICLR 2025 Oral (`Kinetix` — Strong Accept, 91.3% · Stage 2 Accepted Score 70% PDF)](examples/example_report_ICLR2025_Oral.pdf)** ([中文 PDF](examples/example_report_ICLR2025_Oral_zh.pdf) · [MD](examples/example_report_ICLR2025_Oral.md)) · **[NeurIPS 2026 Best Paper (`Scale-Sensitive Shattering` — Strong Accept, 95.5% · Stage 2 Accepted Score 96% PDF)](examples/example_report_Scale_Sensitive_Shattering_ICLR2027.pdf)** ([MD](examples/example_report_Scale_Sensitive_Shattering_ICLR2027.md)) · **[Language Modeling (`Context Language Models / CLM`, ICLR 2027 — Strong Accept, 86.9% · Stage 2 Accepted Score 56% PDF)](examples/example_report_CLM_ICLR2027.pdf)** ([MD](examples/example_report_CLM_ICLR2027.md)) · **[Cross-Domain Architecture (`RPU` vs. ISCA — Borderline Reject, 17.7% PDF)](examples/example_report_RPU_vs_ISCA2025.pdf)** ([MD](examples/example_report_RPU_vs_ISCA2025.md)).*
-
----
-
-## Get Started in 30 Seconds
+You'll need Python 3.10+ and access to an AI model. These commands install the v4.1 development branch on macOS or Linux.
 
 ```bash
-git clone https://github.com/mikutyan4/P-Accept.git && cd P-Accept
-uv venv && uv pip install -e ".[dev]" && source .venv/bin/activate
-# Or with pip: python -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"
+git clone --branch feat/dev4.0 https://github.com/mikutyan4/P-Accept.git
+cd P-Accept
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
 ```
 
-### 1. Use Directly with Your AI Agent *(Recommended)*
-
-Install P-Accept as a native **Agent Skill** across Codex, Claude Code, Gemini/Antigravity, and Cursor in one command—then just ask your agent to review your paper:
+### Use your AI agent
 
 ```bash
-p-accept install-skill --agent all
-# Or directly: ./scripts/install_skill.sh all
+p-accept install-skill --agent codex
 ```
 
-| AI Agent | Just Ask |
-| :--- | :--- |
-| **Codex CLI** | *"Use P-Accept to evaluate my draft paper for ICLR 2027."* |
-| **Claude Code** | *"Run a blind P-Accept review on `draft.pdf` for NeurIPS 2026."* |
-| **Gemini CLI / Antigravity** | *"Benchmark `paper.pdf` for ICML 2026 with P-Accept and list what to fix."* |
-| **Cursor** | *"Use the P-Accept workflow to evaluate my manuscript for CVPR 2026."* |
+Replace `codex` with `claude`, `gemini`, `cursor`, or `all` as needed. Open your agent in the folder containing your draft. Try this prompt.
 
-### 2. One-Command CLI or Guided Wizard
+> Use P-Accept to review `draft.pdf` for ICLR 2027. Generate a PDF report and tell me which revision would make the biggest difference.
+
+### Or run it from the terminal
 
 ```bash
-# Interactive step-by-step wizard (no flags to remember)
-p-accept wizard
-
-# Browse all 36 bundled preset conferences (55,787 verified accepted papers) or preview same-field peers first:
-p-accept presets
-p-accept search-peers --candidate ./my_draft.pdf --venue ICLR --year 2027 --top 15
-
-# Or 1-command automatic CLI (searches presets first -> fetches 10 same-field prior-year peers -> runs offline -> outputs .pdf + .md + .json!):
-p-accept evaluate --candidate ./my_draft.pdf --venue ICLR --year 2027 --out ./p_accept_report.pdf
-
-# Any other venue or custom conference (supply historical acceptance rate pi_v):
-p-accept evaluate --candidate ./my_draft.pdf --venue CHI --year 2026 --accept-rate 0.25 --out ./report.pdf
-
-# Optional: use your own local folder of accepted PDFs (for paywalled venues) or 2-model ensemble:
-p-accept evaluate --candidate ./my_draft.pdf --refs-dir ./refs_ISCA_2025 --venue ISCA --year 2026 \
-  --model codex:gpt-6.2-sol --ensemble-model codex:gpt-6.2-astra --out ./report.pdf
-
-# Re-render any existing JSON evaluation into an English or Chinese PDF anytime:
-p-accept render-pdf ./report.json --lang en --out ./report.pdf
-p-accept render-pdf ./report.json --lang zh --out ./report_zh.pdf
+p-accept evaluate --candidate ./draft.pdf --venue ICLR --year 2027 --out ./report.pdf
 ```
 
-**Recommended Evaluator Models:** **GPT 6.3 Astra**, **GPT 6.2 Sol**, **Gemini 4 Neon**, **Gemini 4 Carbon**, **Opus 5.5**, and **Fable 5.2**. Known lightweight, distilled, or `<30B` local models (`mini`, `nano`, `flash`, `haiku`, `lite`, `distill`) are blocked pre-flight and require explicit authorization via `--allow-weak-model "<reason>"`.
+Prefer a guided setup? Run `p-accept wizard`. For a Chinese PDF, add `--lang zh` to the evaluation command.
 
-By default, **`--model auto`** uses isolated host subagents when it detects Claude Code, Gemini CLI, Antigravity or Cursor. If your host hides its session markers, pass `--model host` or set `P_ACCEPT_HOST_MODEL` to the host model name. Otherwise auto tries Codex, API keys, Claude CLI and Ollama, then falls back to host subagents.
+**Before reviewing an unpublished draft**, check your model provider. Automatic selection can use a configured API and consume paid quota. Blinding happens locally, but a cloud evaluator receives manuscript content, which can include page images. You can select a provider explicitly with `--model`.
 
-An explicit `--model` (`host:*`, `codex:*`, `openai:*`, `gemini:*`, `claude:*`, `deepseek:*` or `ollama:*`) takes precedence and may use that provider's quota. **Codex CLI** evaluations ignore your personal Codex config and default to `medium` reasoning. To change the level, pass a value your model supports, such as `--codex-reasoning-effort high`.
+## What you get
 
----
+P-Accept writes a **PDF review**, a Markdown report, and a JSON result. Start with the reviewer's explanation of the biggest weakness. Use the rankings to see whether the same issue shows up across comparisons.
+
+Kinetix ranked second for novelty but closer to fifth for experiments. The [review summary](figures/v41_overview.svg) suggests testing whether the agent can handle tasks unlike those it trained on.
+
+[![Kinetix v3.0 review card showing a 91.3% acceptance estimate and peer rankings.](figures/report_pdf_preview.png)](examples/example_report_ICLR2025_Oral.pdf)
+
+*Kinetix · ICLR 2025 · v3.0 example*   [Open the full PDF](examples/example_report_ICLR2025_Oral.pdf) · [中文 PDF](examples/example_report_ICLR2025_Oral_zh.pdf)
+
+| Example from v3.0 | Target | Estimated P(Accept) | Verdict |
+|---|---|---:|---|
+| [Kinetix · PDF](examples/example_report_ICLR2025_Oral.pdf) | ICLR | 91.3% | Strong Accept |
+| [Context Language Models · PDF](examples/example_report_CLM_ICLR2027.pdf) | ICLR | 86.9% | Strong Accept |
+| [RPU · PDF](examples/example_report_RPU_vs_ISCA2025.pdf) | ISCA | 17.7% | Borderline Reject |
+
+> **Short drafts**
+>
+> When a main-text page limit is available, this branch automatically assigns **Reject (0.5%)** to PDFs more than two pages short of that limit. For an eight-page limit, five pages trigger the rule and six pass it. A `PAGE LIMIT REJECT` report contains no scientific review or novelty score.
+
+## Choose a token mode
+
+**Save is the default.** All three modes evaluate novelty, methodology, experiments, clarity, potential reasons for rejection, and overall contribution.
+
+| Mode | Papers compared with your draft | How it works |
+|---|---:|---|
+| **Save** (`save`) | 10 | One run for all six dimensions |
+| **Standard** (`standard`) | 10 | Three runs for all six dimensions, plus extra checks on the reference papers |
+| **Min** (`min`) | 6 | The same review schedule as Save, with a smaller comparison group |
+
+Ask your agent to use **Min** for a first look or add `--token-mode standard` for a more thorough check. Actual token use depends on the papers, model, and cache. Strong submissions can trigger a second comparison with award or oral papers. Add `--no-oral` to skip it.
+
+## How it works
+
+[![Match ten papers, hide identities, compare value and evidence, and produce a review.](figures/v41_workflow.svg)](prompts/README.md)
+
+1. **Find comparable papers.** P-Accept searches 55,787 paper records across 22 conferences and retrieves available PDFs. Preview the matches with `p-accept search-peers --candidate ./draft.pdf --venue ICLR --year 2027`.
+2. **Blind the review.** The program removes identifying cues, checks for remaining identifiers, and shuffles the papers. The evaluator reviews the supplied material without web search.
+3. **Rank and challenge.** Reviewers compare papers in different orders, check selected pairs in both directions, and look for evidence that supports or rules out serious objections.
+4. **Estimate acceptance.** P-Accept combines the comparisons with historical review data and the venue's acceptance rate. The report includes an uncertainty interval.
+
+### Can I use this outside AI?
+
+Yes. For example, use `--venue MICRO` for computer architecture. Run `p-accept presets` to see available conference years. For a custom venue, supply relevant accepted PDFs and the historical acceptance rate. This example uses a 25% rate.
+
+```bash
+p-accept evaluate --candidate ./draft.pdf --refs-dir ./accepted_papers \
+  --venue MyConference --year 2027 --accept-rate 0.25 --out ./report.pdf
+```
+
+The comparison papers change with the field. The novelty prompt is shared across disciplines, so check whether its reasoning fits your field.
+
+## How reliable is it?
+
+In the opening figure, the left panel shows GPT-6.2-Sol estimates for 60 ICLR papers. Each dot in the middle is one of those papers, ranked by both Sol and Astra. The right panel compares direct GPT-6.2-Sol scores with the P-Accept ensemble on the same 45 accepted architecture papers. The chart below averages the two evaluators’ estimates for the 60 ICLR papers.
+
+[![Mean estimates on 60 ICLR 2025 papers ranged from 30.4% for rejects to 33.7% for posters, 38.4% for spotlights, and 72.5% for oral papers.](figures/v41_outcomes.svg)](results/v41/v41_cv_summary.json)
+
+Oral papers stand out. Rejected papers and posters were only **3.3 percentage points** apart on average. Near the cutoff, pay particular attention to the specific concerns in the review.
+
+| v4.1 evaluation | Papers | Result |
+|---|---:|---|
+| ICLR 2023, cross-validation | 120 | ROC-AUC 0.824 |
+| ICLR 2025, held-out set, single model | 60 | ROC-AUC 0.723 |
+| Architecture, award winners vs. regular accepted papers | 45 | ROC-AUC 0.778 |
+| Initial blind test, four strong and four negative examples | 8 | All eight classified on the expected side of the acceptance threshold |
+
+ROC-AUC measures how well a system ranks two groups. A random ranking scores 0.5 and a perfect ranking scores 1.0. The architecture test compared papers that were **already accepted**. The eight-paper test is an early check. We still need more independent examples to measure how often polished but weak work slips through.
+
+In an [earlier test](results/gemini_reduced_analysis.json), GPT-6.2-Sol and Gemini 4 Neon reviewed the same 115 papers. Their acceptance estimates differed by 16.4 percentage points on average when asked directly and 10.2 points with P-Accept. This measures agreement between models.
+
+[![On the same 115 papers, the average absolute gap between two models fell from 16.4 to 10.2 percentage points.](figures/v41_agreement.svg)](RESULTS.md)
+
+[Results and confidence intervals](RESULTS.md) · [Mathematical details](PROOF.md) · [v3.0 technical report](docs/P_Accept_Technical_Report.pdf)
+
+## What counts as novelty in your field?
+
+Does a new hardware design change what fits within a power budget? Does a shorter proof remove an assumption everyone thought was necessary?
+
+Help us improve the [novelty prompt](prompts/v41_stage_b_value_system.md). [Open a public issue](https://github.com/mikutyan4/P-Accept/issues/new) with your field, a public or invented example, and the question you wish the reviewer had asked. A pair of examples that should score differently is especially useful.
+
+## Can you fool P-Accept?
+
+Did an AI-generated paper get a high score for a trivial idea? Did we miss a genuinely original contribution? We care about the quality of the idea, regardless of who wrote the paper.
+
+**Keep private material out of GitHub issues and pull requests.** Never share a manuscript you received in confidence as a reviewer.
+
+**[Upload a PDF or leave a message](https://docs.google.com/forms/d/e/1FAIpQLSdqP-5tZoQCueEXCd4qZYNE1FvcNoQRaAaaH6etKGUVtW-NAA/viewform?usp=header)**
+
+Both fields are optional. Attach one PDF (up to 100 MB), tell us what the review missed, or do both. Google requires sign-in and records your account name, email, and photo when you upload a file. Share only material you have permission to share.
+
+Only the project owner reviews submissions. We use them to improve P-Accept and delete them within 90 days. We never publish your paper or identity. We’ll ask separately before using external AI or sharing anonymized findings. For early deletion, use the same form and mention the filename and submission date.
 
 ## Contributing
 
-Contributions are welcome—especially bug fixes, new venue configurations in `configs/venues.yaml`, preset catalog updates, evaluator adapters, and calibration benchmarks. Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) for our **Issue-First Policy**, **Fork & Local Dev Workflow**, **Blinding & Copyright Hygiene**, and **Pre-PR Verification Checklist** before opening a Pull Request.
+We welcome new venues, model adapters, reproducible tests, and ways to reduce token use. See the [contributing guide](CONTRIBUTING.md), [prompt library](prompts/README.md), and [data sources](DATA_SOURCES.md).
 
----
-
-## Documentation & License
-
-| Resource | Description |
-| :--- | :--- |
-| **[Technical Report (PDF)](docs/P_Accept_Technical_Report.pdf)** | Full 16-page technical report: three-verifier Oracle analysis, theory, ablations & 3-model results |
-| [`RESULTS.md`](RESULTS.md) | Complete numerical benchmark tables & 95% confidence intervals |
-| [`main_idea.md`](main_idea.md) | Motivation & vision toward calibrated AI-for-Science verification |
-| [`DATA_SOURCES.md`](DATA_SOURCES.md) | Public OpenReview & proceedings dataset reconstruction guide |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Issue-first policy, dev workflow, blinding/copyright standards & pre-PR checklist |
-
-Released under the **MIT License** ([`LICENSE`](LICENSE)). Copyrighted paper texts are never redistributed.
+Released under the [MIT License](LICENSE).

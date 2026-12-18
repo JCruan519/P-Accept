@@ -15,7 +15,7 @@ Provides two complementary checks on evaluator discrimination:
 
 from __future__ import annotations
 
-import itertools
+from collections import Counter
 import math
 import re
 from typing import Any
@@ -48,6 +48,9 @@ _TIER_DISPLAY_NAMES: dict[int, str] = {
     2: "Oral",
     3: "Award",
 }
+
+EXACT_ORBIT_MAX: int = 25200
+DEFAULT_SANITY_ALPHA: float = 0.05
 
 # Known frontier / full-capacity models explicitly verified or recommended.
 _FRONTIER_SUBSTRINGS: tuple[str, ...] = (
@@ -362,41 +365,87 @@ def _concordance_stats(ords: list[int], scores: list[float]) -> tuple[int, int, 
     return n_pairs, concordant, tied, discordant, conc
 
 
-def _tier_permutation_pvalues(ords: list[int], scores: list[float], obs_conc: float) -> tuple[float | None, float | None]:
-    """Compute (p_upper, p_lower) under random permutation of tier labels across the scored peers."""
+def _unique_multiset_permutations(counts: list[tuple[int, int]], length: int) -> list[list[int]]:
+    """Generate all distinct permutations of a small multiset without duplicates."""
+    results: list[list[int]] = []
+    buf = [0] * length
+    rem = [[val, cnt] for val, cnt in counts]
+
+    def _backtrack(pos: int) -> None:
+        if pos == length:
+            results.append(buf.copy())
+            return
+        for item in rem:
+            if item[1] > 0:
+                item[1] -= 1
+                buf[pos] = item[0]
+                _backtrack(pos + 1)
+                item[1] += 1
+
+    _backtrack(0)
+    return results
+
+
+def _tier_permutation_pvalues(
+    ords: list[int],
+    scores: list[float],
+    obs_conc: float,
+    *,
+    n_mc: int = 2000,
+) -> tuple[float | None, float | None, bool, int]:
+    """Compute (p_upper, p_lower, exact_flag, n_evals) under exact multiset-orbit or MC randomization."""
     n = len(ords)
     if n < 3 or len(set(ords)) < 2:
-        return None, None
-    unique_ords = sorted(set(ords))
-    # Exact enumeration for small binary tier cohorts (e.g., 2 Orals + 8 Posters -> C(10,2)=45)
-    if len(unique_ords) == 2:
-        hi = unique_ords[1]
-        k_hi = sum(1 for o in ords if o == hi)
-        if math.comb(n, k_hi) <= 5000:
-            hi_concs: list[float] = []
-            lo_ord = unique_ords[0]
-            for hi_idx in itertools.combinations(range(n), k_hi):
-                hi_set = set(hi_idx)
-                perm_ords = [hi if idx in hi_set else lo_ord for idx in range(n)]
-                hi_concs.append(_concordance_stats(perm_ords, scores)[4])
-            p_up = sum(1 for c in hi_concs if c >= obs_conc - 1e-12) / len(hi_concs)
-            p_lo = sum(1 for c in hi_concs if c <= obs_conc + 1e-12) / len(hi_concs)
-            return round(p_up, 4), round(p_lo, 4)
+        return None, None, False, 0
+
+    freq = sorted(Counter(ords).items())
+    n_orbits = math.factorial(n)
+    for _, cnt in freq:
+        n_orbits //= math.factorial(cnt)
+
+    # Precompute pairwise score ordering signs for O(n^2) evaluation without float overhead.
+    pair_signs = [
+        [0 if abs(scores[i] - scores[j]) <= 1e-9 else (1 if scores[i] > scores[j] else -1) for j in range(n)]
+        for i in range(n)
+    ]
+    n_pairs = sum(1 for i in range(n) for j in range(n) if ords[i] > ords[j])
+    obs_sum2 = int(round(obs_conc * 2.0 * n_pairs))
+
+    def _conc_num2(perm: list[int]) -> int:
+        total2 = 0
+        for i in range(n):
+            pi = perm[i]
+            row_s = pair_signs[i]
+            for j in range(n):
+                if pi > perm[j]:
+                    s_ij = row_s[j]
+                    if s_ij > 0:
+                        total2 += 2
+                    elif s_ij == 0:
+                        total2 += 1
+        return total2
+
+    if n_orbits <= EXACT_ORBIT_MAX:
+        ge_cnt = le_cnt = 0
+        for perm in _unique_multiset_permutations(freq, n):
+            c2 = _conc_num2(perm)
+            if c2 >= obs_sum2:
+                ge_cnt += 1
+            if c2 <= obs_sum2:
+                le_cnt += 1
+        return ge_cnt / float(n_orbits), le_cnt / float(n_orbits), True, n_orbits
 
     rng = np.random.default_rng(42)
-    n_mc = 2000
     arr_ords = np.array(ords, dtype=int)
-    ge_cnt = 0
-    le_cnt = 0
+    ge_cnt = le_cnt = 0
     for _ in range(n_mc):
-        perm = rng.permutation(arr_ords).tolist()
-        c_val = _concordance_stats(perm, scores)[4]
-        if c_val >= obs_conc - 1e-12:
+        c2 = _conc_num2(rng.permutation(arr_ords).tolist())
+        if c2 >= obs_sum2:
             ge_cnt += 1
-        if c_val <= obs_conc + 1e-12:
+        if c2 <= obs_sum2:
             le_cnt += 1
     # Count the observed labelling as one of the permutations, so a Monte Carlo p-value is never 0.
-    return round((ge_cnt + 1) / (n_mc + 1), 4), round((le_cnt + 1) / (n_mc + 1), 4)
+    return (ge_cnt + 1) / float(n_mc + 1), (le_cnt + 1) / float(n_mc + 1), False, n_mc
 
 
 def compute_peer_alignment(
@@ -483,6 +532,8 @@ def compute_peer_alignment(
             "somers_d": None,
             "p_value_upper": None,
             "p_value_lower": None,
+            "exact_permutation": False,
+            "n_permutations_evaluated": 0,
             "expected_concordance": None,
             "noise_adjusted_ratio": None,
             "noise_benchmark_source": "unavailable",
@@ -494,7 +545,7 @@ def compute_peer_alignment(
         }
 
     somers_d = 2.0 * concordance - 1.0
-    p_upper, p_lower = _tier_permutation_pvalues(ords_list, scores_list, concordance)
+    p_upper, p_lower, exact_perm, n_eval = _tier_permutation_pvalues(ords_list, scores_list, concordance)
     exp_conc = expected_tier_concordance(
         ords_list,
         venue_accept_rate=venue_accept_rate,
@@ -535,6 +586,8 @@ def compute_peer_alignment(
         "somers_d": round(somers_d, 4),
         "p_value_upper": p_upper,
         "p_value_lower": p_lower,
+        "exact_permutation": exact_perm,
+        "n_permutations_evaluated": n_eval,
         "expected_concordance": exp_conc,
         "noise_adjusted_ratio": noise_ratio,
         "noise_benchmark_source": "venue_noise_gaussian_approx" if exp_conc is not None else "unavailable",
@@ -551,16 +604,15 @@ def evaluate_peer_sanity_check(
     *,
     model_specs: list[str] | tuple[str, ...] = (),
     strict_gate: bool = True,
-    min_pairs_warn: int = MIN_SANITY_PAIRS_WARN,
-    min_pairs_fail: int = MIN_SANITY_PAIRS_FAIL,
-    pass_threshold: float = PASS_CONCORDANCE_THRESHOLD,
-    fail_threshold: float = FAIL_CONCORDANCE_THRESHOLD,
+    alpha: float = DEFAULT_SANITY_ALPHA,
 ) -> dict[str, Any]:
-    """Evaluate runtime peer-tier sanity check status ('pass', 'warn', 'fail', 'insufficient_tiers')."""
+    """Evaluate significance-calibrated runtime peer-tier sanity check status."""
     model_infos = [classify_evaluator_model(m) for m in model_specs if m]
     n_pairs = int(alignment.get("n_pairs") or 0)
     conc = alignment.get("concordance")
-    exp_conc = alignment.get("expected_concordance")
+    somers_d = alignment.get("somers_d")
+    p_low = alignment.get("p_value_lower")
+    p_up = alignment.get("p_value_upper")
     contrast_lbl = str(alignment.get("contrast_label") or "higher-tier vs. base-tier peers")
     tied = int(alignment.get("tied_pairs") or 0)
     pair_desc = (
@@ -568,91 +620,86 @@ def evaluate_peer_sanity_check(
         if tied > 0
         else f"{alignment.get('concordant_pairs', 0)}/{n_pairs} pairs"
     )
-    p_low = alignment.get("p_value_lower")
-    p_up = alignment.get("p_value_upper")
+    perm_tag = "exact perm" if alignment.get("exact_permutation") else "MC perm"
 
-    if not alignment.get("available") or n_pairs < min_pairs_warn or conc is None:
+    if not alignment.get("available") or n_pairs == 0 or conc is None or p_low is None or p_up is None:
         return {
             "status": "insufficient_tiers",
+            "verdict": "UNIDENTIFIABLE",
             "passed": None,
             "verified": False,
             "blocked": False,
             "strict_gate": strict_gate,
+            "alpha": float(alpha),
             "model_classification": model_infos,
             "alignment": alignment,
-            "summary": (
-                f"Peer alignment unavailable ({n_pairs} contrasted pair(s) < {min_pairs_warn}); "
-                "runtime behavioral discrimination was NOT verified."
-            ),
-            "summary_zh": (
-                f"参考池层级对比不足（{n_pairs} 对 < {min_pairs_warn} 对），"
-                "未能完成运行时分辨力验证（UNVERIFIED）。"
-            ),
+            "summary": f"Peer alignment unavailable ({n_pairs} contrasted pair(s)); tier discrimination is UNIDENTIFIABLE.",
+            "summary_zh": f"参考池层级对比不足（{n_pairs} 对），无法识别层级分辨力（UNIDENTIFIABLE）。",
         }
 
     conc_f = float(conc)
-    exp_note = f" (venue-noise expectation ~{exp_conc * 100:.0f}%)" if exp_conc else ""
-    exp_note_zh = f"（会议噪声预期约 {exp_conc * 100:.0f}%）" if exp_conc else ""
+    d_f = float(somers_d)
 
-    if n_pairs >= min_pairs_fail and conc_f < fail_threshold:
-        blocked = bool(strict_gate)
-        p_note = f", perm p={p_low:.3f}" if p_low is not None else ""
+    if float(p_low) <= float(alpha):
         return {
             "status": "fail",
+            "verdict": "INVERSION_DETECTED",
             "passed": False,
             "verified": False,
-            "blocked": blocked,
+            "blocked": bool(strict_gate),
             "strict_gate": strict_gate,
+            "alpha": float(alpha),
             "model_classification": model_infos,
             "alignment": alignment,
             "summary": (
-                f"Sanity check FAILED ({contrast_lbl}): severe tier inversion at {conc_f * 100:.1f}% concordance "
-                f"({pair_desc}, Somers' D={alignment['somers_d']:+.2f}{p_note}){exp_note}."
+                f"Sanity check FAILED ({contrast_lbl}): statistically significant tier inversion at "
+                f"{conc_f * 100:.1f}% concordance ({pair_desc}, Somers' D={d_f:+.2f}, {perm_tag} p_lower={p_low:.4f})."
             ),
             "summary_zh": (
-                f"分辨力门禁未通过（{contrast_lbl}）：盲审排序出现严重层级倒挂，一致率仅 {conc_f * 100:.1f}%"
-                f"（{pair_desc}，Somers' D={alignment['somers_d']:+.2f}{p_note}）{exp_note_zh}。"
+                f"分辨力门禁未通过（{contrast_lbl}）：盲审排序出现统计显著层级倒挂，一致率 {conc_f * 100:.1f}%"
+                f"（{pair_desc}，Somers' D={d_f:+.2f}，{perm_tag} p_lower={p_low:.4f}）。"
             ),
         }
 
-    if conc_f < pass_threshold:
-        p_note = f", perm p={p_up:.3f}" if p_up is not None else ""
+    if float(p_up) <= float(alpha):
         return {
-            "status": "warn",
+            "status": "pass",
+            "verdict": "POSITIVE_ALIGNMENT",
             "passed": True,
-            "verified": False,
+            "verified": True,
             "blocked": False,
             "strict_gate": strict_gate,
+            "alpha": float(alpha),
             "model_classification": model_infos,
             "alignment": alignment,
             "summary": (
-                f"Borderline peer alignment ({contrast_lbl}): {conc_f * 100:.1f}% concordance "
-                f"({pair_desc}, Somers' D={alignment['somers_d']:+.2f}{p_note}){exp_note}; "
-                "could reflect subfield review noise or weak model discrimination."
+                f"Sanity check PASSED ({contrast_lbl}): significant positive alignment at "
+                f"{conc_f * 100:.1f}% concordance ({pair_desc}, Somers' D={d_f:+.2f}, {perm_tag} p_upper={p_up:.4f})."
             ),
             "summary_zh": (
-                f"Peer 对齐度偏低（{contrast_lbl}）：一致率 {conc_f * 100:.1f}%"
-                f"（{pair_desc}，Somers' D={alignment['somers_d']:+.2f}{p_note}）{exp_note_zh}；"
-                "可能源自审稿噪声或模型分辨力偏弱，建议必要时用强模型复核。"
+                f"分辨力门禁通过（{contrast_lbl}）：盲审排序呈显著正对齐，一致率 {conc_f * 100:.1f}%"
+                f"（{pair_desc}，Somers' D={d_f:+.2f}，{perm_tag} p_upper={p_up:.4f}）。"
             ),
         }
 
-    p_note = f", perm p={p_up:.3f}" if p_up is not None else ""
+    is_neg = d_f < 0.0
     return {
-        "status": "pass",
+        "status": "warn" if is_neg else "pass",
+        "verdict": "INCONCLUSIVE",
         "passed": True,
-        "verified": True,
+        "verified": False,
         "blocked": False,
         "strict_gate": strict_gate,
+        "alpha": float(alpha),
         "model_classification": model_infos,
         "alignment": alignment,
         "summary": (
-            f"Sanity check PASSED ({contrast_lbl}): {conc_f * 100:.1f}% concordance "
-            f"({pair_desc}, Somers' D={alignment['somers_d']:+.2f}{p_note}){exp_note}."
+            f"Peer alignment inconclusive ({contrast_lbl}): {conc_f * 100:.1f}% concordance "
+            f"({pair_desc}, Somers' D={d_f:+.2f}, {perm_tag} p_upper={p_up:.4f}, p_lower={p_low:.4f})."
         ),
         "summary_zh": (
-            f"分辨力门禁通过（{contrast_lbl}）：一致率 {conc_f * 100:.1f}%"
-            f"（{pair_desc}，Somers' D={alignment['somers_d']:+.2f}{p_note}）{exp_note_zh}。"
+            f"Peer 层级对齐未达显著（{contrast_lbl}）：一致率 {conc_f * 100:.1f}%"
+            f"（{pair_desc}，Somers' D={d_f:+.2f}，{perm_tag} p_upper={p_up:.4f}，p_lower={p_low:.4f}）。"
         ),
     }
 
@@ -662,27 +709,21 @@ def build_peer_entries_from_stage(
     peer_audits: list[Any] | None,
     rank_res: Any,
 ) -> list[dict[str, Any]]:
-    """Combine audited peer tier metadata with a single consistent Stage B blind score scale."""
+    """Combine audited peer tier metadata with a single uniform `-ref_mean_ranks_overall` score scale."""
     audits_by_id = {
         str(getattr(a, "paper_id", "")): a
         for a in (peer_audits or [])
         if getattr(a, "paper_id", None)
     }
-    thetas = getattr(rank_res, "ref_pl_thetas", None) or {}
     ranks = getattr(rank_res, "ref_mean_ranks_overall", None) or {}
     ordered = list(getattr(rank_res, "ref_ordered_keys", None) or [])
-    order_fallback = {
-        pid: float(len(ordered) - idx)
-        for idx, pid in enumerate(ordered)
-    }
+    order_fallback = {pid: float(len(ordered) - idx) for idx, pid in enumerate(ordered)}
 
-    pids: list[str] = []
-    tiers: list[str | None] = []
-    rank_vals: list[float | None] = []
+    entries_raw: list[tuple[str, str | None, float | None]] = []
     for idx, ref in enumerate(references):
         if isinstance(ref, dict):
             pid = str(ref.get("paper_id") or "")
-            raw_tier = ref.get("tier")
+            raw_tier = ref.get("tier") or (ref.get("metadata") or {}).get("tier")
             r_val = ref.get("blind_mean_rank", ranks.get(pid))
         else:
             pid = str(getattr(ref, "paper_id", "") or "")
@@ -695,35 +736,20 @@ def build_peer_entries_from_stage(
                 or (getattr(ref, "label", None) if normalize_peer_tier(getattr(ref, "label", None)) else None)
             )
             r_val = ranks.get(pid)
-        pids.append(pid)
-        tiers.append(normalize_peer_tier(raw_tier))
         try:
             rv = float(r_val) if r_val is not None else None
-            rank_vals.append(rv if (rv is not None and math.isfinite(rv)) else None)
+            rv = rv if (rv is not None and math.isfinite(rv)) else None
         except (TypeError, ValueError):
-            rank_vals.append(None)
+            rv = None
+        entries_raw.append((pid, normalize_peer_tier(raw_tier), rv))
 
-    # Pick ONE uniform finite scale across all peers in the cohort (never mix PL thetas with -ranks).
-    use_thetas = bool(pids) and all(
-        pid in thetas and isinstance(thetas[pid], (int, float)) and math.isfinite(float(thetas[pid]))
-        for pid in pids
-    )
-    use_ranks = (not use_thetas) and bool(pids) and all(rv is not None for rv in rank_vals)
-
-    entries: list[dict[str, Any]] = []
-    for pid, tier_v, rv in zip(pids, tiers, rank_vals):
-        if use_thetas:
-            score_val: float | None = float(thetas[pid])
-        elif use_ranks and rv is not None:
-            score_val = -rv
-        else:
-            score_val = order_fallback.get(pid)
-        entries.append(
-            {
-                "paper_id": pid,
-                "tier": tier_v,
-                "blind_score": score_val,
-                "blind_rank": rv,
-            }
-        )
-    return entries
+    use_ranks = bool(entries_raw) and all(rv is not None for _, _, rv in entries_raw)
+    return [
+        {
+            "paper_id": pid,
+            "tier": tier_v,
+            "blind_score": (-rv if (use_ranks and rv is not None) else order_fallback.get(pid)),
+            "blind_rank": rv,
+        }
+        for pid, tier_v, rv in entries_raw
+    ]

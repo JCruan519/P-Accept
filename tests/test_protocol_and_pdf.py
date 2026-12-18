@@ -35,6 +35,27 @@ def test_web_ui_subcommand_removed() -> None:
         parser.parse_args(["ui"])
 
 
+def test_legacy_review_routes_disabled_in_cli(tmp_path: Path, capsys) -> None:
+    from p_accept.cli import cmd_evaluate, cmd_rubric
+
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["rubric", "--candidate", "draft.pdf"])
+    assert cmd_rubric(SimpleNamespace()) == 2
+    assert "Disabled review route" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["evaluate", "--candidate", "draft.pdf", "--venue", "ICLR", "--pipeline", "v1"])
+    assert cmd_evaluate(SimpleNamespace(pipeline="v1", prompt_version="auto")) == 2
+    assert "Disabled review route" in capsys.readouterr().err
+
+    for legacy_pv in ("v3_full_veto", "v4_rubric", "v4_ruler", "v2_forensic"):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["evaluate", "--candidate", "draft.pdf", "--venue", "ICLR", "--prompt-version", legacy_pv])
+        assert cmd_evaluate(SimpleNamespace(pipeline="v2", prompt_version=legacy_pv)) == 2
+        assert "Disabled review route" in capsys.readouterr().err
+
+
 def test_validate_protocol_args_flags_every_shortcut() -> None:
     standard = SimpleNamespace(
         k=10,
@@ -46,6 +67,7 @@ def test_validate_protocol_args_flags_every_shortcut() -> None:
         no_swap_pairwise=False,
         joint_dims=False,
         no_noise_scaling=False,
+        token_mode="standard",
     )
     assert validate_protocol_args(standard) == []
 
@@ -59,9 +81,28 @@ def test_validate_protocol_args_flags_every_shortcut() -> None:
         no_swap_pairwise=True,
         joint_dims=True,
         no_noise_scaling=True,
+        token_mode="standard",
     )
     devs = validate_protocol_args(shortcuts)
     assert len(devs) == 9
+
+    save_args = SimpleNamespace(
+        k=None, permutations=None, pipeline="v2", ref_selection="topic_matched",
+        no_vision=False, no_pairwise=False, no_swap_pairwise=False,
+        joint_dims=False, no_noise_scaling=False, token_mode="save",
+    )
+    assert validate_protocol_args(save_args) == []
+    assert validate_protocol_args(SimpleNamespace(**{**save_args.__dict__, "permutations": 1})) == []
+    assert any("--permutations 0 < 1" in d for d in validate_protocol_args(SimpleNamespace(**{**save_args.__dict__, "permutations": 0})))
+    min_args = SimpleNamespace(
+        k=None, permutations=None, pipeline="v2", ref_selection="topic_matched",
+        no_vision=False, no_pairwise=False, no_swap_pairwise=False,
+        joint_dims=False, no_noise_scaling=False, token_mode="min",
+    )
+    assert validate_protocol_args(min_args) == []
+    assert validate_protocol_args(SimpleNamespace(**{**min_args.__dict__, "permutations": 1})) == []
+    min_too_small = SimpleNamespace(**{**min_args.__dict__, "k": 5})
+    assert any("--k 5 < 6" in d for d in validate_protocol_args(min_too_small))
 
 
 def test_cli_blocks_nonstandard_flags_without_permission(tmp_path, capsys) -> None:

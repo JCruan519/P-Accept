@@ -20,6 +20,7 @@ from setuptools.command.build_py import build_py
 BUNDLED_TREES = (
     Path("configs"),
     Path("data") / "presets",
+    Path("prompts"),
     Path(".agents") / "skills" / "p-accept",
 )
 
