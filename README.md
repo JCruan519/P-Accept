@@ -102,7 +102,7 @@ Kinetix ranked second for novelty but closer to fifth for experiments. The [revi
 
 | Mode | Papers compared with your draft | How it works |
 |---|---:|---|
-| **Save** (`save`) | 10 | Three runs for the four core dimensions, one each for clarity and potential reasons for rejection |
+| **Save** (`save`) | 10 | One run for all six dimensions |
 | **Standard** (`standard`) | 10 | Three runs for all six dimensions, plus extra checks on the reference papers |
 | **Min** (`min`) | 6 | The same review schedule as Save, with a smaller comparison group |
 

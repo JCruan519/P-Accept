@@ -67,6 +67,7 @@ def test_validate_protocol_args_flags_every_shortcut() -> None:
         no_swap_pairwise=False,
         joint_dims=False,
         no_noise_scaling=False,
+        token_mode="standard",
     )
     assert validate_protocol_args(standard) == []
 
@@ -80,22 +81,26 @@ def test_validate_protocol_args_flags_every_shortcut() -> None:
         no_swap_pairwise=True,
         joint_dims=True,
         no_noise_scaling=True,
+        token_mode="standard",
     )
     devs = validate_protocol_args(shortcuts)
     assert len(devs) == 9
 
     save_args = SimpleNamespace(
-        k=None, permutations=3, pipeline="v2", ref_selection="topic_matched",
+        k=None, permutations=None, pipeline="v2", ref_selection="topic_matched",
         no_vision=False, no_pairwise=False, no_swap_pairwise=False,
         joint_dims=False, no_noise_scaling=False, token_mode="save",
     )
     assert validate_protocol_args(save_args) == []
+    assert validate_protocol_args(SimpleNamespace(**{**save_args.__dict__, "permutations": 1})) == []
+    assert any("--permutations 0 < 1" in d for d in validate_protocol_args(SimpleNamespace(**{**save_args.__dict__, "permutations": 0})))
     min_args = SimpleNamespace(
-        k=None, permutations=3, pipeline="v2", ref_selection="topic_matched",
+        k=None, permutations=None, pipeline="v2", ref_selection="topic_matched",
         no_vision=False, no_pairwise=False, no_swap_pairwise=False,
         joint_dims=False, no_noise_scaling=False, token_mode="min",
     )
     assert validate_protocol_args(min_args) == []
+    assert validate_protocol_args(SimpleNamespace(**{**min_args.__dict__, "permutations": 1})) == []
     min_too_small = SimpleNamespace(**{**min_args.__dict__, "k": 5})
     assert any("--k 5 < 6" in d for d in validate_protocol_args(min_too_small))
 

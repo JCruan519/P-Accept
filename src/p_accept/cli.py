@@ -103,14 +103,17 @@ from p_accept.ranking import (
 )
 from p_accept.protocol import (
     DEFAULT_TOKEN_MODE,
+    LOW_TOKEN_MODE_PERMUTATIONS,
     MIN_MODE_K,
     MIN_PEER_PAGES,
     PoolAuditResult,
     STANDARD_MIN_K,
+    STANDARD_MIN_PERMUTATIONS,
     TOKEN_MODES,
     audit_reference_pool,
     build_protocol_receipt,
     default_k_for_token_mode,
+    default_permutations_for_token_mode,
     format_protocol_block_error,
     normalize_token_mode,
     validate_protocol_args,
@@ -617,7 +620,7 @@ def _run_blind_cohort_pipeline(
     is_v41 = prompt_ver == V41_PROMPT_VERSION
     norm_token_mode = normalize_token_mode(token_mode)
     is_low_token_mode = norm_token_mode in ("save", "min")
-    dim_perm_limits = dict(V41_SAVE_DIM_PERMS) if (is_v41 and use_indep and is_low_token_mode) else None
+    dim_perm_limits = dict(V41_SAVE_DIM_PERMS) if (is_v41 and use_indep and is_low_token_mode and permutations > 1) else None
     use_diag_triangle = bool(is_v41 and norm_token_mode == "standard")
     c1_c2_cand_only = bool(is_v41 and is_low_token_mode)
     eff_max_chars, eff_max_montages = compute_equalized_cohort_budget(
@@ -825,6 +828,15 @@ def _run_blind_cohort_pipeline(
     return primary_dossier, ensemble_rank, per_model_results, pairwise_res
 
 
+def _resolve_permutations(args: Any, token_mode: str | None = None) -> int:
+    """Resolve effective blind permutation count M from CLI args and token_mode."""
+    mode = normalize_token_mode(
+        getattr(args, "token_mode", DEFAULT_TOKEN_MODE) if token_mode is None else token_mode
+    )
+    raw_m = getattr(args, "permutations", None)
+    return int(raw_m) if raw_m is not None else default_permutations_for_token_mode(mode)
+
+
 def _run_stage2_oral_cohort(
     *,
     args: argparse.Namespace,
@@ -860,6 +872,7 @@ def _run_stage2_oral_cohort(
     raw_oral_k = getattr(args, "oral_k", None)
     token_mode = normalize_token_mode(getattr(args, "token_mode", DEFAULT_TOKEN_MODE))
     default_oral_k = default_k_for_token_mode(token_mode, standard_k=ORAL_K)
+    eff_permutations = _resolve_permutations(args, token_mode)
     oral_k = max(3, int(raw_oral_k) if (raw_oral_k is not None and int(raw_oral_k) > 0) else default_oral_k)
     award_quota = max(0, int(getattr(args, "oral_awards", AWARD_QUOTA) if getattr(args, "oral_awards", None) is not None else AWARD_QUOTA))
     explicit = getattr(args, "oral_refs_dir", None)
@@ -922,7 +935,7 @@ def _run_stage2_oral_cohort(
             use_indep=use_indep,
             use_pairwise=use_pairwise,
             use_bidir=use_bidir,
-            permutations=int(args.permutations),
+            permutations=eff_permutations,
             seed=int(args.seed) + 1000,
             workers=workers,
             ckpt=ckpt,
@@ -1139,7 +1152,7 @@ def _score_stage_d(
             borda_mean,
             target_prior=pi_v,
             perm_std=borda_perm_std,
-            n_permutations=int(args.permutations),
+            n_permutations=_resolve_permutations(args),
             protocol_offset=proto_offset,
         )
         return cal_pred, 0.0
@@ -1315,6 +1328,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     raw_k = getattr(args, "k", None)
     min_k_req = default_k_for_token_mode(token_mode)
     eff_k = int(raw_k) if raw_k is not None else min_k_req
+    eff_permutations = _resolve_permutations(args, token_mode)
 
     cand_path = Path(args.candidate)
     cand = _load_candidate(cand_path)
@@ -1522,7 +1536,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             use_indep=use_indep,
             use_pairwise=use_pairwise,
             use_bidir=use_bidir,
-            permutations=args.permutations,
+            permutations=eff_permutations,
             seed=args.seed,
             workers=workers,
             ckpt=ckpt,
@@ -1601,7 +1615,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         override_reason=override_reason or None,
         weak_model_override_reason=weak_override_reason or None,
         k_refs=len(refs),
-        permutations=int(args.permutations),
+        permutations=eff_permutations,
         pipeline="v2.5" if pairwise_res is not None else "v2",
         ref_selection=ref_selection,
         ref_source="auto_openalex_arxiv" if auto_fetched else f"local:{refs_dir.name}",
@@ -1994,7 +2008,7 @@ def cmd_wizard(args: argparse.Namespace) -> int:
         accept_rate=None,
         k=10,
         token_mode=DEFAULT_TOKEN_MODE,
-        permutations=3,
+        permutations=None,
         model=model,
         codex_reasoning_effort=None,
         subagent_dir=None,
@@ -2129,9 +2143,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--token-mode",
         choices=list(TOKEN_MODES),
         default=DEFAULT_TOKEN_MODE,
-        help="Token budget mode: save (default; 3-perm core 4-dim + 1-perm clarity/veto, candidate-only C1/C2, no triangle, K=10), standard (full 6-dim M=3, 4-paper C1/C2, triangle, K=10), or min (save + K=6)",
+        help=(
+            f"Token budget mode: save (default; 6-dim M={LOW_TOKEN_MODE_PERMUTATIONS}, candidate-only C1/C2, no triangle, K={STANDARD_MIN_K}), "
+            f"standard (full 6-dim M={STANDARD_MIN_PERMUTATIONS}, 4-paper C1/C2, triangle, K={STANDARD_MIN_K}), or min (save + K={MIN_MODE_K})"
+        ),
     )
-    p_eval.add_argument("--permutations", type=int, default=3, help="Number of blind permutations M (default: 3)")
+    p_eval.add_argument(
+        "--permutations",
+        type=int,
+        default=None,
+        help=(
+            f"Number of blind permutations M (default: {LOW_TOKEN_MODE_PERMUTATIONS} under --token-mode save/min, "
+            f"or {STANDARD_MIN_PERMUTATIONS} under --token-mode standard)"
+        ),
+    )
     p_eval.add_argument(
         "--model",
         default="auto",

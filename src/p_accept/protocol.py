@@ -22,6 +22,7 @@ from p_accept.blind import RawPaper
 STANDARD_MIN_K = 10
 MIN_MODE_K = 6
 STANDARD_MIN_PERMUTATIONS = 3
+LOW_TOKEN_MODE_PERMUTATIONS = 1
 TOKEN_MODES: tuple[str, ...] = ("standard", "save", "min")
 DEFAULT_TOKEN_MODE: str = "save"
 STANDARD_PIPELINE = "v2"
@@ -51,6 +52,17 @@ def normalize_token_mode(token_mode: str | None) -> str:
 def default_k_for_token_mode(token_mode: str | None, *, standard_k: int = STANDARD_MIN_K) -> int:
     """Return default reference count K / Stage 2 oral_k for the given token_mode."""
     return MIN_MODE_K if normalize_token_mode(token_mode) == "min" else standard_k
+
+
+def default_permutations_for_token_mode(
+    token_mode: str | None, *, standard_m: int = STANDARD_MIN_PERMUTATIONS
+) -> int:
+    """Return default / minimum permutation count M for the given token_mode."""
+    return (
+        LOW_TOKEN_MODE_PERMUTATIONS
+        if normalize_token_mode(token_mode) in ("save", "min")
+        else standard_m
+    )
 
 
 def format_peer_provenance(counts: dict[str, int], *, lang: str = "en") -> str:
@@ -112,10 +124,13 @@ def validate_protocol_args(args: Any) -> list[str]:
         deviations.append(
             f"--k {k_val} < {min_k_req} ({'min mode' if token_mode == 'min' else 'Standard Protocol'} requires at least {min_k_req} prior-year accepted peers)"
         )
-    m_val = int(getattr(args, "permutations", STANDARD_MIN_PERMUTATIONS))
-    if m_val < STANDARD_MIN_PERMUTATIONS:
+    raw_m = getattr(args, "permutations", None)
+    min_m_req = default_permutations_for_token_mode(token_mode)
+    m_val = int(raw_m) if raw_m is not None else min_m_req
+    if m_val < min_m_req:
+        mode_label = f"{token_mode} mode" if token_mode in ("save", "min") else "Standard Protocol"
         deviations.append(
-            f"--permutations {m_val} < {STANDARD_MIN_PERMUTATIONS} (Standard Protocol requires at least {STANDARD_MIN_PERMUTATIONS} blind permutations)"
+            f"--permutations {m_val} < {min_m_req} ({mode_label} requires at least {min_m_req} blind permutations)"
         )
     pipeline = str(getattr(args, "pipeline", STANDARD_PIPELINE))
     if pipeline != STANDARD_PIPELINE:
