@@ -15,6 +15,12 @@ OUT = ROOT / "figures"
 INK, MUTED, GRID = "#112d47", "#425f75", "#d5e1ea"
 TEAL, BLUE, RUST = "#007966", "#2859b0", "#ae4920"
 
+TIERS = [
+    ("withdrawn", "Withdrawn", "撤稿"), ("desk_rejected", "Desk reject", "初审拒稿"),
+    ("reject", "Reject", "拒稿"), ("poster", "Poster", "海报"),
+    ("spotlight", "Spotlight", "亮点报告"), ("oral", "Oral", "口头报告"),
+]
+
 
 def text(x, y, label, size=21, color=INK, weight=400, anchor="start"):
     return (
@@ -44,6 +50,90 @@ def graphic(name, zh, height, title, parts, *, background="#f5f9fc"):
         "</g></svg>",
     ]
     (OUT / f"v41_{name}{suffix}.svg").write_text("\n".join(svg) + "\n", encoding="utf-8")
+
+
+def benchmarks(zh, engine, baseline):
+    """Compare decisions, evaluator rankings and transfer to architecture."""
+    test = engine["iclr2025_clean"]
+    scores = test["sol_oracle"]
+    pairs = test["rank_pairs_1shot"]
+    n = scores["n"]
+    assert len(pairs["sol"]) == len(pairs["astra"]) == n
+    winners, regular = baseline["n_best"], baseline["n_regular"]
+    arch_n = winners + regular
+    arch = engine["architecture_zero_shot"][f"all_N{arch_n}"]["roc_auc"]
+    direct = baseline["gpt_same_subset_naive_score"]["auroc"]
+    rho = test["inter_model_1shot"]["spearman"]
+    violet = "#6545b8"
+    title = "P-Accept v4.1   /   基准测试" if zh else "P-Accept v4.1   /   Benchmarks"
+    scale = "AUC   0.5 随机排序   ·   1.0 完美排序" if zh else "AUC   0.5 random   ·   1.0 perfect"
+    parts = [
+        '<path d="M0 68V18Q0 0 18 0H1062Q1080 0 1080 18V68Z" fill="#102b48"/>',
+        text(26, 46, title, 32, "white", 800),
+        text(1052, 43, scale, 21, "#dcebf9", 600, "end"),
+    ]
+
+    def panel(x, width, color, heading, score, metric, caption):
+        parts.extend([
+            box(x, 84, width, 390, "white", 14),
+            text(x + 21, 125, heading, 26, INK, 800),
+            text(x + 19, 186, f"{score:.3f}", 56, color, 800),
+            text(x + 176, 183, metric, 19 if len(metric) > 5 else 22, color, 700),
+            text(x + 21, 222, caption, 19, MUTED, 500),
+            box(x + 21, 239, width - 42, 1, GRID),
+        ])
+
+    panel(16, 391, BLUE, "ICLR 2025 录用预测" if zh else "ICLR 2025 decisions",
+          scores["roc_auc"], "AUC",
+          f"{n} 篇独立测试论文 · 平均预测录用概率" if zh else f"{n} held-out papers · Mean P(Accept)")
+    for i, (key, label, cn) in enumerate(TIERS):
+        y = 267 + i * 35
+        mean = test["tier_means_sol_oracle"][key]
+        parts += [
+            text(37, y + 7, cn if zh else label, 19, INK, 600),
+            box(149, y - 8, 164, 16, "#eaf0f7", 4),
+            box(149, y - 8, mean * 164, 16, BLUE if i >= 3 else "#8aa2bb", 4),
+            text(387, y + 7, f"{mean:.1%}", 20, INK, 700, "end"),
+        ]
+
+    panel(421, 303, TEAL, "模型排名一致性" if zh else "Model agreement",
+          rho, "Spearman ρ", f"同一批 {n} 篇论文 · 两个模型" if zh else f"Two models · Same {n} papers")
+    # Rank 1 is best. A point on the diagonal means both evaluators gave the same rank.
+    for j in range(5):
+        parts.append(box(503 + j * 42, 257, 1, 168, GRID))
+        parts.append(box(503, 257 + j * 42, 168, 1, GRID))
+    parts += [
+        '<path d="M503 425L671 257" stroke="#629c97" stroke-dasharray="6 5" stroke-width="2"/>',
+        '<g transform="translate(460 341) rotate(-90)">',
+        text(0, 0, "Astra 排名" if zh else "Astra rank", 19, MUTED, 600, "middle"),
+        "</g>",
+        text(492, 265, n, 16, MUTED, 500, "end"),
+        text(492, 429, 1, 16, MUTED, 500, "end"),
+        text(504, 450, 1, 16, MUTED, 500, "middle"),
+        text(671, 450, n, 16, MUTED, 500, "middle"),
+        text(587, 455, "Sol 排名" if zh else "Sol rank", 19, MUTED, 600, "middle"),
+    ]
+    for sol, astra in zip(pairs["sol"], pairs["astra"], strict=True):
+        x = 503 + 168 * (sol - 1) / (n - 1)
+        y = 425 - 168 * (astra - 1) / (n - 1)
+        parts.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4.6" fill="{TEAL}" '
+                     'fill-opacity=".76" stroke="white" stroke-width=".75"/>')
+
+    panel(738, 326, violet, "计算机体系结构" if zh else "Computer architecture",
+          arch, "AUC",
+          f"{winners} 篇获奖 · {regular} 篇普通录用论文" if zh else f"{winners} winners · {regular} other papers")
+    parts.append(box(762, 422, 276, 2, GRID))
+    for x, value, color, label in [
+        (833, direct, "#617991", "GPT 直接打分" if zh else "Direct GPT"),
+        (968, arch, violet, "P-Accept"),
+    ]:
+        h = value * 174
+        parts += [
+            box(x - 39, 422 - h, 78, h, color, 5),
+            text(x, 411 - h, f"{value:.3f}", 24, color, 800, "middle"),
+            text(x, 453, label, 19, INK, 700, "middle"),
+        ]
+    graphic("benchmarks", zh, 490, title, parts, background="#e9eff6")
 
 
 def overview(zh, report):
@@ -179,11 +269,6 @@ def outcomes(zh, engine):
     means = test["tier_means_ens_oracle"]
     n = test["ens_oracle"]["n"]
     title = f"ICLR 2025 · {n} 篇论文的平均录用概率估计" if zh else f"ICLR 2025  /  Estimated acceptance by outcome"
-    groups = [
-        ("withdrawn", "Withdrawn", "撤稿"), ("desk_rejected", "Desk reject", "初审拒稿"),
-        ("reject", "Reject", "拒稿"), ("poster", "Poster", "海报"),
-        ("spotlight", "Spotlight", "亮点报告"), ("oral", "Oral", "口头报告"),
-    ]
     parts = [
         text(42, 49, title, 31, INK, 800),
         text(42, 86, "按会议实际决定分组 · v4.1 双模型平均预测值" if zh else
@@ -195,7 +280,7 @@ def outcomes(zh, engine):
             text(90, y + 7, f"{pct}%", 18, MUTED, 500, "end"),
             box(108, y, 930, 1.5, GRID),
         ]
-    for i, (key, en, cn) in enumerate(groups):
+    for i, (key, en, cn) in enumerate(TIERS):
         x = 186 + 155 * i
         value = means[key]
         h = 215 * value
@@ -257,11 +342,12 @@ def workflow(zh):
 
 if __name__ == "__main__":
     engines = json.loads((ROOT / "results/v41/v41_cv_summary.json").read_text(encoding="utf-8"))["engines"]
-    previous = json.loads((ROOT / "results/gemini_reduced_analysis.json").read_text(encoding="utf-8"))["exp2"]
+    previous = json.loads((ROOT / "results/gemini_reduced_analysis.json").read_text(encoding="utf-8"))
     example = json.loads((ROOT / "examples/example_report_ICLR2025_Oral.json").read_text(encoding="utf-8"))
     for zh in (False, True):
+        benchmarks(zh, engines["v4_1"], previous["exp4"])
         overview(zh, example)
-        agreement(zh, previous)
+        agreement(zh, previous["exp2"])
         workflow(zh)
         novelty(zh, engines)
         outcomes(zh, engines["v4_1"])

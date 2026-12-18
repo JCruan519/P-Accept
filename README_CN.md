@@ -15,13 +15,11 @@
 
 </div>
 
-[![Kinetix 与 10 篇 ICLR 录用论文一起盲评，3 次均排第 2，估计录用概率为 91.3%。建议用不同结构的任务检验泛化能力。](figures/v41_overview_zh.svg)](examples/example_report_ICLR2025_Oral_zh.pdf)
+[![P-Accept v4.1 基准测试。ICLR 2025 录用预测 AUC 为 0.723，两个模型的排名相关系数为 0.937。体系结构获奖论文识别 AUC 为 0.778，GPT 直接打分为 0.529。](figures/v41_benchmarks_zh.svg)](RESULTS.md)
 
 **AI 给你的论文打了 7 分。那去年中稿的论文能得几分？**
 
 P-Accept 默认从目标会议上一年录用的论文中找出十篇相关工作，隐去身份信息，再把你的稿件混入其中，打乱顺序进行盲评。
-
-上图中的 Kinetix 在创新性上排第 2，实验排名则接近第 5。[完整评审报告](examples/example_report_ICLR2025_Oral_zh.pdf)指出，模型在熟悉的任务上表现不错，但面对结构不同的新任务，还能做得一样好吗？
 
 ## v4.1 有什么新变化？
 
@@ -82,6 +80,8 @@ p-accept evaluate --candidate ./draft.pdf --venue ICLR --year 2027 --lang zh --o
 
 P-Accept 会生成 **PDF 评审报告**、Markdown 报告和 JSON 结果。建议先看审稿人认为最关键的问题，再对照各项排名，判断这个问题是否在多次比较中反复出现。
 
+Kinetix 在创新性上排第 2，实验排名则接近第 5。[评审速览](figures/v41_overview_zh.svg)指出，模型在熟悉的任务上表现不错，但面对结构不同的新任务，还能做得一样好吗？
+
 [![Kinetix 的 v3.0 中文评审报告首页，估计录用概率为 91.3%，含各维度排名。](figures/report_pdf_preview_zh.png)](examples/example_report_ICLR2025_Oral_zh.pdf)
 
 *Kinetix · ICLR 2025 · v3.0 报告示例*　[查看完整中文 PDF](examples/example_report_ICLR2025_Oral_zh.pdf) · [英文 PDF](examples/example_report_ICLR2025_Oral.pdf)
@@ -127,6 +127,8 @@ p-accept evaluate --candidate ./draft.pdf --refs-dir ./accepted_papers \
 参评论文会随领域变化。目前各领域共用一套创新性评估提示词，请结合所在领域的实际标准判断评审意见是否合理。
 
 ## 结果有多可靠？
+
+首页基准测试图的左侧是 GPT-6.2-Sol 对 60 篇 ICLR 论文的预测。中图每个点代表其中一篇论文，越接近虚线，Sol 和 Astra 给出的排名就越接近。右图比较了直接用 GPT-6.2-Sol 打分与 P-Accept 双模型评估在同一组 45 篇体系结构录用论文上的表现。下图展示两个模型对 60 篇 ICLR 论文的平均预测。
 
 [![在 60 篇 ICLR 2025 论文中，拒稿、海报、亮点报告和口头报告组的平均录用概率估计分别为 30.4%、33.7%、38.4% 和 72.5%。](figures/v41_outcomes_zh.svg)](results/v41/v41_cv_summary.json)
 

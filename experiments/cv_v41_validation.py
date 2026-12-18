@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 from scipy.special import expit, logit
-from scipy.stats import mannwhitneyu, spearmanr
+from scipy.stats import mannwhitneyu, rankdata, spearmanr
 from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 
@@ -229,6 +229,16 @@ def _score_engine_oof_and_transfer(mode: str) -> dict[str, Any]:
         },
         "tier_means_ens_oracle": _tier_means(clean_sol, p25_ens_or),
     }
+
+    if mode == "v4_1":
+        # Anonymous chart data from the same held-out predictions as the reported metrics.
+        if [r["paper_id"] for r in clean_sol] != [r["paper_id"] for r in clean_ast]:
+            raise ValueError("The two ICLR 2025 paper lists must be aligned")
+        iclr25["tier_means_sol_oracle"] = _tier_means(clean_sol, p25_sol_or)
+        iclr25["rank_pairs_1shot"] = {
+            "sol": rankdata(-p25_sol_1s).tolist(),
+            "astra": rankdata(-p25_ast_1s).tolist(),
+        }
 
     # 3. Zero-shot Architecture Award benchmark (N=45, post_cutoff_2026)
     arch_rows_f = [feat_fn(arch_ens[r["paper_id"]]["features_v25_ens"]) for r in arch_sol]

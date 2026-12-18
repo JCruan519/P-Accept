@@ -15,13 +15,11 @@
 
 </div>
 
-[![Kinetix ranked second in all three blind comparisons with ten accepted ICLR papers. The estimate was 91.3%. The review recommended testing unfamiliar task structures.](figures/v41_overview.svg)](examples/example_report_ICLR2025_Oral.pdf)
+[![P-Accept v4.1 benchmarks. ICLR 2025 acceptance AUC 0.723, rank correlation 0.937 between evaluators, and architecture award AUC 0.778 compared with 0.529 for direct GPT scoring.](figures/v41_benchmarks.svg)](RESULTS.md)
 
 **An AI reviewer gives your paper 7/10. How would it score the papers that got in?**
 
 By default, P-Accept finds ten related papers accepted at your target conference the year before, removes identifying details, and shuffles your draft in with them.
-
-Kinetix ranked second for novelty but closer to fifth for experiments. The [full review](examples/example_report_ICLR2025_Oral.pdf) explains why the results on familiar tasks leave a key question about generalization open.
 
 ## What's new in v4.1?
 
@@ -82,6 +80,8 @@ Prefer a guided setup? Run `p-accept wizard`. For a Chinese PDF, add `--lang zh`
 
 P-Accept writes a **PDF review**, a Markdown report, and a JSON result. Start with the reviewer's explanation of the biggest weakness. Use the rankings to see whether the same issue shows up across comparisons.
 
+Kinetix ranked second for novelty but closer to fifth for experiments. The [review summary](figures/v41_overview.svg) suggests testing whether the agent can handle tasks unlike those it trained on.
+
 [![Kinetix v3.0 review card showing a 91.3% acceptance estimate and peer rankings.](figures/report_pdf_preview.png)](examples/example_report_ICLR2025_Oral.pdf)
 
 *Kinetix · ICLR 2025 · v3.0 example*   [Open the full PDF](examples/example_report_ICLR2025_Oral.pdf) · [中文 PDF](examples/example_report_ICLR2025_Oral_zh.pdf)
@@ -129,6 +129,8 @@ p-accept evaluate --candidate ./draft.pdf --refs-dir ./accepted_papers \
 The comparison papers change with the field. The novelty prompt is shared across disciplines, so check whether its reasoning fits your field.
 
 ## How reliable is it?
+
+In the opening figure, the left panel shows GPT-6.2-Sol estimates for 60 ICLR papers. Each dot in the middle is one of those papers, ranked by both Sol and Astra. The right panel compares direct GPT-6.2-Sol scores with the P-Accept ensemble on the same 45 accepted architecture papers. The chart below averages the two evaluators’ estimates for the 60 ICLR papers.
 
 [![Mean estimates on 60 ICLR 2025 papers ranged from 30.4% for rejects to 33.7% for posters, 38.4% for spotlights, and 72.5% for oral papers.](figures/v41_outcomes.svg)](results/v41/v41_cv_summary.json)
 
