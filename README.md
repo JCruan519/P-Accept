@@ -15,15 +15,13 @@
 
 </div>
 
----
+[![Kinetix ranked second in all three blind comparisons with ten accepted ICLR papers. The estimate was 91.3%. The review recommended testing unfamiliar task structures.](figures/v41_overview.svg)](examples/example_report_ICLR2025_Oral.pdf)
 
-Ever asked an AI reviewer whether your paper could get into ICLR? A **7/10** sounds promising. How would the same reviewer score ten papers that actually got in?
+**An AI reviewer gives your paper 7/10. How would it score the papers that got in?**
 
-P-Accept runs that comparison. By default, it finds ten related papers from the previous year, removes identifying details, and shuffles your draft in with them. You can see where your work stands, which claims need stronger evidence, and what to fix before submission.
+By default, P-Accept finds ten related papers accepted at your target conference the year before, removes identifying details, and shuffles your draft in with them.
 
-[![On the same 115 papers, the average absolute gap between two models fell from 16.4 to 10.2 percentage points.](figures/v41_agreement.svg)](RESULTS.md)
-
-In this [earlier test](results/gemini_reduced_analysis.json), GPT-6.2-Sol and Gemini 4 Neon gave closer estimates for the same papers. Agreement measures consistency. To check accuracy, [compare with real decisions](#how-reliable-is-it).
+Kinetix ranked second for novelty but closer to fifth for experiments. The [full review](examples/example_report_ICLR2025_Oral.pdf) explains why the results on familiar tasks leave a key question about generalization open.
 
 ## What's new in v4.1?
 
@@ -144,6 +142,10 @@ Oral papers stand out. Rejected papers and posters were only **3.3 percentage po
 | Initial blind test, four strong and four negative examples | 8 | All eight classified on the expected side of the acceptance threshold |
 
 ROC-AUC measures how well a system ranks two groups. A random ranking scores 0.5 and a perfect ranking scores 1.0. The architecture test compared papers that were **already accepted**. The eight-paper test is an early check. We still need more independent examples to measure how often polished but weak work slips through.
+
+In an [earlier test](results/gemini_reduced_analysis.json), GPT-6.2-Sol and Gemini 4 Neon reviewed the same 115 papers. Their acceptance estimates differed by 16.4 percentage points on average when asked directly and 10.2 points with P-Accept. This measures agreement between models.
+
+[![On the same 115 papers, the average absolute gap between two models fell from 16.4 to 10.2 percentage points.](figures/v41_agreement.svg)](RESULTS.md)
 
 [Results and confidence intervals](RESULTS.md) · [Mathematical details](PROOF.md) · [v3.0 technical report](docs/P_Accept_Technical_Report.pdf)
 

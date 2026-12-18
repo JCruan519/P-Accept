@@ -1,4 +1,4 @@
-"""Rebuild English and Chinese README figures from the checked-in v4.1 benchmark.
+"""Rebuild English and Chinese README figures from the benchmark data and a public report.
 
 Run python experiments/build_v41_readme.py from any directory. Only the PDF
 preview needs an external program (Poppler's pdftoppm).
@@ -30,7 +30,7 @@ def box(x, y, width, height, color, radius=0):
     )
 
 
-def graphic(name, zh, height, title, parts):
+def graphic(name, zh, height, title, parts, *, background="#f5f9fc"):
     suffix = "_zh" if zh else ""
     lang = "zh-CN" if zh else "en"
     family = "Lato, Arial, Noto Sans CJK SC, Microsoft YaHei, sans-serif"
@@ -39,11 +39,75 @@ def graphic(name, zh, height, title, parts):
         f'width="1080" height="{height}" viewBox="0 0 1080 {height}" role="img">',
         f"<title>{escape(title)}</title>",
         f'<g font-family="{family}">',
-        box(0, 0, 1080, height, "#f5f9fc", 18),
+        box(0, 0, 1080, height, background, 18),
         *parts,
         "</g></svg>",
     ]
     (OUT / f"v41_{name}{suffix}.svg").write_text("\n".join(svg) + "\n", encoding="utf-8")
+
+
+def overview(zh, report):
+    """Illustrate the three blind rankings in the public Kinetix example."""
+    ranking = report["ranking"]
+    estimate = report["calibration"]
+    peers = ranking["k_refs"]
+    runs = ranking["n_permutations"]
+    rank = round(ranking["dim_mean_ranks"]["overall"])
+    # Highlight a single position only because the rank was identical in every run.
+    assert report["candidate_title"].upper().startswith("KINETIX")
+    assert len(ranking["per_perm_overall_pct"]) == runs
+    assert all(round(1 + peers * (1 - p), 6) == rank for p in ranking["per_perm_overall_pct"])
+
+    mint, muted = "#64eed0", "#c5d8e8"
+    venue = f"{report['venue']} {report['year']}"
+    label = "v3.0 评审示例" if zh else "v3.0 example"
+    title = f"1 篇稿件和 {peers} 篇录用论文" if zh else f"1 draft + {peers} accepted papers"
+    result = (f"共 {peers+1} 篇，{runs} 轮盲评均排第 {rank} 名" if zh else
+              f"Ranked #{rank} of {peers+1} in all {runs} blind rankings")
+    verdict = estimate["positioning"]["label_zh" if zh else "short_label"]
+    interval = f"{estimate['ci_low']:.1%}–{estimate['ci_high']:.1%}"
+    level = f"{estimate['ci_level']:.0%}"
+    parts = [
+        text(40, 51, f"Kinetix   /   {venue}   /   {label}", 24, muted, 600),
+        text(39, 105, title, 40, "white", 800),
+    ]
+    # One paper per position. A pointer also marks the selected paper in grayscale.
+    for i in range(peers + 1):
+        selected = i + 1 == rank
+        x = 40 + 55 * i
+        paper = mint if selected else "#e4eef7"
+        rule = "#0f7365" if selected else "#96b1ca"
+        parts += [
+            f'<g transform="translate({x} {140 if selected else 157})">',
+            f'<path d="M4 0H29L43 14V58Q43 62 39 62H4Q0 62 0 58V4Q0 0 4 0Z" fill="{paper}"/>',
+            f'<path d="M29 0V14H43Z" fill="{rule}"/>',
+            box(6, 11, 18, 5, INK, 1),
+            box(6, 25, 31, 3, rule, 1),
+            box(6, 32, 26, 3, rule, 1),
+            box(6, 39, 30, 3, rule, 1),
+            box(6, 46, 19, 3, rule, 1),
+            "</g>",
+        ]
+        if selected:
+            parts.append(f'<path d="M{x+13} 211h17l-8.5 9Z" fill="{mint}"/>')
+        parts.append(text(x + 21.5, 250, i + 1, 23, mint if selected else muted,
+                          800 if selected else 400, "middle"))
+    parts += [
+        text(40, 304, result, 30, mint, 800),
+        box(674, 24, 378, 294, "#f6faff", 16),
+        text(863, 69, "估计录用概率" if zh else "Acceptance estimate", 25, INK, 700, "middle"),
+        text(863, 155, f"{estimate['p_accept']:.1%}", 83, INK, 800, "middle"),
+        text(863, 199, verdict, 30, TEAL, 800, "middle"),
+        box(708, 225, 310, 1.5, GRID),
+        text(863, 259, f"{level} 置信区间" if zh else f"{level} interval", 22, MUTED, 500, "middle"),
+        text(863, 291, interval, 25, INK, 700, "middle"),
+        '<path d="M0 342H1080V400Q1080 421 1059 421H21Q0 421 0 400Z" fill="#d9f7ef"/>',
+        text(40, 391, "修改建议" if zh else "Next test", 25, "#076554", 800),
+        box(177, 365, 2, 34, "#83c4b7"),
+        text(207, 391, "用结构不同于训练集的新任务，检验模型的泛化能力。" if zh else
+             "Can the agent handle entirely new task structures?", 27, INK, 600),
+    ]
+    graphic("overview", zh, 421, title, parts, background="#102b48")
 
 
 def agreement(zh, previous):
@@ -194,7 +258,9 @@ def workflow(zh):
 if __name__ == "__main__":
     engines = json.loads((ROOT / "results/v41/v41_cv_summary.json").read_text(encoding="utf-8"))["engines"]
     previous = json.loads((ROOT / "results/gemini_reduced_analysis.json").read_text(encoding="utf-8"))["exp2"]
+    example = json.loads((ROOT / "examples/example_report_ICLR2025_Oral.json").read_text(encoding="utf-8"))
     for zh in (False, True):
+        overview(zh, example)
         agreement(zh, previous)
         workflow(zh)
         novelty(zh, engines)

@@ -15,15 +15,13 @@
 
 </div>
 
----
+[![Kinetix 与 10 篇 ICLR 录用论文一起盲评，3 次均排第 2，估计录用概率为 91.3%。建议用不同结构的任务检验泛化能力。](figures/v41_overview_zh.svg)](examples/example_report_ICLR2025_Oral_zh.pdf)
 
-你有没有问过 AI，自己的论文能不能中 ICLR？拿到 **7/10** 分，听起来还不错。可如果让同一个 AI 给去年真正中稿的十篇论文打分，它又会给多少分？
+**AI 给你的论文打了 7 分。那去年中稿的论文能得几分？**
 
-P-Accept 帮你做这个对比。默认情况下，它会从目标会议上一年录用的论文中找出十篇与你研究方向相近的工作，去除身份线索，再把你的稿件混入其中，打乱顺序进行盲评。你可以看到自己的工作处在什么水平、哪些结论缺少证据，以及投稿前最值得改什么。
+P-Accept 默认从目标会议上一年录用的论文中找出十篇相关工作，隐去身份信息，再把你的稿件混入其中，打乱顺序进行盲评。
 
-[![同样的 115 篇论文，直接提问与 P-Accept 的模型间平均绝对差分别为 16.4 和 10.2 个百分点。](figures/v41_agreement_zh.svg)](RESULTS.md)
-
-在 [v4.1 之前的对照实验](results/gemini_reduced_analysis.json)中，GPT-6.2-Sol 和 Gemini 4 Neon 对同一篇论文的录用概率估计更接近了。这个指标衡量两个模型的一致性，预测准不准还要对照真实录用结果。
+上图中的 Kinetix 在创新性上排第 2，实验排名则接近第 5。[完整评审报告](examples/example_report_ICLR2025_Oral_zh.pdf)指出，模型在熟悉的任务上表现不错，但面对结构不同的新任务，还能做得一样好吗？
 
 ## v4.1 有什么新变化？
 
@@ -142,6 +140,10 @@ p-accept evaluate --candidate ./draft.pdf --refs-dir ./accepted_papers \
 | 初步盲测，四篇高质量论文与四篇负样本 | 8 | 八篇均落在预期的录用或拒稿区间 |
 
 ROC-AUC 衡量系统对两组论文的排序能力。随机排序为 0.5，完美排序为 1.0。体系结构实验中的论文**都已被录用**。八篇论文的盲测只是初步结果。要知道有多少包装精美但贡献有限的论文能蒙混过关，还需要更多独立样本。
+
+在 [v4.1 之前的实验](results/gemini_reduced_analysis.json)中，GPT-6.2-Sol 和 Gemini 4 Neon 分别评估了同样的 115 篇论文。采用 P-Accept 后，两个模型对同一篇论文的录用概率估计平均相差 10.2 个百分点，直接提问时相差 16.4 个百分点。这个实验衡量模型之间的一致性。
+
+[![同样的 115 篇论文，直接提问与 P-Accept 的模型间平均绝对差分别为 16.4 和 10.2 个百分点。](figures/v41_agreement_zh.svg)](RESULTS.md)
 
 [实验结果与置信区间](RESULTS.md) · [数学原理](PROOF.md) · [v3.0 技术报告](docs/P_Accept_Technical_Report.pdf)
 
