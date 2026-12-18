@@ -355,7 +355,8 @@ def test_v41_cli_e2e_triggered_isolated_c_mock(tmp_path: Path, monkeypatch) -> N
                     },
                 )
             if "routing_hypotheses" in user_prompt or "MANUSCRIPT TEXT:" in user_prompt:
-                tag = "CAND" if "CAND_HBM_TOK" in user_prompt else f"PEER_{next((int(m.group(1)) for m in [re.search(r'PEER_TOK_(\\d+)', user_prompt)] if m), 9):02d}"
+                m_peer = re.search(r"PEER_TOK_(\d+)", user_prompt)
+                tag = "CAND" if "CAND_HBM_TOK" in user_prompt else f"PEER_{int(m_peer.group(1)) if m_peer else 9:02d}"
                 return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=_sample_v41_stage_a_payload(tag=tag))
 
             is_val_channel = "Internal Counterfactual Deltas vs B*" in user_prompt and "Tracked Evidence Gaps" not in user_prompt
@@ -416,7 +417,8 @@ def test_v41_cli_e2e_host_subagent_conflict_escalation(tmp_path: Path) -> None:
     r1 = {}
     for t in b1["tasks"]:
         up = t["user_prompt"]
-        tag = "CAND" if "CAND_HBM_TOK" in up else f"PEER_{next((int(m.group(1)) for m in [re.search(r'PEER_TOK_(\\d+)', up)] if m), 9):02d}"
+        m_peer = re.search(r"PEER_TOK_(\d+)", up)
+        tag = "CAND" if "CAND_HBM_TOK" in up else f"PEER_{int(m_peer.group(1)) if m_peer else 9:02d}"
         r1[t["cache_key"]] = _sample_v41_stage_a_payload(tag=tag)
     (tmp_path / "r1.json").write_text(json.dumps(r1), encoding="utf-8")
     assert submit_subagent_results(sub_dir / "tasks.json", tmp_path / "r1.json") == 11
@@ -839,7 +841,8 @@ def test_v41_stratified_anchors_exact_ci_and_pre_escalation_skip(tmp_path: Path,
                     parsed={"value_comparison": "V", "credibility_comparison": "H", "routing_override_note": "None.", "winner": ("A" if (cand_first or not cand_in) else "B"), "verdict_reason": "Winner clearly ahead."},
                 )
             if "routing_hypotheses" in usr_p or "MANUSCRIPT TEXT:" in usr_p:
-                tag = "CAND" if "CAND_HBM_TOK" in usr_p else f"PEER_{next((int(m.group(1)) for m in [re.search(r'PEER_TOK_(\\d+)', usr_p)] if m), 9):02d}"
+                m_peer = re.search(r"PEER_TOK_(\d+)", usr_p)
+                tag = "CAND" if "CAND_HBM_TOK" in usr_p else f"PEER_{int(m_peer.group(1)) if m_peer else 9:02d}"
                 return EvalResponse(model=self.model, provider=self.provider, raw_text="{}", parsed=_sample_v41_stage_a_payload(tag=tag))
             is_val = "Internal Counterfactual Deltas vs B*" in usr_p and "Tracked Evidence Gaps" not in usr_p
             blocks = []
