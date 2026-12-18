@@ -305,6 +305,34 @@ def test_award_redaction_does_not_overmatch_normal_prose() -> None:
     assert "feedback latency" in bp.blind_text
 
 
+@pytest.mark.parametrize(
+    "award",
+    [
+        "Outstanding Paper Award",
+        "Best Student Paper",
+        "Young Scientist Award",
+        "Best Resource Paper",
+        "Best Social Impact",
+        "Distinguished Artifact Award",
+    ],
+)
+def test_award_names_are_blinded_and_audited(award) -> None:
+    raw = RawPaper(
+        paper_id="SYN-AWARD",
+        title="A Study of Systems",
+        raw_text=(
+            "Abstract\nWe study systems.\n"
+            f"1 Introduction\nThis work received the {award} at the conference.\n"
+        ),
+    )
+    bp = blind_paper(raw, "Paper_01", include_title=True, strict=False)
+    core = award.split(" Award")[0].lower()
+    assert core not in bp.blind_text.lower()
+    passed, findings = audit_blinding(f"Received the {award} at the conference.")
+    assert not passed
+    assert any("award" in str(f).lower() for f in findings)
+
+
 def test_interior_page_masks_textual_and_graphical_badges_while_preserving_figures(tmp_path: Path) -> None:
     import io
 

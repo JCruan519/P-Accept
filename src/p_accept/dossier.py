@@ -98,12 +98,12 @@ def validate_dossier_payload(parsed: Any, *, prompt_version: str = "v3_full_veto
         validated[key] = val.strip()
 
     if is_v3_like:
-        sev = validated["fatal_flaw_severity"].lower()
+        sev = " ".join(validated["fatal_flaw_severity"].lower().split())
         if sev not in VALID_FLAW_SEVERITIES:
             raise ValueError(
                 f"Stage A dossier invalid fatal_flaw_severity {sev!r}; expected one of {sorted(VALID_FLAW_SEVERITIES)}."
             )
-        champ = validated["champion_strength"].lower().replace(" ", "_")
+        champ = "_".join(validated["champion_strength"].lower().split())
         if champ not in VALID_CHAMPION_STRENGTHS:
             raise ValueError(
                 f"Stage A dossier invalid champion_strength {champ!r}; expected one of {sorted(VALID_CHAMPION_STRENGTHS)}."
@@ -743,6 +743,18 @@ def aggregate_stage_a_veto_and_champion(
     return best_veto, best_champ
 
 
+def _validate_stage_a_labels(parsed: Any) -> None:
+    """Require valid v3 severity/champion labels and store them in canonical lower_snake form."""
+    if not isinstance(parsed, dict):
+        raise ValueError("Stage A response must be a JSON object.")
+    for key, allowed in (("fatal_flaw_severity", VETO_SEVERITY_MAP), ("champion_strength", CHAMPION_STRENGTH_MAP)):
+        raw = parsed.get(key)
+        label = "_".join(raw.lower().split()) if isinstance(raw, str) else None
+        if label not in allowed:
+            raise ValueError(f"Stage A dossier '{key}' must be one of {', '.join(allowed)}; got {raw!r}.")
+        parsed[key] = label
+
+
 def extract_dossier(
     paper_key: str,
     blind_text: str,
@@ -809,7 +821,7 @@ def extract_dossier(
                         cached_dossier = validate_ruler_dossier_payload(cached_dossier)
                     elif prompt_version == V41_PROMPT_VERSION:
                         cached_dossier = validate_v41_dossier_payload(cached_dossier)
-                    elif prompt_version == RUBRIC_PROMPT_VERSION:
+                    elif prompt_version in (RUBRIC_PROMPT_VERSION, "v3_full_veto"):
                         cached_dossier = validate_dossier_payload(cached_dossier, prompt_version=prompt_version)
                     else:
                         area = cached_dossier.get("research_area")
@@ -987,13 +999,29 @@ def extract_dossier(
             vision_used=use_vision,
         )
 
-    resp = evaluator.complete_json(
-        sys_p,
-        usr_p,
-        temperature=0.0,
-        max_tokens=max_tok,
-        image_paths=eff_images,
-    )
+    last_err: ValueError | None = None
+    for _attempt in range(2):
+        resp = evaluator.complete_json(
+            sys_p,
+            usr_p,
+            temperature=0.0,
+            max_tokens=max_tok,
+            image_paths=eff_images,
+        )
+        parsed = resp.parsed or {}
+        if prompt_version != "v3_full_veto":
+            break
+        try:
+            if strict:
+                parsed = validate_dossier_payload(parsed, prompt_version=prompt_version)
+            else:
+                _validate_stage_a_labels(parsed)
+            last_err = None
+            break
+        except ValueError as exc:
+            last_err = exc
+    if last_err is not None:
+        raise ValueError(f"Stage A dossier for {paper_key} failed schema validation: {last_err}") from last_err
     actual_vision = bool(use_vision and resp.metadata.get("vision_used", True))
     if use_vision and not actual_vision:
         cache_key = CheckpointStore.make_key(
@@ -1003,11 +1031,10 @@ def extract_dossier(
             *CheckpointStore.evaluator_key_parts(evaluator),
             text_sha,
         )
-    raw_parsed = resp.parsed or {}
-    if strict:
-        parsed = validate_dossier_payload(raw_parsed, prompt_version=prompt_version)
-    else:
-        parsed = dict(raw_parsed)
+    if strict and prompt_version != "v3_full_veto":
+        parsed = validate_dossier_payload(parsed, prompt_version=prompt_version)
+    elif not strict:
+        parsed = dict(parsed)
         req_fields = _V3_REQUIRED_STR_FIELDS if prompt_version == "v3_full_veto" else _FORENSIC_REQUIRED_STR_FIELDS
         for k in req_fields:
             parsed.setdefault(k, "")

@@ -18,8 +18,14 @@ OUT_REPORT="${6:-p_accept_report.md}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+# Installed skills (e.g. ~/.claude/skills/p-accept) resolve REPO_ROOT to $HOME,
+# so the repo venv and cache are used only from a checkout.
+IN_CHECKOUT=0
+if [[ -f "${REPO_ROOT}/pyproject.toml" ]]; then
+  IN_CHECKOUT=1
+fi
 
-if [[ -x "${REPO_ROOT}/.venv/bin/p-accept" ]]; then
+if [[ "${IN_CHECKOUT}" == 1 && -x "${REPO_ROOT}/.venv/bin/p-accept" ]]; then
   P_ACCEPT_BIN="${REPO_ROOT}/.venv/bin/p-accept"
 else
   P_ACCEPT_BIN="p-accept"
@@ -28,6 +34,9 @@ fi
 EXTRA_ARGS=()
 if [[ -n "${YEAR}" ]]; then
   EXTRA_ARGS+=(--year "${YEAR}")
+fi
+if [[ "${IN_CHECKOUT}" == 1 ]]; then
+  EXTRA_ARGS+=(--checkpoint "${REPO_ROOT}/results/raw_evals/skill_eval_cache.jsonl")
 fi
 
 exec "${P_ACCEPT_BIN}" evaluate \
@@ -38,7 +47,5 @@ exec "${P_ACCEPT_BIN}" evaluate \
   --pipeline v2 \
   --prompt-version v4_1 \
   --k 10 \
-  --permutations 3 \
   --model "${MODEL}" \
-  --checkpoint "${REPO_ROOT}/results/raw_evals/skill_eval_cache.jsonl" \
   --out "${OUT_REPORT}"

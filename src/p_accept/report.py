@@ -210,10 +210,15 @@ def format_report_markdown(
     tier_label = str(pos["label"])
     lift = float(pos["lift_vs_prior"])
     cutoffs = pos["venue_cutoffs"]
-    takeaway_text = str(pos["summary"])
-    if pos.get("stage2_capped") and pos.get("stage2_gate_note"):
+    is_page_limit_reject = bool(cal_pred.get("page_limit_rejected"))
+    takeaway_text = (
+        str(cand_dossier.get("fatal_flaw_reason") or pos["summary"])
+        if is_page_limit_reject
+        else str(pos["summary"])
+    )
+    if not is_page_limit_reject and pos.get("stage2_capped") and pos.get("stage2_gate_note"):
         takeaway_text = f"{takeaway_text} *({pos['stage2_gate_note']})*"
-    if pos.get("veto_capped"):
+    if not is_page_limit_reject and pos.get("veto_capped"):
         takeaway_text = f"{takeaway_text} *({veto_cap_note(pos)})*"
 
     model_label = " + ".join(f"`{m}`" for m in ensemble_models) if ensemble_models else f"`{rank_res.model}`"

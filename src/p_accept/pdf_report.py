@@ -11,6 +11,7 @@ Automatic fallback: pure-Python Matplotlib (`PdfPages`) when Chromium is absent.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from datetime import date
 import html
 import math
@@ -20,7 +21,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from p_accept.calibration import (
     apply_stage2_strong_accept_gate,
@@ -1058,6 +1059,9 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             status_txt = f"标准流程核验 · {vm['k_refs']} 篇同行" if proto_ok else f"基准评测 · {vm['k_refs']} 篇同行"
         else:
             status_txt = f"Verified · {vm['k_refs']} peers" if proto_ok else f"Benchmark · {vm['k_refs']} peers"
+    elif audit.get("status_label") == "PAGE LIMIT REJECT":
+        status_dot = INK["crimson"]
+        status_txt = "正文页数不足直接拒稿 · 0 LLM tokens" if is_zh else "Page Limit Gate Reject · 0 LLM tokens"
     elif audit.get("compliant", True):
         status_dot = INK["green"]
         mode_tag = str(audit.get("token_mode") or "standard").strip().lower()
@@ -1115,7 +1119,14 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
         else:
             pw_clause = f" In direct head-to-head comparisons against accepted peers, it finished {wins}–{ties}–{losses}." if ties else f" In direct head-to-head comparisons, it won {wins} of {len(details)} matchups against accepted peers."
 
-    if is_zh:
+    is_page_limit_reject = bool((payload.get("calibration") or {}).get("page_limit_rejected"))
+    if is_page_limit_reject:
+        card_summary = (
+            "稿件未通过预检正文页数门控（0 LLM token 直接拒稿），未执行同行排名与学术评审。"
+            if is_zh
+            else "Rejected by the pre-evaluation main-body page-limit gate (0 LLM tokens); no peer ranking or scientific evaluation was performed."
+        )
+    elif is_zh:
         base_sum = _ZH_TIER_SUMMARIES.get(tier_idx, str(pos.get("summary", "")))
         s2_gate = f"{pos['stage2_gate_note_zh']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note_zh")) else ""
         card_summary = (
@@ -1131,7 +1142,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
             f"Evaluated blindly against {vm['k_refs']} accepted {vm['venue']} papers, this manuscript ranks "
             f"#{vm['overall_rank']:.1f} of {n_total} ({lift:.2f}× the venue's {pi_pct:.1f}% acceptance rate).{pw_clause}{s2_gate}{veto_note}"
         )
-    s2_status = oral_summary(vm["oral"], lang=lang_code) if vm["oral"].get("status") != "scored" else ""
+    s2_status = "" if is_page_limit_reject else (oral_summary(vm["oral"], lang=lang_code) if vm["oral"].get("status") != "scored" else "")
     if s2_status:
         card_summary += s2_status if is_zh else f" {s2_status}"
 
@@ -2060,6 +2071,45 @@ def _render_via_chrome(html_str: str, out_pdf: Path, chrome_bin: str) -> None:
         shutil.copyfile(generated, out_pdf)
 
 
+_CJK_RE = re.compile(r"[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
+
+
+def _cjk_font_properties() -> Any:
+    """FontProperties for the first installed CJK font the Matplotlib fallback knows, or None."""
+    from matplotlib.font_manager import FontProperties, findfont
+
+    for name in ("Noto Sans CJK SC", "Arial Unicode MS", "STHeiti", "PingFang SC"):
+        try:
+            return FontProperties(fname=findfont(name, fallback_to_default=False))
+        except ValueError:
+            continue
+    return None
+
+
+def _wrap_to_width(text: str, fits: Callable[[str], bool], max_lines: int = 2) -> list[str]:
+    """Wrap text so fits(line) holds for each line, ending the last line with an ellipsis when text is cut.
+
+    Lines break at the last space that fits, or between any two characters when there is none (CJK text).
+    """
+    lines: list[str] = []
+    rest = " ".join(text.split())
+    while rest and len(lines) < max_lines:
+        n = 1
+        while n < len(rest) and fits(rest[: n + 1]):
+            n += 1
+        cut = rest.rfind(" ", 0, n + 1) if n < len(rest) else -1
+        if cut > 0:
+            n = cut
+        lines.append(rest[:n].rstrip())
+        rest = rest[n:].lstrip()
+    if rest and lines:
+        last = lines[-1]
+        while last and not fits(last + "…"):
+            last = last[:-1].rstrip()
+        lines[-1] = last + "…"
+    return lines
+
+
 def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str = "en") -> None:
     """Pure-Python Matplotlib PdfPages fallback (2-part editorial layout, no Chromium required)."""
     import textwrap
@@ -2068,8 +2118,9 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
-    from matplotlib.font_manager import FontProperties, findfont
+    from matplotlib.font_manager import FontProperties
     from matplotlib.patches import Circle, FancyBboxPatch
+    from matplotlib.textpath import TextToPath
 
     vm = _extract_normalized_metrics(payload)
     pos = vm["pos"]
@@ -2077,7 +2128,31 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
     accent = _verdict_color(tier_idx)
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
 
-    with PdfPages(str(out_pdf)) as pdf:
+    with ExitStack() as resources:
+        # Before Matplotlib 3.11, Type 3 draws characters outside Latin-1
+        # (including the ellipsis) as paths, so PDF readers lose the text.
+        if matplotlib.__version_info__[:2] < (3, 11):
+            resources.enter_context(matplotlib.rc_context({"pdf.fonttype": 42}))
+
+        cjk_title = bool(_CJK_RE.search(vm["title"]))
+        font_cjk = None
+        if cjk_title or lang == "zh":
+            font_cjk = _cjk_font_properties()
+            # Type 42 needs TrueType outlines. A CJK collection with CFF
+            # outlines can yield selectable text but a blank rendered title.
+            if font_cjk is None or (
+                matplotlib.rcParams["pdf.fonttype"] == 42
+                and Path(font_cjk.get_file()).suffix.lower() != ".ttf"
+            ):
+                import pymupdf
+
+                font_dir = resources.enter_context(tempfile.TemporaryDirectory())
+                font_path = Path(font_dir) / "cjk.ttf"
+                font_path.write_bytes(pymupdf.Font("cjk").buffer)
+                font_cjk = FontProperties(fname=font_path)
+
+        # PdfPages embeds fonts at close, before the temporary font is removed.
+        pdf = resources.enter_context(PdfPages(str(out_pdf)))
         # Part I: Review Card
         fig = plt.figure(figsize=(8.5, 11.0), facecolor=INK["paper"])
         ax = fig.add_axes([0, 0, 1, 1], facecolor=INK["paper"])
@@ -2089,8 +2164,15 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax.text(0.68, 10.12, "PART I  ·  REVIEW CARD", fontsize=8.5, fontweight="bold", color=INK["muted"])
         ax.text(7.82, 10.12, f"{vm['venue_label']}  ·  {vm['k_refs']} accepted peers", fontsize=9, fontweight="bold", color=INK["black"], ha="right")
 
-        title_wrapped = "\n".join(textwrap.wrap(vm["title"], width=54)[:2])
-        ax.text(0.68, 9.75, title_wrapped, fontsize=16, fontweight="bold", family="serif", color=INK["black"], va="top")
+        title_font = font_cjk.copy() if cjk_title else FontProperties(family="serif")
+        title_font.set_size(16)
+        title_font.set_weight("bold")
+        text_to_path = TextToPath()
+        title_lines = _wrap_to_width(
+            vm["title"],
+            lambda s: text_to_path.get_text_width_height_descent(s, title_font, ismath=False)[0] <= (7.82 - 0.68) * 72,
+        )
+        ax.text(0.68, 9.75, "\n".join(title_lines), fontproperties=title_font, color=INK["black"], va="top")
 
         # Subtle rounded Review Card frame
         ax.add_patch(FancyBboxPatch((0.68, 6.25), 7.14, 2.75, boxstyle="round,pad=0.02,rounding_size=0.08", facecolor=INK["tint"], edgecolor=INK["rule"], linewidth=0.9))
@@ -2107,11 +2189,21 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
         ax.text(4.82, 7.82, sub_prob_line, fontsize=8.4, color=INK["muted"])
         ax.plot([0.95, 7.55], [7.55, 7.55], color=INK["rule_soft"], linewidth=0.8)
 
-        summary = textwrap.fill(
-            f"{pos['summary']} Ranked #{vm['overall_rank']:.1f} of {vm['k_refs']+1} against accepted {vm['venue']} papers ({pos['lift_vs_prior']:.2f}x the {vm['pi_v']*100:.1f}% venue rate).",
-            width=84,
-        )
-        ax.text(0.95, 7.34, summary, fontsize=10, family="serif", color=INK["body"], va="top", linespacing=1.45)
+        if payload.get("calibration", {}).get("page_limit_rejected"):
+            summary_txt = "Rejected by the pre-evaluation main-body page-limit gate (0 LLM tokens); no peer ranking or scientific evaluation was performed."
+        else:
+            s2_gate = f" {pos['stage2_gate_note']}" if (pos.get("stage2_capped") and pos.get("stage2_gate_note")) else ""
+            veto_note = f" {veto_cap_note(pos)}" if pos.get("veto_capped") else ""
+            s2_status = oral_summary(vm["oral"])
+            if s2_status:
+                s2_status = f" Stage 2 {s2_status}." if vm["oral"].get("status") == "scored" else f" {s2_status}"
+            summary_txt = f"{pos['summary']} Ranked #{vm['overall_rank']:.1f} of {vm['k_refs']+1} against accepted {vm['venue']} papers ({pos['lift_vs_prior']:.2f}x the {vm['pi_v']*100:.1f}% venue rate).{s2_gate}{veto_note}{s2_status}"
+        summary = textwrap.fill(summary_txt, width=84)
+        summary_fs, summary_ls = 10, 1.45
+        if summary.count("\n") > 4:  # cap and Stage 2 notes: smaller type keeps the summary inside the card frame
+            summary = textwrap.fill(summary_txt, width=94)
+            summary_fs, summary_ls = 9, 1.35
+        ax.text(0.95, 7.34, summary, fontsize=summary_fs, family="serif", color=INK["body"], va="top", linespacing=summary_ls)
 
         # Minimalist dot-plot
         ax.text(0.68, 5.75, "PEER-ANCHORED PROFILE", fontsize=9.2, fontweight="bold", color=INK["black"])
@@ -2136,14 +2228,7 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
 
         audit = payload.get("protocol_audit") or {}
         sources = format_peer_provenance(audit.get("provenance_counts") or {}, lang=lang)
-        font_foot = None
-        if lang == "zh":
-            for _fname in ("Noto Sans CJK SC", "Arial Unicode MS", "STHeiti", "PingFang SC"):
-                try:
-                    font_foot = FontProperties(fname=findfont(_fname, fallback_to_default=False))
-                    break
-                except ValueError:
-                    continue
+        font_foot = font_cjk if lang == "zh" else None
         if sources:
             label = "参考论文来源" if lang == "zh" else "Reference Pool Sources"
             ax.text(0.68, 1.48, f"{label} · {sources}", fontproperties=font_foot, fontsize=8.5, color=INK["muted"])

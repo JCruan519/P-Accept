@@ -672,6 +672,23 @@ def _sanitize_ranking_list(
     return cleaned
 
 
+def _validate_relative_scores(parsed: dict[str, Any], expected_ids: list[str]) -> None:
+    """Require a finite 1.0-10.0 relative score for every expected paper ID."""
+    raw = parsed.get("relative_scores")
+    if not isinstance(raw, dict):
+        raise ValueError("Stage B response is missing the 'relative_scores' object.")
+    expected_set = set(expected_ids)
+    scores = {_canonical_paper_id(k, expected_set): v for k, v in raw.items()}
+    for eid in expected_ids:
+        val = scores.get(eid)
+        try:
+            ok = not isinstance(val, bool) and 1.0 <= float(val) <= 10.0
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise ValueError(f"Invalid relative score for {eid}: expected a number in 1.0-10.0, got {val!r}.")
+
+
 def _validate_stage_b_fork_payload(
     parsed: Any,
     dim: str,
@@ -686,7 +703,10 @@ def _validate_stage_b_fork_payload(
     raw = parsed.get("ranking")
     if raw is None and isinstance(parsed.get("rankings"), dict):
         raw = parsed["rankings"].get(dim)
-    return _sanitize_ranking_list(raw, expected_ids, strict=True)
+    cleaned = _sanitize_ranking_list(raw, expected_ids, strict=True)
+    if not require_scoreless and dim == "overall":
+        _validate_relative_scores(parsed, expected_ids)
+    return cleaned
 
 
 def _validate_stage_b_joint_payload(
@@ -701,7 +721,10 @@ def _validate_stage_b_joint_payload(
     if require_scoreless and "relative_scores" in parsed:
         raise ValueError("Scoreless v4_ruler Stage B joint ranking must not emit 'relative_scores'.")
     rankings_obj = parsed["rankings"]
-    return {dim: _sanitize_ranking_list(rankings_obj.get(dim), expected_ids, strict=True) for dim in active_dims}
+    cleaned = {dim: _sanitize_ranking_list(rankings_obj.get(dim), expected_ids, strict=True) for dim in active_dims}
+    if not require_scoreless:
+        _validate_relative_scores(parsed, expected_ids)
+    return cleaned
 
 
 def _v41_stage_b_rubric_text(dim: str) -> tuple[str, str]:

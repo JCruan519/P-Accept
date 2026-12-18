@@ -9,6 +9,7 @@ import gzip
 import hashlib
 from html import unescape
 import ipaddress
+import itertools
 import json
 import os
 from pathlib import Path
@@ -435,7 +436,9 @@ def openalex_works(source, year, *, extra_filters=""):
     }
     if os.environ.get("OPENALEX_API_KEY"):
         params["api_key"] = os.environ["OPENALEX_API_KEY"]
-    for page in (1, 2):
+    # OpenAlex refuses cursor paging past page 1 without an API key. Page
+    # paging needs no key and reaches 10,000 results.
+    for page in itertools.count(1):
         response = get_json(f"{OPENALEX}/works", params=dict(params, page=page))
         works = response["results"]
         yield from works
@@ -588,24 +591,32 @@ def write_catalog(presets):
                 "source": source, "filename": filename, "size_bytes": len(payload),
                 "sha256": hashlib.sha256(payload).hexdigest(),
             })
-        manifest["total_conferences"] = len(manifest["presets"])
-        manifest["total_papers"] = sum(p["count"] for p in manifest["presets"])
-        manifest_bytes = compact_json(manifest) + b"\n"
-        total_bytes = sum(p["size_bytes"] for p in manifest["presets"]) + len(manifest_bytes)
-        if not manifest["presets"] or total_bytes > 8_000_000:
-            raise ValueError(f"Invalid catalog size: {total_bytes:,} bytes")
-        (stage / "manifest.json").write_bytes(manifest_bytes)
+        if not manifest["presets"]:
+            raise ValueError("Invalid catalog size: no presets")
         old_manifest = OUTPUT / "manifest.json"
-        old_files = set()
+        old = {}
         if old_manifest.exists():
-            old_files = {p["filename"] for p in json.loads(old_manifest.read_bytes())["presets"]}
+            old = {p["filename"]: p for p in json.loads(old_manifest.read_bytes())["presets"]}
         new_files = {p["filename"] for p in manifest["presets"]}
         for filename in sorted(new_files):
             (stage / filename).replace(OUTPUT / filename)
+        # A preset the build has no source for is kept, not unlinked: a partial source list
+        # (no MICCAI directory, no OpenAlex) must not delete files it never rebuilt.
+        for filename, entry in sorted(old.items()):
+            if filename in new_files or not (OUTPUT / filename).exists():
+                continue
+            if not re.fullmatch(r"[a-z0-9]+_\d{4}\.json\.gz", filename):
+                continue
+            manifest["presets"].append(entry)
+        manifest["presets"].sort(key=lambda p: (p["slug"], p["year"]))
+        manifest["total_conferences"] = len(manifest["presets"])
+        manifest["total_papers"] = sum(p["count"] for p in manifest["presets"])
+        manifest_bytes = compact_json(manifest) + b"\n"
+        (stage / "manifest.json").write_bytes(manifest_bytes)
+        total_bytes = sum(p["size_bytes"] for p in manifest["presets"]) + len(manifest_bytes)
+        if total_bytes > 8_000_000:
+            raise ValueError(f"Invalid catalog size: {total_bytes:,} bytes")
         (stage / "manifest.json").replace(old_manifest)
-        for filename in old_files - new_files:
-            if re.fullmatch(r"[a-z0-9]+_\d{4}\.json\.gz", filename):
-                (OUTPUT / filename).unlink(missing_ok=True)
 
     print(f"{'Preset':<18} {'Papers':>8} {'Direct PDFs':>12} {'Size (MB)':>11}")
     for item in manifest["presets"]:

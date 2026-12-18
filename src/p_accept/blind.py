@@ -38,7 +38,9 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
         r")\b"
     ),
     "venue_acronym": re.compile(
-        r"\b(?:ICLR|NeurIPS|NIPS|ICML|ISCA|ASPLOS|MICRO|HPCA|CVPR|ECCV|ICCV|ACL|EMNLP|OSDI|SOSP|SIGMOD|VLDB|DAC|ISSCC|ICCAD|DATE|CHI|CCS|AAAI|IJCAI|KDD|SIGGRAPH|USENIX|NDSS|MICCAI)\b"
+        r"\b(?:ICLR|NeurIPS|NIPS|ICML|ISCA|ASPLOS|HPCA|CVPR|ECCV|ICCV|EMNLP|OSDI|SOSP|SIGMOD|VLDB|ISSCC|ICCAD|AAAI|IJCAI|KDD|SIGGRAPH|USENIX|NDSS|MICCAI)\b|"
+        # These are also everyday technical terms ("an 8-bit DAC", "the ACL table"), so they need a year: DAC '24, ACL 2023
+        r"\b(?:MICRO|ACL|DAC|DATE|CHI|CCS)(?=[^\S\n]?[-–]?[^\S\n]?(?:['’][^\S\n]?\d{2}\b|(?:19|20)\d{2}\b))"
     ),
     "publisher_copyright": re.compile(
         r"(?i)(?:"
@@ -55,7 +57,13 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
     "award_or_decision": re.compile(
         r"(?i)\b(?:"
         r"(?:best\s+paper(?:\s+award|\s+nominee|\s+finalist)?|"
+        r"outstanding\s+paper|"
+        r"best\s+student\s+paper|"
+        r"best\s+resource\s+paper|"
+        r"best\s+social\s+impact|"
+        r"young\s+scientist\s+award|"
         r"distinguished\s+paper|"
+        r"distinguished\s+artifact\s+award|"
         r"honorable\s+mention|"
         r"oral\s+presentation|"
         r"spotlight\s+presentation|"
@@ -66,11 +74,15 @@ AUDIT_PATTERNS: dict[str, re.Pattern[str]] = {
         r")"
     ),
     "arxiv_stamp": re.compile(r"(?i)\barxiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?\b"),
-    "email": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
-    "url": re.compile(r"(?i)(?:https?://\S+|www\.\S+|github\.com/\S+|huggingface\.co/\S+|gitlab\.com/\S+)"),
+    "email": re.compile(r"(?:\{[^{}\n]*\}|[A-Za-z0-9._%+-]+)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    "url": re.compile(r"(?i)(?:https?://\S+|www\.\S+|github\.com/\S+|huggingface\.co/\S+|gitlab\.com/\S+|[\w.-]+\.github\.io\b)"),
 }
 
-_WRAPPED_URL_RE = re.compile(r"(?i)https?:\s*\n\s*//\S+")
+# Line-wrapped URLs: "https:\n//..." and URLs broken after "/" or "-" ("https://github.com/\nuser/repo")
+_WRAPPED_URL_RE = re.compile(
+    r"(?i)https?:\s*\n\s*//\S+|"
+    r"(?:https?://|www\.|(?:github|gitlab|huggingface)\.(?:com|co)/|[\w.-]+\.github\.io)\S*[/-][^\S\n]*\n[^\S\n]*\S+"
+)
 _BARE_YEAR_LINE_RE = re.compile(r"^\s*(?:19|20)\d{2}\.?\s*$")
 
 # Patterns stripped during sanitization
@@ -79,7 +91,7 @@ _LINE_DROP_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^\s*preprint\.?\s*(?:under\s+review|work\s+in\s+progress)?\.?\s*$"),
     re.compile(r"(?i)^\s*(?:ISCA|ASPLOS|MICRO|HPCA|ICLR|NeurIPS|ICML|OSDI|SOSP|DAC|MICCAI)\s*[’'\-]?\s*\d{2,4}.*$"),
     re.compile(r"(?i)^\s*\d{4}\s+(?:IEEE|ACM)\b.*$"),
-    re.compile(r"(?i)^\s*(?:ACM\s+Reference\s+Format|CCS\s+Concepts|Keywords)\s*:?.*$"),
+    re.compile(r"(?i)^\s*(?:(?:ACM\s+Reference\s+Format|CCS\s+Concepts)\s*:?|(?-i:Keywords|KEYWORDS)\s*(?:[:.—–-]|$)).*$"),
     re.compile(r"(?i)^.*\bACM,\s+New\s+York,\s+NY,\s+USA\b.*$"),
     re.compile(r"(?i)^\s*\d{4},\s+[A-Za-z\-\s]+,\s+(?:USA|Netherlands|Japan|Republic of Korea|Korea|Germany|France|Canada|China|Italy|Spain|United Kingdom|UK|Austria|Switzerland)\..*$"),
     re.compile(r"(?i)^\s*Permission\s+to\s+make\s+digital\s+or\s+hard\s+copies.*$"),
@@ -90,7 +102,7 @@ _LINE_DROP_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"(?i)^\s*arXiv\s*:\s*\d{4}\.\d{4,5}.*$"),
     re.compile(r"(?i)^\s*Manuscript\s+submitted\s+to\s+ACM.*$"),
     re.compile(r"(?i)^\s*This\s+work\s+is\s+licensed\s+under\s+a\s+Creative\s+Commons.*$"),
-    re.compile(r"(?i)^\s*(?:Best\s+Paper|Distinguished\s+Paper|Honorable\s+Mention|Artifacts?\s+(?:Evaluated|Available|Functional|Reusable)).*$"),
+    re.compile(r"(?i)^\s*(?:Best\s+Paper|Outstanding\s+Paper|Best\s+Student\s+Paper|Best\s+Resource\s+Paper|Best\s+Social\s+Impact|Young\s+Scientist\s+Award|Distinguished\s+Paper|Distinguished\s+Artifact\s+Award|Honorable\s+Mention|Artifacts?\s+(?:Evaluated|Available|Functional|Reusable)).*$"),
     re.compile(r"(?i)^.*\bsubmission\s*#?\d+.*(?:confidential|do\s+not\s+distribute).*$"),
     re.compile(r"(?i)^\s*[\*∗†‡§¶]?\s*(?:the\s+)?authors?\s+contributed\s+equally.*$"),
     _BARE_YEAR_LINE_RE,  # orphan bare year lines (e.g. "2027.")
@@ -258,6 +270,13 @@ def _margin_number_lines(page: pymupdf.Page) -> dict[tuple[int, int], pymupdf.Re
     }
 
 
+# Page-1 author footnote line: a footnote marker, then "Work done during an internship at X", "Now at Y", ...
+_AFFILIATION_FOOTNOTE_RE = re.compile(
+    r"(?im)^[^\S\n]*[\*∗†‡§¶‖⋆]+[^\S\n]*"
+    r"(?:(?:part\s+of\s+)?(?:this\s+)?work\s+(?:was\s+)?(?:done|performed|conducted|completed)\b|(?:now|currently)\s+(?:at|with)\b)"
+)
+
+
 def _extract_cleaned_pages(pdf_path: str | Path, max_pages: int = 20) -> tuple[list[str], list[str], str]:
     """Extract per-page geometry-cleaned PDF text alongside metadata title and authors."""
     doc = pymupdf.open(str(pdf_path))
@@ -286,6 +305,16 @@ def _extract_cleaned_pages(pdf_path: str | Path, max_pages: int = 20) -> tuple[l
                     if page0_body_y0 is None or by0 < page0_body_y0:
                         page0_body_y0 = by0
 
+        # Text inside or below the top of a teaser figure above the Abstract is figure labels and caption
+        # ("Instant NGP", "Ground Truth"), not the title/author preamble (as in _extract_pdf_known_authors).
+        teaser_y0: float | None = None
+        if page0_body_y0 is not None:
+            fig_prims, tbl_prims = _collect_page0_visuals(page, w, h)
+            teaser_y0 = min(
+                (r.y0 for r in fig_prims + tbl_prims if r.width >= 0.20 * w and r.height >= 0.07 * h and r.y0 < page0_body_y0),
+                default=None,
+            )
+
         # Keep text blocks (type == 0), filter top/bottom margin running headers/footers on pages > 0
         kept: list[tuple[float, float, str]] = []
         seen_on_page: set[str] = set()
@@ -309,12 +338,17 @@ def _extract_cleaned_pages(pdf_path: str | Path, max_pages: int = 20) -> tuple[l
             if page_idx == 0:
                 if y1 < 0.065 * h and _looks_like_banner_or_venue(txt_clean):
                     continue
+                if teaser_y0 is not None and teaser_y0 + 4.0 < y1 <= page0_body_y0:
+                    continue
                 if y0 > 0.91 * h and (
                     _looks_like_copyright_or_footer(txt_clean) or len(txt_clean) < 120
                 ):
                     continue
                 # ACM copyright box often sits bottom-left of page 1 (x1 < 0.55*w and y0 > 0.70*h)
                 if y0 > 0.65 * h and _looks_like_copyright_or_footer(txt_clean):
+                    continue
+                # Author footnotes ("∗Work done during an internship at ...", "†Now at ...") name affiliations
+                if y0 > 0.65 * h and _AFFILIATION_FOOTNOTE_RE.search(txt_clean):
                     continue
             else:
                 if y1 < 0.088 * h:
@@ -430,10 +464,19 @@ def _looks_like_banner_or_venue(text: str) -> bool:
     )
 
 
+# Copyright and license notices ("Copyright 2025 by the author(s).", "licensed under a Creative Commons ..."),
+# as opposed to prose that mentions copyright ("copyrighted books", "Copyright takedown methods").
+_COPYRIGHT_NOTICE = (
+    r"\bCopyright\s*:?\s*(?:©|\(c\)|\d{4}|held\b|by\b)|\bCopyrights\s+for\b|"
+    r"(?:licensed|distributed)\s+under\s+(?:the\s+terms\s+(?:and\s+conditions\s+)?of\s+)?(?:a|the)\s+Creative\s+Commons"
+)
+
+
 def _looks_like_copyright_or_footer(text: str) -> bool:
+    # "@" counts only in an email address (not "pass@1"), "IEEE" not in "IEEE 754", and "DOI" only as a word.
     return bool(
         re.search(
-            r"(?i)(?:Permission to make digital|ACM Reference Format|ISBN|DOI|10\.1145|10\.1109|Copyright|©|Authorized licensed use|Creative Commons|Corresponding author|equal contribution|@|\bIEEE\b)",
+            rf"(?i)(?:Permission to make digital|ACM Reference Format|\bISBN\b|\bDOI\b|10\.1145|10\.1109|{_COPYRIGHT_NOTICE}|©|Authorized licensed use|Corresponding author|equal contribution|@[A-Za-z0-9-]+\.[A-Za-z]|\bIEEE\b(?!\s*-?\s*(?:754|802)))",
             text,
         )
     )
@@ -625,12 +668,29 @@ def _is_non_technical_header(header_text: str) -> bool:
     return any(norm.startswith(p) for p in _NON_TECHNICAL_TERMINAL_PREFIXES)
 
 
+def _is_terminal_heading(text: str, match: re.Match[str]) -> bool:
+    """Tell a real terminal section header from a wrapped sentence that ends on a line of its own.
+
+    Section headers start with a capital letter, so a lowercase "appendix." alone on a line is body text.
+    A header ending in "." or ":" directly below a line that stops mid-sentence (ends in a lowercase letter
+    or a comma) is body text too, as in "deferred to the\\nAppendix.". Real headers start their own line group.
+    """
+    header = match.group("header")
+    if header[:1].islower():
+        return False
+    if not header.rstrip().endswith((".", ":")):
+        return True
+    before = text[: match.start()].splitlines()
+    prev_end = before[-1].rstrip()[-1:] if before else ""
+    return not (prev_end.islower() or prev_end == ",")
+
+
 def _strip_terminal_sections(text: str) -> str:
     """Truncate text at Acknowledgments / References / Appendix / Funding."""
     min_pos = int(0.20 * len(text))
     earliest = len(text)
     for match in _TERMINAL_SECTION_RE.finditer(text):
-        if match.group("header")[:1].islower():
+        if not _is_terminal_heading(text, match):
             continue
         if _is_wrapped_appendix_prose_match(text, match):
             continue
@@ -660,10 +720,10 @@ def split_body_and_technical_appendix(text: str) -> tuple[str, str, dict[str, An
     guard_triggered = False
     for m in _TERMINAL_SECTION_RE.finditer(text):
         hdr = m.group("header")
-        if hdr[:1].islower():
-            continue
         if _is_wrapped_appendix_prose_match(text, m):
             guard_triggered = True
+            continue
+        if not _is_terminal_heading(text, m):
             continue
         if m.start("header") >= min_pos:
             kind = "drop" if _is_non_technical_header(hdr) else "appendix"
@@ -790,7 +850,7 @@ def _sanitize_text_block(
         # Drop lines that are predominantly emails or copyright notices
         if _looks_like_copyright_or_footer(s) and len(s) < 260:
             if re.search(
-                r"(?i)(?:Permission to make|ACM ISBN|10\.1145|10\.1109|Authorized licensed|Copyright|©|Creative Commons|Reference Format|Corresponding author)",
+                rf"(?i)(?:Permission to make|ACM ISBN|10\.1145|10\.1109|Authorized licensed|{_COPYRIGHT_NOTICE}|©|Reference Format|Corresponding author)",
                 s,
             ):
                 continue
@@ -801,8 +861,8 @@ def _sanitize_text_block(
     # Pass 3: Inline redactions (URLs including line-wrapped URLs, emails, arXiv IDs, DOIs, copyright snippets, awards, venues)
     text = _WRAPPED_URL_RE.sub("[ANONYMIZED_URL]", text)
     text = re.sub(r"(?i)(?:https?://\S+|www\.\S+)", "[ANONYMIZED_URL]", text)
-    text = re.sub(r"(?i)(?:github|gitlab|huggingface)\.(?:com|co)/\S+", "[ANONYMIZED_URL]", text)
-    text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[ANONYMIZED_EMAIL]", text)
+    text = re.sub(r"(?i)(?:(?:github|gitlab|huggingface)\.(?:com|co)/\S+|[\w.-]+\.github\.io\b\S*)", "[ANONYMIZED_URL]", text)
+    text = re.sub(r"(?:\{[^{}\n]*\}|[A-Za-z0-9._%+-]+)@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[ANONYMIZED_EMAIL]", text)
     text = re.sub(r"(?i)\barxiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?\b", "[PREPRINT_ID]", text)
     text = re.sub(r"(?i)\bdoi\s*[:/]?\s*10\.\d{4,9}/\s*\S*", "[DOI_REDACTED]", text)
     text = re.sub(r"10\.(?:1145|1109)/\s*\S*", "[DOI_REDACTED]", text)
@@ -1647,7 +1707,7 @@ def render_blind_page_montages(
             if len(b) < 7 or b[6] != 0:
                 continue
             btxt = str(b[4]).strip()
-            if _TERMINAL_SECTION_RE.search(btxt):
+            if any(_is_terminal_heading(btxt, m) for m in _TERMINAL_SECTION_RE.finditer(btxt)):
                 y0_f = float(b[1]) / h_pt
                 if term_y0_frac is None or y0_f < term_y0_frac:
                     term_y0_frac = y0_f

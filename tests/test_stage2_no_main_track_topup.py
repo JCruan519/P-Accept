@@ -59,7 +59,7 @@ def downloads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return tiers
 
 
-@pytest.mark.parametrize("venue,year", [("AAAI", 2025), ("COLM", 2025), ("KDD", 2024), ("EMNLP", 2024)])
+@pytest.mark.parametrize("venue,year", [("AAAI", 2025), ("COLM", 2025), ("KDD", 2024)])
 def test_no_top_tier_peers_gives_empty_pool(downloads: list[str], tmp_path: Path, venue: str, year: int) -> None:
     pool, _ = oral_mod.oral_references(CAND, [], venue, year, directory=tmp_path / "oral", fetch=True, k=10, award_quota=3)
     assert pool.valid_refs == []
@@ -67,7 +67,7 @@ def test_no_top_tier_peers_gives_empty_pool(downloads: list[str], tmp_path: Path
 
 
 def test_award_peers_still_topped_up_with_main_track(downloads: list[str], tmp_path: Path) -> None:
-    pool, cohort_tier = oral_mod.oral_references(CAND, [], "ACL", 2025, directory=tmp_path / "oral", fetch=True, k=10, award_quota=3)
+    pool, cohort_tier = oral_mod.oral_references(CAND, [], "OSDI", 2025, directory=tmp_path / "oral", fetch=True, k=10, award_quota=3)
     assert Counter(r.label for r in pool.valid_refs) == {"award": 8, "main": 2}
     assert cohort_tier == "award_and_main"
 

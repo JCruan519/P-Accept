@@ -191,10 +191,14 @@ def _compact(text: str) -> str:
     return "".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold()))
 
 
-def _matches_heading(title: str, openings: list[str]) -> bool:
-    """Match a full catalog title across line breaks/hyphenation near the start of page 1."""
+def _matches_heading(title: str, openings: list[tuple[str, str]]) -> bool:
+    """Match a full catalog title across line breaks/hyphenation near the start of page 1.
+
+    Each opening comes with its paper's own compact title, and the catalog title must cover more than
+    half of it, so "Navigation World Models" does not match "Scaling Navigation World Models to ...".
+    """
     key = _compact(title)
-    return len(key) >= 18 and any(key in opening for opening in openings)
+    return len(key) >= 18 and any(key in opening and 2 * len(key) > len(own) for opening, own in openings)
 
 
 def _topic(paper: RawPaper) -> str:
@@ -227,7 +231,7 @@ def search_oral_peers(
 ) -> tuple[dict | None, list[dict], frozenset[str]]:
     """Search the local preset catalog for top-tier Award/Oral peers (with optional Spotlight fallback)."""
     expected_year = ref_year if ref_year is not None else (target_year - 1 if target_year else None)
-    opening = [_compact(candidate.raw_text[:550])]
+    opening = [(_compact(candidate.raw_text[:550]), _compact(candidate.title))]
 
     def _query(tiers: frozenset[str]) -> tuple[dict | None, list[dict]]:
         preset, matches = search_preset_peers(
@@ -334,7 +338,7 @@ def oral_references(
     seen: set[tuple[str, str]] = set()
     hashes: set[str] = set()
     forbidden_titles: list[set[str]] = []
-    openings: list[str] = []
+    openings: list[tuple[str, str]] = []
     for paper in [candidate, *first_refs]:
         if paper.source_path:
             path = Path(paper.source_path)
@@ -344,7 +348,7 @@ def oral_references(
         seen.update(_identity(meta))
         seen.update(_identity({"paper_id": paper.paper_id, "title": paper.title}))
         hashes.update((_paper_content_hash(paper), _text_hash(paper)))
-        openings.append(_compact(paper.raw_text[:550]))
+        openings.append((_compact(paper.raw_text[:550]), _compact(paper.title)))
         forbidden_titles.extend(
             title_tokens(s) for s in (paper.title, meta.get("title")) if isinstance(s, str) and s
         )
@@ -362,7 +366,7 @@ def oral_references(
         seen.update(_identity(meta))
         seen.update(_identity({"paper_id": paper.paper_id, "title": paper.title}))
         hashes.update((_paper_content_hash(paper), _text_hash(paper)))
-        openings.append(_compact(paper.raw_text[:550]))
+        openings.append((_compact(paper.raw_text[:550]), _compact(paper.title)))
         for s in (paper.title, meta.get("title")):
             if isinstance(s, str) and s:
                 forbidden_titles.append(title_tokens(s))
@@ -622,6 +626,10 @@ def oral_references(
                         re_other.append(p)
                 if award_refs:
                     other_refs = re_other
+        # As in fetch mode, main-track peers only top up a basket that already has a Best/Award,
+        # Oral or Spotlight peer; with none, the pool stays empty and Stage 2 reports `unavailable`.
+        if not award_refs and not any(p.label in TOP_TIER_FALLBACK for p in other_refs):
+            other_refs = []
         # Keep the `target_awards` closest awards when non-award peers can fill the rest of K, and
         # expand toward K only when they cannot (e.g., ISCA).
         target_awards = min(len(award_refs), max(target_awards, k - len(other_refs)))
@@ -635,6 +643,8 @@ def oral_references(
         else audit_reference_pool(candidate, [], required_k=0, min_pages=min_pages)
     )
     selected_refs = [*award_refs[:target_awards], *other_pool.valid_refs[:need_other]]
+    if not award_refs and not any(p.label in TOP_TIER_FALLBACK for p in selected_refs):
+        selected_refs = []
     combined = audit_reference_pool(
         candidate, selected_refs, required_k=k, min_pages=min_pages, peer_provenance=provenance
     )

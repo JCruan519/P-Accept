@@ -16,7 +16,7 @@
 | :--- | :--- | :--- |
 | **$P(\text{Accept})$ (Oracle Consensus Merit)** | **17.7%** *(90% CI: 7.8%–38.8%)* | **0.94×** the ISCA base rate (18.9%) — de-noised probability of clearing the consensus bar ($s^* > \tau^*$, removing committee lottery noise $v_v/m_v$) |
 | **Single-Shot Committee Lottery ($P_{\text{1-shot}}$)** | **19.8%** *(90% CI: 11.4%–35.1%)* | Expected single-submission outcome under noisy $m$-reviewer committee variance ($v_v/m_v$; Arbuzov et al., 2026) |
-| **Positioning Tier** | **Borderline Reject** (`-0.08` log-odds lift) | Cutoffs at ISCA: Rej `<9%` · B-Rej `<21%` · B-Acc `<41%` · Acc `<58%` · Strong `≥58%` & Stage 2 `>50%` |
+| **Positioning Tier** | **Borderline Reject** (`-0.08` log-odds lift) | Cutoffs at ISCA: Rej `<9.4%` · B-Rej `<20.8%` · B-Acc `<40.7%` · Acc `<57.7%` · Strong `≥57.7%` & Stage 2 `>50%` |
 | **Target Venue** | **ISCA** ($\pi_v = 18.9\%$ · review noise $v=2.00, m=5.0$ ($\gamma_v=1.125$)) | Benchmarked against $K = 10$ prior-year accepted peers ($M = 3$ permutations) |
 | **Offline Evaluator** | `codex-cli:gpt-6.3-astra` | Strictly blind & offline (zero web search, automated leak audit passed) |
 | **Signal Breakdown** | Listwise `17.0%` · Direct Pairwise `19.1%` | Fused with pairwise weight $\alpha_{pw} = 0.35$ |
@@ -78,18 +78,18 @@
 
 ## Reference Pool & Protocol Receipt
 
-| # | Prior-Year Accepted Peer | Pages | Topic Sim | Source |
-| :---: | :--- | :---: | :---: | :--- |
-| 1 | Hybe: GPU-NPU Hybrid System for Efficient LLM Inference with Million-Token Context Window | 13 | `0.103` | Local PDF |
-| 2 | EOD: Enabling Low Latency GNN Inference via Near-Memory Concatenate Aggregation | 15 | `0.125` | Local PDF |
-| 3 | AiF: Accelerating On-Device LLM Inference Using In-Flash Processing | 15 | `0.119` | Local PDF |
-| 4 | H2-LLM: Hardware-Dataflow Co-Exploration for Heterogeneous Hybrid-Bonding-based Low-Batch LLM Inference | 17 | `0.143` | Local PDF |
-| 5 | Evaluating Ruche Networks: Physically Scalable, Cost-Effective, Bandwidth-Flexible NoCs | 14 | `0.085` | Local PDF |
-| 6 | LIA: A Single-GPU LLM Inference Acceleration with Cooperative AMX-Enabled CPU-GPU Computation and CXL Offloading | 15 | `0.092` | Local PDF |
-| 7 | CORD: Low-Latency, Bandwidth-Efficient and Scalable Release Consistency via Directory Ordering | 16 | `0.101` | Local PDF |
-| 8 | AMALI: An Analytical Model for Accurately Modeling LLM Inference on Modern GPUs | 14 | `0.084` | Local PDF |
-| 9 | Oaken: Fast and Efficient LLM Serving with Online-Offline Hybrid KV Cache Quantization | 16 | `0.083` | Local PDF |
-| 10 | UGPU: Dynamically Constructing Unbalanced GPUs for Enhanced Resource Efficiency | 14 | `0.099` | Local PDF |
+| # | Prior-Year Accepted Peer | Tier | Blind Rank | Pages | Topic Sim | Source |
+| :---: | :--- | :---: | :---: | :---: | :---: | :--- |
+| 1 | Hybe: GPU-NPU Hybrid System for Efficient LLM Inference with Million-Token Context Window | — | `#11.0` | 13 | `0.103` | Local PDF |
+| 2 | EOD: Enabling Low Latency GNN Inference via Near-Memory Concatenate Aggregation | — | `#7.7` | 15 | `0.125` | Local PDF |
+| 3 | AiF: Accelerating On-Device LLM Inference Using In-Flash Processing | — | `#1.0` | 15 | `0.119` | Local PDF |
+| 4 | H2-LLM: Hardware-Dataflow Co-Exploration for Heterogeneous Hybrid-Bonding-based Low-Batch LLM Inference | — | `#3.0` | 17 | `0.143` | Local PDF |
+| 5 | Evaluating Ruche Networks: Physically Scalable, Cost-Effective, Bandwidth-Flexible NoCs | — | `#2.0` | 14 | `0.085` | Local PDF |
+| 6 | LIA: A Single-GPU LLM Inference Acceleration with Cooperative AMX-Enabled CPU-GPU Computation and CXL Offloading | — | `#4.7` | 15 | `0.092` | Local PDF |
+| 7 | CORD: Low-Latency, Bandwidth-Efficient and Scalable Release Consistency via Directory Ordering | — | `#6.7` | 16 | `0.101` | Local PDF |
+| 8 | AMALI: An Analytical Model for Accurately Modeling LLM Inference on Modern GPUs | — | `#9.7` | 14 | `0.084` | Local PDF |
+| 9 | Oaken: Fast and Efficient LLM Serving with Online-Offline Hybrid KV Cache Quantization | — | `#6.0` | 16 | `0.083` | Local PDF |
+| 10 | UGPU: Dynamically Constructing Unbalanced GPUs for Enhanced Resource Efficiency | — | `#9.3` | 14 | `0.099` | Local PDF |
 
 ---
 

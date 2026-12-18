@@ -250,7 +250,8 @@ def _validate_subagent_payload(task: dict[str, Any], parsed: dict[str, Any]) -> 
         if pv:
             from p_accept.dossier import validate_dossier_payload
 
-            validate_dossier_payload(parsed, prompt_version=str(pv))
+            validated = validate_dossier_payload(parsed, prompt_version=str(pv))
+            parsed.update(validated)
         return
     if stage == "stage_a_rubric":
         from p_accept.rubric import validate_unified_rubric_payload

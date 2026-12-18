@@ -173,11 +173,11 @@ def classify_positioning(
     veto_capped = False
     sev = (fatal_flaw_severity or "").strip().lower()
     champ = (champion_strength or "").strip().lower().replace(" ", "_")
-    if "fatal" in sev and tier_idx > 2:
+    if sev == "fatal" and tier_idx > 2:
         tier_idx = 2  # Cap at Borderline Accept when a fatal flaw is identified
         tier = POSITIONING_TIERS[tier_idx]
         veto_capped = True
-    elif "major" in sev and champ in ("none", "weak") and tier_idx > 3:
+    elif sev == "major" and champ in ("none", "weak") and tier_idx > 3:
         tier_idx = 3  # Cap at Accept (never Strong Accept / Best-Paper caliber) when major flaw + weak champion
         tier = POSITIONING_TIERS[tier_idx]
         veto_capped = True

@@ -84,6 +84,7 @@ from p_accept.presets import (
     normalize_venue_name,
     peer_source_priority,
     read_peer_provenance,
+    resolve_preset,
     search_preset_peers,
 )
 from p_accept.ranking import (
@@ -150,7 +151,7 @@ def _lookup_venue_entry(
     cfg = yaml.safe_load(venues_yaml.read_text(encoding="utf-8")) or {}
     venues = cfg.get("venues") or {}
     key_map = {k.lower(): k for k in venues}
-    canon = key_map.get(venue.strip().lower())
+    canon = key_map.get(normalize_venue_name(venue).lower())
     if not canon:
         return None, {}, {}
     vinfo = venues[canon] if isinstance(venues[canon], dict) else {}
@@ -163,11 +164,17 @@ def _lookup_venue_entry(
 
 
 def lookup_venue_params(
-    venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML
+    venue: str, year: int | None = None, venues_yaml: Path = DEFAULT_VENUES_YAML, *, warn: bool = False
 ) -> tuple[float, float | None, float | None]:
     """Resolve (accept_rate pi_v, noise_ratio_v, n_reviewers) from configs/venues.yaml."""
     canon, vinfo, yinfo = _lookup_venue_entry(venue, year=year, venues_yaml=venues_yaml)
     if not canon:
+        if warn:
+            print(
+                f"WARNING: {venue.strip()} has no entry in {venues_yaml.name}, so P(Accept) uses acceptance rate 0.25 "
+                "without venue noise scaling. Pass --accept-rate to set the rate.",
+                file=sys.stderr,
+            )
         return 0.25, None, None
     pi_v = float(vinfo.get("default_accept_rate", 0.25))
     noise_v = float(vinfo["noise_ratio_v"]) if "noise_ratio_v" in vinfo else None
@@ -217,8 +224,10 @@ def _pin_venue_page_limit(directory: Path, venue: str, year: int | None, limit: 
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
 
-def _read_pinned_venue_page_limit(directory: Path | None) -> int | None:
-    """Read a pinned main-body page limit tag from refs_dir/venue_meta.json if present."""
+def _read_pinned_venue_page_limit(
+    directory: Path | None, *, venue: str | None = None, year: int | None = None
+) -> int | None:
+    """Read a pinned main-body page limit tag from refs_dir/venue_meta.json if it matches venue/year."""
     if directory is None:
         return None
     meta_path = directory / _VENUE_META_SIDECAR
@@ -228,7 +237,17 @@ def _read_pinned_venue_page_limit(directory: Path | None) -> int | None:
         data = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    raw = data.get("main_body_page_limit") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if venue and data.get("venue") and normalize_venue_name(str(data["venue"])).lower() != normalize_venue_name(venue).lower():
+        return None
+    if year is not None and data.get("year") is not None:
+        try:
+            if int(data["year"]) > int(year):
+                return None
+        except (TypeError, ValueError):
+            return None
+    raw = data.get("main_body_page_limit")
     return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else None
 
 
@@ -1133,6 +1152,7 @@ def _score_stage_d(
     n_refs: int,
     args: argparse.Namespace,
     prompt_ver: str = V41_PROMPT_VERSION,
+    ref_year: int | None = None,
 ) -> tuple[dict[str, Any], float]:
     """Run Stage D probability calibration (weighted PriorAdjusted default or explicit Borda)."""
     if len(per_model_results) == 1:
@@ -1173,9 +1193,10 @@ def _score_stage_d(
         feat_dict = {k: float(np.mean([fd[k] for fd in fdicts])) for k in fdicts[0]}
 
     raw_rec_off = getattr(args, "recency_offset", None)
+    eff_ref_year = ref_year if ref_year is not None else getattr(args, "ref_year", None)
     if raw_rec_off is not None:
         recency_offset = float(raw_rec_off)
-    elif args.year is not None and getattr(args, "ref_year", None) is not None and int(args.ref_year) >= int(args.year):
+    elif args.year is not None and eff_ref_year is not None and int(eff_ref_year) >= int(args.year):
         recency_offset = 0.0
     else:
         recency_offset = DEFAULT_FORWARD_YEAR_RECENCY_OFFSET
@@ -1259,6 +1280,22 @@ def _score_stage_d(
     return cal_pred, recency_offset
 
 
+def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
+    """Return the reference year auto-fetch will actually draw peers from.
+
+    The preset-first pipeline resolves a missing catalog year to the newest
+    older catalog (e.g. CVPR 2026 -> cvpr_2025). Labelling that cohort with
+    the requested year would misstate the peer provenance in the refs folder,
+    receipt, JSON payload and Stage 2 label, so the whole auto-fetch cohort
+    (preset plus OpenAlex/arXiv fill) uses the catalog year instead. Venues
+    without a preset catalog keep the requested year for the online sources.
+    """
+    preset = resolve_preset(venue, ref_year=requested_year)
+    if preset is not None and int(preset["year"]) < requested_year:
+        return int(preset["year"])
+    return requested_year
+
+
 def cmd_evaluate(args: argparse.Namespace) -> int:
     raw_pipeline = str(getattr(args, "pipeline", "v2") or "v2").strip()
     raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
@@ -1338,7 +1375,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     explicit_limit = getattr(args, "main_page_limit", None)
     refs_dir_hint = Path(args.refs_dir) if args.refs_dir else None
-    pinned_limit = explicit_limit or _read_pinned_venue_page_limit(refs_dir_hint)
+    pinned_limit = explicit_limit or _read_pinned_venue_page_limit(
+        refs_dir_hint, venue=args.venue, year=args.year
+    )
     if pinned_limit is None and not args.refs_dir:
         pinned_limit = lookup_venue_page_limit(args.venue, year=args.year)
     cand_main_pages = cand.metadata.get("main_body_pages") if cand_path.suffix.lower() == ".pdf" else None
@@ -1360,6 +1399,13 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         refs_dir = Path(args.refs_dir)
     else:
         auto_fetched = True
+        catalog_yr = _auto_fetch_ref_year(args.venue, prior_yr)
+        if catalog_yr != prior_yr:
+            print(
+                f"[0/4] No {args.venue} {prior_yr} preset catalog; using the {catalog_yr} "
+                f"catalog as the reference year."
+            )
+            prior_yr = catalog_yr
         safe_v = "".join(ch if ch.isalnum() else "_" for ch in args.venue.strip()) or "venue"
         refs_dir = Path(f"./refs_{safe_v}_{prior_yr}")
         eff_topic = (getattr(args, "ref_topic", "") or "").strip()
@@ -1491,7 +1537,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year)
+    yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year, warn=args.accept_rate is None)
     pi_v = float(args.accept_rate) if args.accept_rate is not None else yaml_pi
     if getattr(args, "no_noise_scaling", False):
         noise_v, n_rev = None, None
@@ -1573,6 +1619,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         n_refs=len(refs),
         args=args,
         prompt_ver=prompt_ver,
+        ref_year=prior_yr,
     )
 
     actual_vision_used = bool(
@@ -1749,7 +1796,9 @@ def _emit_page_limit_reject(
     token_mode: str,
 ) -> int:
     """Directly reject manuscripts whose main body is more than 2 pages below the venue limit (0 LLM tokens)."""
-    yaml_pi, noise_v, n_rev = lookup_venue_params(args.venue, year=args.year)
+    yaml_pi, noise_v, n_rev = lookup_venue_params(
+        args.venue, year=args.year, warn=getattr(args, "accept_rate", None) is None
+    )
     pi_v = float(args.accept_rate) if getattr(args, "accept_rate", None) is not None else yaml_pi
     display_title = cand.title.strip() if (cand.title and cand.title.strip()) else cand_path.name
     reason = (
@@ -1808,6 +1857,9 @@ def _emit_page_limit_reject(
         "compliant": True,
         "k_refs": 0,
         "permutations": 0,
+        "vision": False,
+        "pairwise": False,
+        "bidirectional_pairwise": False,
         "ref_selection": ref_selection,
         "offline_isolation_mode": "hard_sandbox",
         "main_body_pages": cand_main_pages,
@@ -1949,7 +2001,16 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
             return float(row["features_v2"][col])
         raise KeyError(f"Missing feature {col!r} in calibration row")
 
-    X = np.array([[_get(r, c) for c in cols] for r in rows], dtype=float)
+    def _features(row: dict[str, Any]) -> list[float]:
+        feats = {c: _get(row, c) for c in cols}
+        if "r_min_core" in feats:
+            # Fit the damped r_min_core that ComparativeRankResult.feature_dict_v2 serves.
+            # Stored feature rows (e.g. results/v26) hold the strict min.
+            low, second, _ = sorted(_get(row, k) for k in ("r_novelty", "r_methodology", "r_experiments"))
+            feats["r_min_core"] = 0.5 * low + 0.5 * second
+        return [feats[c] for c in cols]
+
+    X = np.array([_features(r) for r in rows], dtype=float)
     cal = PriorAdjustedCalibrator.fit(X, y, cols, metadata={"source": args.features_json})
     cal.save(args.out)
     print(f"Fitted PriorAdjustedCalibrator (N={len(y)}, d={len(cols)}, prev={cal.train_prevalence:.3f}, C={cal.c_reg}) -> {args.out}")

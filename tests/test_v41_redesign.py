@@ -1872,10 +1872,21 @@ def test_step1_page_limit_pinning_and_direct_reject(tmp_path: Path, monkeypatch)
         ])
     ) == 0
     rej_payload = json.loads(out_rej.with_suffix(".json").read_text(encoding="utf-8"))
+    rej_md = out_rej.read_text(encoding="utf-8")
     assert rej_payload["calibration"]["positioning"]["tier_key"] == "reject"
     assert rej_payload["calibration"]["page_limit_rejected"] is True
     assert rej_payload["calibration"]["main_body_pages"] == 4
     assert rej_payload["calibration"]["main_body_page_limit"] == 8
+    assert "vision `OFF`" in rej_md and "pairwise `OFF`" in rej_md
+    assert "#0.5" not in build_report_html(rej_payload, lang="en")
+    assert cli_mod._read_pinned_venue_page_limit(refs_dir, venue="ISCA", year=2026) is None
+    assert cli_mod._read_pinned_venue_page_limit(refs_dir, venue="ICML", year=2026) == 8
+    # Prior-year fetch-refs (2025) still enforces the gate when evaluating for target year 2026
+    refs_2025 = tmp_path / "refs_icml_2025"
+    assert cli_mod.cmd_fetch_refs(
+        parser.parse_args(["fetch-refs", "--venue", "ICML", "--year", "2025", "--source", "local", "--local-dir", str(src_refs), "--out-dir", str(refs_2025)])
+    ) == 0
+    assert cli_mod._read_pinned_venue_page_limit(refs_2025, venue="ICML", year=2026) == 8
 
     # 6-page main body (>= 8 - 2) passes the gate and reaches evaluator creation
     ok_6p = _make_v41_pdf(tmp_path / "ok_6p.pdf", "1. Introduction\nSubstantive content.", n_pages=6)

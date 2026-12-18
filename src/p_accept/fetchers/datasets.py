@@ -423,7 +423,7 @@ def suggest_same_field_papers(
     preset, matches = search_preset_peers(
         candidate_text or topic, venue, ref_year=year, top_k=limit, candidate_title=candidate_title
     )
-    if preset is not None:
+    if preset is not None and int(preset["year"]) <= int(year):
         return [
             {
                 "title": paper["title"],
@@ -822,7 +822,7 @@ def fetch_open_access_peers(
         candidate_text or topic, venue, ref_year=year, top_k=max(40, k),
         candidate_title=candidate_title,
     )
-    if preset is not None:
+    if preset is not None and int(preset["year"]) <= int(year):
         result = download_preset_peers(
             preset, matches, k=k, cache_dir=Path(out_dir), max_attempts=max(40, k)
         )
