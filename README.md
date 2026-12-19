@@ -6,7 +6,9 @@
 
 **Compare your draft with real papers accepted at your target conference. Get an acceptance estimate and a review you can use to revise it.**
 
-[English](README.md) · [简体中文](README_CN.md) · [How it works (YouTube)](https://youtu.be/Ruo38LDmRMA) · [Quick start](#quick-start) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
+**How P-Accept works** · [English video (YouTube)](https://youtu.be/ANQ8s4Qlc74) · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1gtU5zcEC9)
+
+[English](README.md) · [简体中文](README_CN.md) · [Quick start](#quick-start) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
 
 [![Version](https://img.shields.io/badge/version-v4.1-0f172a.svg)](pyproject.toml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-1d4ed8.svg)](pyproject.toml)
@@ -37,6 +39,8 @@ Even v3.0 could give Paper B a high score. In v4.1 the reviewer considers two qu
 | **Credibility** | Do the proofs, experiments, and comparisons support those claims? |
 
 That distinction matters when you revise. If the idea is strong but the evidence is thin, a well-chosen experiment could help. If a simpler method already solves the problem, adding more tables may do little.
+
+**How P-Accept assesses novelty** · [English video (YouTube)](https://youtu.be/Ruo38LDmRMA) · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1URUBzfEJx/)
 
 [![In 243 simulated comparisons the lower-novelty profile tied or won 220 times with v2.7, 182 times with v4 ruler, and zero times with v4.1.](figures/v41_novelty.svg)](results/v41/v41_cv_summary.json)
 
