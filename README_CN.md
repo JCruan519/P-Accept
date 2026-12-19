@@ -6,7 +6,9 @@
 
 **把你的稿件和目标会议真正录用的论文放在一起盲评，估算录用概率，找出最值得修改的地方。**
 
-[English](README.md) · [简体中文](README_CN.md) · 原理讲解（[哔哩哔哩](https://www.bilibili.com/video/BV1URUBzfEJx/) / [YouTube](https://youtu.be/Ruo38LDmRMA)） · [快速上手](#快速上手) · [中文报告示例](examples/example_report_ICLR2025_Oral_zh.pdf) · [实验结果](RESULTS.md)
+**P-Accept 的整体原理** · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1gtU5zcEC9) · [English video (YouTube)](https://youtu.be/ANQ8s4Qlc74)
+
+[English](README.md) · [简体中文](README_CN.md) · [快速上手](#快速上手) · [中文报告示例](examples/example_report_ICLR2025_Oral_zh.pdf) · [实验结果](RESULTS.md)
 
 [![版本](https://img.shields.io/badge/version-v4.1-0f172a.svg)](pyproject.toml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-1d4ed8.svg)](pyproject.toml)
@@ -37,6 +39,8 @@ P-Accept 默认从目标会议上一年录用的论文中找出十篇相关工�
 | **可信度** | 论文给出的证明、实验和对比，能支撑它的核心结论吗？ |
 
 这两个问题的答案会直接影响你怎么改论文。如果想法有价值，但证据还不够，一个设计得当的实验就可能很有帮助。如果更简单的方法已经能解决同一个问题，再加几张表格又能带来多少价值？
+
+**P-Accept 如何判断论文的创新性** · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1URUBzfEJx/) · [English video (YouTube)](https://youtu.be/Ruo38LDmRMA)
 
 [![243 组模拟比较中，创新性较低的方案打平或胜出的次数分别为 v2.7 的 220 次、v4 ruler 的 182 次和 v4.1 的 0 次。](figures/v41_novelty_zh.svg)](results/v41/v41_cv_summary.json)
 
