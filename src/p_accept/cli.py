@@ -1,4 +1,4 @@
-"""Command-line interface for P-Accept: fetch-refs, blind, evaluate, calibrate, report."""
+"""Command-line interface for P-Accept: fetch-refs, blind, evaluate, calibrate, report, figures."""
 
 from __future__ import annotations
 
@@ -2033,6 +2033,34 @@ def cmd_render_pdf(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_figures(args: argparse.Namespace) -> int:
+    """Measure every figure of a PDF. Calls no model and never touches P(Accept)."""
+    from p_accept.figures import check_figures, format_figures_markdown
+
+    cand_path = Path(args.candidate)
+    if not cand_path.exists():
+        print(f"Candidate not found: {cand_path}", file=sys.stderr)
+        return 1
+    if cand_path.suffix.lower() != ".pdf":
+        print(f"`p-accept figures` reads figures from a PDF; got {cand_path.name}", file=sys.stderr)
+        return 1
+    result = check_figures(cand_path)
+    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_figure_check.md")
+    # Only a trailing .md or .json is an extension; other dots are part of the name ("paper.v2").
+    known_suffix = out_raw.suffix.lower() in {".md", ".json"}
+    out_md = out_raw.with_suffix(".md") if known_suffix else out_raw.with_name(out_raw.name + ".md")
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    out_md.write_text(format_figures_markdown(result, lang=args.lang), encoding="utf-8")
+    out_md.with_suffix(".json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    summary = result["summary"]
+    print(
+        f"Figure check (measured, 0 model calls): {summary['figures']} figures | "
+        f"small lettering {summary['small_text']} | low-resolution image {summary['low_resolution_image']} | "
+        f"Type 3 fonts {summary['type3_font']} -> {out_md}"
+    )
+    return 0
+
+
 def cmd_wizard(args: argparse.Namespace) -> int:
     """Interactive terminal walkthrough for running P-Accept without memorizing flags."""
     print("=== P-Accept Interactive Evaluation Wizard ===\n")
@@ -2284,6 +2312,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--engine", choices=["auto", "chrome", "matplotlib"], default="auto", help="PDF rendering engine (default: auto)")
     p_pdf.add_argument("--lang", choices=["en", "zh"], default="en", help="PDF report language: en (English, default) or zh (Simplified Chinese)")
     p_pdf.set_defaults(func=cmd_render_pdf)
+
+    p_fig = sub.add_parser("figures", help="Measure every figure of a PDF (lettering size, image resolution, Type 3 fonts); no model call, not part of P(Accept)")
+    p_fig.add_argument("--candidate", required=True, help="Path to candidate PDF")
+    p_fig.add_argument("--out", default=None, help="Output report path (writes .md and .json; default: ./<candidate>_figure_check.md)")
+    p_fig.add_argument("--lang", choices=["en", "zh"], default="en", help="Report language: en (English, default) or zh (Simplified Chinese)")
+    p_fig.set_defaults(func=cmd_figures)
 
     p_cal = sub.add_parser("calibrate", help="Fit prior-odds weighted or monotone Firth-Jeffreys Borda calibration weights")
     p_cal.add_argument("--features-json", required=True)
