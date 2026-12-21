@@ -2034,7 +2034,8 @@ def cmd_render_pdf(args: argparse.Namespace) -> int:
 
 
 def cmd_figures(args: argparse.Namespace) -> int:
-    """Measure every figure of a PDF. Calls no model and never touches P(Accept)."""
+    """Measure every figure of a PDF; with --review, also ask a model a fixed checklist. Never touches P(Accept)."""
+    from p_accept.figure_report import build_figures_html, format_review_markdown
     from p_accept.figures import check_figures, format_figures_markdown
 
     cand_path = Path(args.candidate)
@@ -2050,11 +2051,41 @@ def cmd_figures(args: argparse.Namespace) -> int:
     known_suffix = out_raw.suffix.lower() in {".md", ".json"}
     out_md = out_raw.with_suffix(".md") if known_suffix else out_raw.with_name(out_raw.name + ".md")
     out_md.parent.mkdir(parents=True, exist_ok=True)
-    out_md.write_text(format_figures_markdown(result, lang=args.lang), encoding="utf-8")
+    if args.review and result["figures"]:
+        from p_accept.figure_review import apply_review, run_review
+
+        spec, reason = resolve_evaluator_spec(args.model)
+        violations = validate_model_gate([spec])
+        if violations and not args.allow_weak_model:
+            print("Figure review not run:\n  " + "\n  ".join(violations), file=sys.stderr)
+            return 2
+        is_host = _is_host_subagent_spec(spec)
+        subagent_dir = Path(args.subagent_dir) if args.subagent_dir else out_md.parent / ".p_accept_subagent"
+        checkpoint = _resolve_checkpoint(no_cache=args.no_cache, checkpoint_arg=args.checkpoint, is_host_subagent=is_host, subagent_dir=subagent_dir)
+        print(f"Figure review: {spec} ({reason}); scope {args.review}, {args.passes} pass(es). This step uses tokens and is not part of P(Accept).")
+        try:
+            request, answers = run_review(
+                cand_path, result, create_evaluator(spec), work_dir=out_md.with_name(out_md.stem + "_figures"),
+                scope=args.review, passes=args.passes, lang=args.lang, checkpoint=checkpoint,
+            )  # fmt: skip
+        except SubagentTasksPending as pending:
+            resume = f"p-accept figures --candidate {cand_path} --review {args.review} --passes {args.passes} --model {args.model} --lang {args.lang} --out {out_md}" + (" --html" if args.html else "")
+            assert checkpoint is not None
+            return _emit_pending_subagent_instructions(pending, subagent_dir=subagent_dir, checkpoint_path=checkpoint.path, model_spec=spec, resume_cmd=resume)
+        except (RuntimeError, ValueError) as exc:
+            print(f"Figure review not run: {exc}", file=sys.stderr)
+            return 1
+        appendix = [entry["num"] for entry in request["figures"] if entry["after_references"]]
+        apply_review(result, answers, scope=args.review, model=spec, appendix=appendix)
+    reviewed = bool(result.get("review"))
+    out_md.write_text((format_review_markdown if reviewed else format_figures_markdown)(result, lang=args.lang), encoding="utf-8")
     out_md.with_suffix(".json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    if args.html:
+        out_md.with_suffix(".html").write_text(build_figures_html(result, cand_path, lang=args.lang), encoding="utf-8")
     summary = result["summary"]
+    kind = f"measured + model review, {result['model_calls']} model calls" if reviewed else "measured, 0 model calls"
     print(
-        f"Figure check (measured, 0 model calls): {summary['figures']} figures | "
+        f"Figure check ({kind}): {summary['figures']} figures | "
         f"small lettering {summary['small_text']} | low contrast {summary['low_contrast_text']} | "
         f"low-resolution image {summary['low_resolution_image']} | look-alike colors {summary['confusable_colors']} | "
         f"Type 3 fonts {summary['type3_font']} -> {out_md}"
@@ -2318,6 +2349,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_fig.add_argument("--candidate", required=True, help="Path to candidate PDF")
     p_fig.add_argument("--out", default=None, help="Output report path (writes .md and .json; default: ./<candidate>_figure_check.md)")
     p_fig.add_argument("--lang", choices=["en", "zh"], default="en", help="Report language: en (English, default) or zh (Simplified Chinese)")
+    p_fig.add_argument("--html", action="store_true", help="Also write a self-contained HTML page that shows every figure beside its findings")
+    p_fig.add_argument(
+        "--review", nargs="?", const="main", choices=["first", "main", "all"], default=None,
+        help="Off by default. Also ask a vision model a fixed checklist about the figures (uses tokens; a cloud model receives the figures and the abstract). "
+        "first: Figure 1 only; main: figures up to the reference list (the default when the flag is given without a value); all: every figure. At most 12 figures are read.",
+    )  # fmt: skip
+    p_fig.add_argument("--passes", type=int, choices=[1, 2], default=2, help="Independent model passes for --review (default 2: a model finding is shown only if both passes report it). 1 costs half as much and reports more that is doubtful")
+    p_fig.add_argument("--model", default="auto", help="Model for --review, as in `p-accept evaluate` (default: auto). It must be able to read images")
+    p_fig.add_argument("--allow-weak-model", action="store_true", help="Let --review run with a model the weak-model gate would refuse")
+    p_fig.add_argument("--subagent-dir", default=None, help="Where host-subagent tasks for --review are written (default: .p_accept_subagent beside the report)")
+    p_fig.add_argument("--checkpoint", default=None, help="Optional JSONL cache file for --review answers (default: ~/.cache/p-accept/eval_cache.jsonl)")
+    p_fig.add_argument("--no-cache", action="store_true", help="Do not reuse cached --review answers")
     p_fig.set_defaults(func=cmd_figures)
 
     p_cal = sub.add_parser("calibrate", help="Fit prior-odds weighted or monotone Firth-Jeffreys Borda calibration weights")
