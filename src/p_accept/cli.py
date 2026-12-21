@@ -2055,7 +2055,8 @@ def cmd_figures(args: argparse.Namespace) -> int:
     summary = result["summary"]
     print(
         f"Figure check (measured, 0 model calls): {summary['figures']} figures | "
-        f"small lettering {summary['small_text']} | low-resolution image {summary['low_resolution_image']} | "
+        f"small lettering {summary['small_text']} | low contrast {summary['low_contrast_text']} | "
+        f"low-resolution image {summary['low_resolution_image']} | look-alike colors {summary['confusable_colors']} | "
         f"Type 3 fonts {summary['type3_font']} -> {out_md}"
     )
     return 0
@@ -2313,7 +2314,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--lang", choices=["en", "zh"], default="en", help="PDF report language: en (English, default) or zh (Simplified Chinese)")
     p_pdf.set_defaults(func=cmd_render_pdf)
 
-    p_fig = sub.add_parser("figures", help="Measure every figure of a PDF (lettering size, image resolution, Type 3 fonts); no model call, not part of P(Accept)")
+    p_fig = sub.add_parser("figures", help="Measure every figure of a PDF (lettering size and contrast, image resolution, look-alike colors, Type 3 fonts); no model call, not part of P(Accept)")
     p_fig.add_argument("--candidate", required=True, help="Path to candidate PDF")
     p_fig.add_argument("--out", default=None, help="Output report path (writes .md and .json; default: ./<candidate>_figure_check.md)")
     p_fig.add_argument("--lang", choices=["en", "zh"], default="en", help="Report language: en (English, default) or zh (Simplified Chinese)")
