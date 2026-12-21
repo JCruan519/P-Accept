@@ -722,7 +722,7 @@ def check_figures(pdf_path: str | Path) -> dict[str, Any]:
             "confusable_colors": codes["confusable_colors"],
             "type3_font": codes["type3_font"],
         },
-        "model_calls": 0,
+        "model_calls": 0,  # the measured layer never calls a model; the optional review adds its own count
         "part_of_p_accept": False,
     }
 
@@ -787,6 +787,29 @@ _TEXT = {
 }
 
 
+def describe_finding(figure: dict[str, Any], finding: dict[str, Any], *, lang: str = "en") -> tuple[str, str, str]:
+    """A measured finding of `figure` in words: (level label, name, what was measured and what to do)."""
+    text = _TEXT["zh" if lang == "zh" else "en"]
+    lettering = figure.get("lettering") or {}
+    contrast = figure.get("contrast") or {}
+    pairs = (figure.get("colors") or {}).get("confusable_pairs", [])
+    shown_pairs = text["pair"].format(a=pairs[0]["colors"][0], b=pairs[0]["colors"][1]) if pairs else ""
+    if len(pairs) > 1:
+        shown_pairs += text["more_pairs"].format(n=len(pairs) - 1)
+    detail = text[finding["code"]].format(
+        share=round(100 * lettering.get("share_below_6pt", 0)),
+        share5=round(100 * lettering.get("share_below_5pt", 0)),
+        smallest=lettering.get("smallest_pt"),
+        dpi=finding.get("dpi"),
+        low_share=round(100 * contrast.get("share_below_3", 0)),
+        ratio=contrast.get("lowest_ratio"),
+        ink=(contrast.get("lowest_pair") or ["", ""])[0],
+        behind=(contrast.get("lowest_pair") or ["", ""])[1],
+        pairs=shown_pairs,
+    )
+    return text["levels"][finding["level"]], text["names"][finding["code"]], detail
+
+
 def format_figures_markdown(result: dict[str, Any], *, lang: str = "en") -> str:
     """Markdown report for the result of `check_figures`."""
     text = _TEXT["zh" if lang == "zh" else "en"]
@@ -810,25 +833,9 @@ def format_figures_markdown(result: dict[str, Any], *, lang: str = "en") -> str:
             lines += ["", f"## {text['figure'].format(number=figure['number'], page=figure['page'])}", ""]
             caption = figure["caption"]
             lines += [f"> {caption[:160]}{'...' if len(caption) > 160 else ''}", ""]
-            lettering = figure["lettering"] or {}
-            contrast = figure["contrast"] or {}
-            pairs = (figure["colors"] or {}).get("confusable_pairs", [])
-            shown_pairs = text["pair"].format(a=pairs[0]["colors"][0], b=pairs[0]["colors"][1]) if pairs else ""
-            if len(pairs) > 1:
-                shown_pairs += text["more_pairs"].format(n=len(pairs) - 1)
             for finding in figure["findings"]:
-                detail = text[finding["code"]].format(
-                    share=round(100 * lettering.get("share_below_6pt", 0)),
-                    share5=round(100 * lettering.get("share_below_5pt", 0)),
-                    smallest=lettering.get("smallest_pt"),
-                    dpi=finding.get("dpi"),
-                    low_share=round(100 * contrast.get("share_below_3", 0)),
-                    ratio=contrast.get("lowest_ratio"),
-                    ink=(contrast.get("lowest_pair") or ["", ""])[0],
-                    behind=(contrast.get("lowest_pair") or ["", ""])[1],
-                    pairs=shown_pairs,
-                )
-                lines.append(f"- **{text['levels'][finding['level']]}: {text['names'][finding['code']]}.** {detail}")
+                level, name, detail = describe_finding(figure, finding, lang=lang)
+                lines.append(f"- **{level}: {name}.** {detail}")
     if result["captions_not_located"]:
         lines += ["", text["missed"].format(numbers=", ".join(str(n) for n in result["captions_not_located"]))]
     lines += ["", text["notes"], ""]
