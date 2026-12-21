@@ -8,6 +8,8 @@
 
 **How P-Accept works** · [English video (YouTube)](https://youtu.be/ANQ8s4Qlc74) · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1gtU5zcEC9)
 
+**Full deep-dive explainer** · [English video (YouTube)](https://youtu.be/Ruo38LDmRMA) · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1URUBzfEJx/)
+
 [English](README.md) · [简体中文](README_CN.md) · [Quick start](#quick-start) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
 
 [![Version](https://img.shields.io/badge/version-v4.1-0f172a.svg)](pyproject.toml)
