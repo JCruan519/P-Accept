@@ -267,6 +267,26 @@ def test_running_header_is_not_part_of_a_figure_at_the_top_of_a_page(tmp_path: P
     assert figure["bbox"][1] == pytest.approx(39, abs=2)
 
 
+def test_table_rule_just_above_a_figure_does_not_pull_table_rows_into_it(tmp_path: Path) -> None:
+    doc = pymupdf.open()
+    page = _new_page(doc)
+    _paragraph(page, 72)
+    # The last two rows of a table and its bottom rule, which TeX sets as a thin filled bar.
+    page.insert_text((110, 180), "Model-A 120 0.271 0.183", fontsize=7.8)
+    page.insert_text((110, 190), "Model-B 60 0.344 0.149", fontsize=7.8)
+    page.draw_rect(pymupdf.Rect(108, 194, 504, 194.8), color=None, fill=(0, 0, 0))
+    _plot_box(page, pymupdf.Rect(110, 200, 500, 380))
+    page.insert_text((130, 230), "accuracy", fontsize=9)
+    page.insert_text((108, 400), "Figure 1: Accuracy against cost.", fontsize=9)
+    doc.save(tmp_path / "draft.pdf")
+    doc.close()
+
+    figure = check_figures(tmp_path / "draft.pdf")["figures"][0]
+    assert figure["bbox"][1] > 194.8  # the box starts below the rule
+    assert figure["lettering"]["characters"] == 8  # "accuracy" only: the table rows are not figure lettering
+    assert figure["lettering"]["median_pt"] == 9.0
+
+
 def test_sentence_starting_with_a_figure_number_does_not_hide_the_real_figure(tmp_path: Path) -> None:
     doc = pymupdf.open()
     page = _new_page(doc)

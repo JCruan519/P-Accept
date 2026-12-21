@@ -151,14 +151,23 @@ def _visible_drawings(page: pymupdf.Page) -> list[dict[str, Any]]:
     return shown
 
 
+def _is_typeset_rule(item: dict[str, Any]) -> bool:
+    """A thin filled bar without an outline: how TeX sets the rules of a table, a header or a footnote."""
+    box = item["rect"]
+    return item["fill"] is not None and item["color"] is None and box.height <= 1.5 and box.width >= 8
+
+
 def _graphics(
-    page: pymupdf.Page, drawings: list[dict[str, Any]], clip: pymupdf.Rect | None = None
+    page: pymupdf.Page, drawings: list[dict[str, Any]], clip: pymupdf.Rect | None = None, *, with_rules: bool = False
 ) -> list[pymupdf.Rect]:
     """Boxes of embedded images and of clusters of vector drawings, without page-sized backgrounds.
 
     With `clip`, only drawings that lie entirely inside it are clustered, so a rule or frame elsewhere on
-    the page cannot tie them to other graphics.
+    the page cannot tie them to other graphics. Typeset rules are left out unless `with_rules` is set: the
+    bottom rule of a table that sits just above a figure would otherwise pull the table's last row into it.
     """
+    if not with_rules:
+        drawings = [item for item in drawings if not _is_typeset_rule(item)]
     boxes = [pymupdf.Rect(info["bbox"]) for info in page.get_image_info() or []]
     boxes += [pymupdf.Rect(r) for r in page.cluster_drawings(clip=clip, drawings=drawings, x_tolerance=6, y_tolerance=6)]
     kept = []
@@ -284,6 +293,9 @@ def _locate_figure(
         # to other graphics. Cluster again, using only what lies in the caption's own span above it.
         region = pymupdf.Rect(left, 0.04 * height, right, cap.y1 + 6)
         found = graphics_area(_graphics(page, drawings, clip=region), under_caption=True)
+    if found is None:
+        # A figure drawn only with typeset rules, such as a table set as a figure.
+        found = graphics_area(_graphics(page, drawings, with_rules=True), under_caption=True)
     if found is None:
         return None
     area, cut = found
