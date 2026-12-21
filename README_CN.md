@@ -8,6 +8,8 @@
 
 **P-Accept 的整体原理** · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1gtU5zcEC9) · [English video (YouTube)](https://youtu.be/ANQ8s4Qlc74)
 
+**完整科普视频（全面讲解）** · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1URUBzfEJx/) · [English video (YouTube)](https://youtu.be/Ruo38LDmRMA)
+
 [English](README.md) · [简体中文](README_CN.md) · [快速上手](#快速上手) · [中文报告示例](examples/example_report_ICLR2025_Oral_zh.pdf) · [实验结果](RESULTS.md)
 
 [![版本](https://img.shields.io/badge/version-v4.1-0f172a.svg)](pyproject.toml)
