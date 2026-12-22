@@ -126,6 +126,18 @@ Ask your agent to use **Min** for a first look or add `--token-mode standard` fo
 3. **Rank and challenge.** Reviewers compare papers in different orders, check selected pairs in both directions, and look for evidence that supports or rules out serious objections.
 4. **Estimate acceptance.** P-Accept combines the comparisons with historical review data and the venue's acceptance rate. The report includes an uncertainty interval.
 
+### Optional search by paper type and date
+
+Ask your agent to find recent surveys or methods on the same research question. The agent checks the papers and prepares a local manifest. The default single-venue preset search stays unchanged.
+
+```bash
+p-accept select-peers --candidate draft.pdf --venue ACL --year 2026 \
+  --manifest papers.json --paper-type survey --since 2025-01-01 --as-of 2025-12-31 \
+  --out-dir selected-refs
+```
+
+On success, use `--refs-dir selected-refs` in `p-accept evaluate` for the same venue and year. Only matches from the preceding edition's main proceedings enter the folder. Other venues and preprints stay in the separate `context_only` list. A shortfall stops selection. See the [input format and checks](.agents/skills/p-accept/references/peer_selection.md).
+
 ### Can I use this outside AI?
 
 Yes. For example, use `--venue MICRO` for computer architecture. Run `p-accept presets` to see available conference years. For a custom venue, supply relevant accepted PDFs and the historical acceptance rate. This example uses a 25% rate.

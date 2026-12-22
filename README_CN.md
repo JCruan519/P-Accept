@@ -124,6 +124,18 @@ Kinetix 在创新性上排第 2，实验排名则接近第 5。[评审速览](fi
 3. **多轮比较与质疑。** 审稿人按不同顺序阅读并排名，选取部分论文交换顺序做两两比较，再查找能够证实或排除重大质疑的证据。
 4. **估算录用概率。** 程序结合比较结果、历史评审数据和目标会议录用率给出估计值，报告中也会提供不确定性区间。
 
+### 按论文类型和时间筛选（可选）
+
+需要比较同期工作时，可以请 Agent 自行查找研究问题相近的综述或方法论文，核实来源并在本地生成清单。默认流程仍从目标会议的预置目录中选文。
+
+```bash
+p-accept select-peers --candidate draft.pdf --venue ACL --year 2026 \
+  --manifest papers.json --paper-type survey --since 2025-01-01 --as-of 2025-12-31 \
+  --out-dir selected-refs
+```
+
+筛选成功后，运行 `p-accept evaluate` 时保持相同的会议和年份，传入 `--refs-dir selected-refs`。只有与上一届目标会议主会论文集匹配的论文会进入该目录。其他会议论文和预印本单独列在 `context_only` 中，数量不足时程序报告缺口。详见[清单格式与核验规则](.agents/skills/p-accept/references/peer_selection.md)。
+
 ### AI 以外的领域也可以用吗？
 
 可以。例如，体系结构论文可以用 `--venue MICRO`。运行 `p-accept presets` 查看已收录的会议及年份。对于自定义会议，请提供同领域已录用论文的 PDF 和历史录用率。下面的例子假设录用率为 25%。

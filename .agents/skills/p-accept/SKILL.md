@@ -100,6 +100,12 @@ Ask the user for:
 3. **Option C — Guided Agent Gathering (proceedings sites / DBLP / OpenReview):**
    Gather the required number of accepted papers from the target venue's previous year into `./refs_<VENUE>_<PRIOR_YEAR>/*.pdf` **before** entering the offline evaluation step.
 
+4. **Optional agent search by paper type and date (explicit request only)**
+   - Keep Option A as the default. When the user requests this search, do the research yourself. Infer the paper type and research question locally. Use public topic terms and synonyms without uploading the draft, unpublished title or excerpts.
+   - During Step 1, check abstracts, methods and publication records. Match surveys with surveys of the same subject and methods with work on comparable tasks. Prefer recent accepted work and distinguish the main track from Findings and workshops.
+   - Collect public PDFs and prepare the local inputs in [the selection guide](references/peer_selection.md). Use the submission cutoff or an earlier user cutoff, capped at the search date. Never send the manifest, search notes or source metadata to the blind evaluators.
+   - Run `p-accept select-peers` with the selected mode's K. Use only the new output directory as `--refs-dir` on success. Keep `context_only` papers outside the evaluation. On shortfall, search again within the same constraints before reporting the gap. Preserve the usual calibration, recency adjustment and Stage 2 rules.
+
 > **Important:** Download/collect all reference papers in Step 1 **before** Step 2 begins. Never access the internet during Step 2. When gathering `<Venue> <Year>` online in Step 1, also check and return the target year's `main_body_page_limit` tag (zero extra evaluation tokens) and pin it via `--main-page-limit <N>` (or `venue_meta.json` via `fetch-refs` / `search-peers`); `p-accept evaluate` directly rejects drafts whose main-body page count is `< main_body_page_limit - 2` before running any LLM calls.
 
 ---

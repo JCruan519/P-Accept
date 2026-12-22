@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date
 from itertools import chain, islice
 from pathlib import Path
 from typing import Any
@@ -77,6 +78,7 @@ from p_accept.oral import (
     recency_adjusted_score,
     search_oral_peers,
 )
+from p_accept.peer_selection import PAPER_TYPES, select_peers, validate_selection
 from p_accept.presets import (
     download_preset_peers,
     list_presets,
@@ -347,6 +349,35 @@ def cmd_search_peers(args: argparse.Namespace) -> int:
                 print(pdf)
         if page_limit is not None:
             print(f"[Step 1] Venue main_body_page_limit={page_limit} ({args.venue}{f' {args.year}' if args.year else ''})")
+    return 0
+
+
+def cmd_select_peers(args: argparse.Namespace) -> int:
+    """Prepare a local cohort without calling an evaluator or changing evaluate defaults."""
+    try:
+        report = select_peers(
+            _load_candidate(args.candidate), args.manifest,
+            venue=args.venue, year=args.year, paper_type=args.paper_type,
+            since=args.since, as_of=args.as_of, k=args.k, out_dir=args.out_dir,
+            proceedings=args.proceedings,
+        )
+    except (OSError, RuntimeError):
+        print("Cannot read the local inputs or write the selected papers.", file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"Cannot select peers: {exc}", file=sys.stderr)
+        return 2
+
+    print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+    if not report["ready"]:
+        if report["index"] == "unavailable":
+            print("No usable index for the exact edition. Supply --proceedings.", file=sys.stderr)
+        print(
+            f"No pool created. Shortfall: {report['shortfall']}/{args.k}. "
+            f"Low relevance: {report['low_relevance']}. Context-only papers cannot fill the gap.",
+            file=sys.stderr,
+        )
+        return 2
     return 0
 
 
@@ -1375,6 +1406,12 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     explicit_limit = getattr(args, "main_page_limit", None)
     refs_dir_hint = Path(args.refs_dir) if args.refs_dir else None
+    if refs_dir_hint is not None:
+        try:
+            validate_selection(refs_dir_hint, args.venue, args.year, prior_yr)
+        except (ValueError, OSError):
+            print("Invalid select-peers receipt, edition or files. Rebuild the pool.", file=sys.stderr)
+            return 2
     pinned_limit = explicit_limit or _read_pinned_venue_page_limit(
         refs_dir_hint, venue=args.venue, year=args.year
     )
@@ -2163,6 +2200,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--main-page-limit", type=int, default=None, help="Optional target-year main-body page limit tag to pin into --download-dir")
     p_search.add_argument("--json", action="store_true", help="Print JSON")
     p_search.set_defaults(func=cmd_search_peers)
+
+    p_select = sub.add_parser(
+        "select-peers", help="Audit an optional local manifest and stage only target-venue accepted PDFs"
+    )
+    p_select.add_argument("--candidate", type=Path, required=True, help="Candidate PDF, text or Markdown")
+    p_select.add_argument("--venue", required=True, help="Target conference acronym")
+    p_select.add_argument("--year", type=int, required=True, help="Submission year (selects the preceding edition)")
+    p_select.add_argument("--manifest", type=Path, required=True, help="JSON array describing local papers")
+    p_select.add_argument("--paper-type", choices=PAPER_TYPES, required=True, help="Required manuscript type")
+    p_select.add_argument("--since", type=date.fromisoformat, required=True, help="Earliest date, inclusive (YYYY-MM-DD)")
+    p_select.add_argument("--as-of", type=date.fromisoformat, required=True, help="Cutoff, inclusive (YYYY-MM-DD)")
+    p_select.add_argument("--proceedings", type=Path, help="Local target proceedings index in place of the preset")
+    p_select.add_argument("--k", type=int, default=STANDARD_MIN_K, help="Required number of accepted peers")
+    p_select.add_argument("--out-dir", type=Path, required=True, help="New directory to use as --refs-dir")
+    p_select.set_defaults(func=cmd_select_peers)
 
     p_fetch = sub.add_parser("fetch-refs", help="Assemble a reference pool of prior-year accepted papers")
     p_fetch.add_argument("--venue", required=True, help="Target conference acronym (e.g., ICLR, ISCA, ASPLOS)")
