@@ -1,6 +1,6 @@
 <div align="center">
 
-# P-Accept v4.1
+<h1><img src="figures/p_accept_icon.svg" width="40" height="40" alt="P-Accept" align="absmiddle">&nbsp; P-Accept v4.2</h1>
 
 ### Know where your paper stands — *before* you wait months for reviews.
 
@@ -10,9 +10,9 @@
 
 **Full deep-dive explainer** · [English video (YouTube)](https://youtu.be/Ruo38LDmRMA) · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1URUBzfEJx/)
 
-[English](README.md) · [简体中文](README_CN.md) · [Quick start](#quick-start) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
+[English](README.md) · [简体中文](README_CN.md) · [Quick start](#quick-start) · [Local GUI](#local-gui-workbench-new-in-v42) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
 
-[![Version](https://img.shields.io/badge/version-v4.1-0f172a.svg)](pyproject.toml)
+[![Version](https://img.shields.io/badge/version-v4.2-0f172a.svg)](pyproject.toml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-1d4ed8.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0d9488.svg)](LICENSE)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Codex%20%C2%B7%20Claude%20%C2%B7%20Gemini%20%C2%B7%20Cursor-15803d.svg)](#quick-start)
@@ -27,6 +27,20 @@
 **An AI reviewer gives your paper 7/10. How would it score the papers that got in?**
 
 By default, P-Accept finds ten related papers accepted at your target conference the year before, removes identifying details, and shuffles your draft in with them.
+
+## Local GUI Workbench (New in v4.2)
+
+Prefer clicking options and inspecting your manuscript side-by-side instead of typing CLI flags? **P-Accept v4.2** adds a local-first browser workbench that auto-binds a free loopback port with zero extra dependencies and a built-in Low-Power mode for older laptops.
+
+[![P-Accept v4.2 local GUI workbench showing a calibrated Strong Accept verdict card, calibration ruler, V-H diagnostics, and side-by-side Report PDF.](figures/v42_gui_preview.png)](examples/example_report_CLM_ICLR2027.pdf)
+
+- **Interactive setup & zero-token previews:** Drag and drop a PDF or Markdown draft (rendered offline with Markdown + LaTeX math), pick any venue and token mode, and preview matched same-field peers or blind-masked excerpts locally before spending a single LLM token.
+- **Live pipeline tracking & side-by-side PDF viewer:** Watch real-time stage progress, inspect calibration and V-H diagnostics alongside the rendered EN/中文 Report PDF, browse built-in example reports, or send feedback to the core team in one click.
+- **Zero extra LLM tokens — safe to close anytime:** Launching the GUI adds **zero extra token cost**. When triggered through your AI agent (`Codex`, `Claude Code`, `Gemini`, `Cursor`), the agent opens the local page in the background **and still outputs its full verdict, revision priorities, and PDF path directly in chat**, so you can close the browser tab anytime with zero disruption.
+
+```bash
+p-accept gui --port 0 --open --background
+```
 
 ## What's new in v4.1?
 
@@ -75,13 +89,15 @@ Replace `codex` with `claude`, `gemini`, `cursor`, or `all` as needed. Open your
 
 > Use P-Accept to review `draft.pdf` for ICLR 2027. Generate a PDF report and tell me which revision would make the biggest difference.
 
+If you invoke P-Accept without naming a specific paper file, your agent automatically opens the local GUI workbench first so you can drag and drop a draft visually (or simply reply with the file path in chat).
+
 ### Or run it from the terminal
 
 ```bash
 p-accept evaluate --candidate ./draft.pdf --venue ICLR --year 2027 --out ./report.pdf
 ```
 
-Prefer a guided setup? Run `p-accept wizard`. For a Chinese PDF, add `--lang zh` to the evaluation command.
+Prefer a guided setup? Run `p-accept gui --port 0 --open --background` for the local visual workbench, or `p-accept wizard` in the terminal. For a Chinese PDF, add `--lang zh` to the evaluation command.
 
 **Before reviewing an unpublished draft**, check your model provider. Automatic selection can use a configured API and consume paid quota. Blinding happens locally, but a cloud evaluator receives manuscript content, which can include page images. You can select a provider explicitly with `--model`.
 

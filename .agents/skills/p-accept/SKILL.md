@@ -9,7 +9,7 @@ description: >-
   benchmark a draft against a venue's bar, or run a blind peer-anchored review.
 ---
 
-# P-Accept v4.1: Calibrated Paper Acceptance Verification
+# P-Accept v4.2: Calibrated Paper Acceptance Verification
 
 Estimate a manuscript's **calibrated acceptance probability $P(\text{Accept})$** at any target academic venue by eliminating the three failure modes of naive LLM-as-a-Reviewer:
 1. **Model Scoring Bias** → neutralized via **Peer-Anchored Comparative Ranking** against same-field prior-year accepted papers (10 by default) plus **Scoreless Bidirectional Pairwise Verification** (`E[H · ΔV]`) against 3 stratified accepted anchors (with full `C1 Prosecutor → C2 Defender → C3 Judge` isolation).
@@ -53,6 +53,23 @@ Ensure the `p-accept` Python package is installed in the workspace (or run from 
 uv pip install -e .
 ```
 
+### Local GUI Workbench (Auto-Open When No Paper Is Specified, Zero Extra Tokens)
+
+Launch the local loopback workbench in one non-blocking shell call (auto-binds a free loopback port, zero extra LLM tokens, zero external dependencies) in **either** of these cases:
+- **No candidate paper specified yet:** Whenever the user invokes P-Accept without naming a specific manuscript file (e.g., *"Use P-Accept"*, *"Check my paper with P-Accept"*), **launch the GUI first** so they can drag-and-drop or pick a workspace file visually, return the local URL, and also ask briefly in chat for the paper path and target venue in case they prefer replying in chat.
+- **User asks for a visual UI:** Whenever the user requests a GUI, interactive setup, side-by-side PDF viewer, or live run dashboard.
+
+```bash
+p-accept gui --port 0 --open --background
+# Optionally pre-fill known parameters:
+p-accept gui --port 0 --open --background --candidate /path/to/draft.pdf --venue ICLR --year 2027
+```
+
+**Zero-Token & Dual-Output Contract for Host Agents:**
+1. **Zero Extra Tokens:** `p-accept gui --port 0 --open --background` prints one line (`http://127.0.0.1:<port>/#token=...`) and exits immediately. **NEVER** poll the GUI HTTP server, take browser screenshots of it, or inject GUI HTML/JSON back into the LLM context.
+2. **Always Output Full Results in Chat Too:** Even when the GUI is open, the host agent **MUST still deliver the complete Step 3 summary in conversation** (calibrated $P(\text{Accept})$, positioning verdict, key weaknesses, top revision priorities, and PDF/MD/JSON paths). If the user finds the GUI unnecessary and closes the browser tab, the evaluation continues cleanly and nothing is lost.
+3. **Host-Subagent Handoff:** If the user launches a `host`-subagent evaluation inside the GUI (status `awaiting_host`), read `<workspace>/jobs/<job_id>/handoff.json` and launch **ONE** `run_workflow` call with ScriptPath `.agents/skills/p-accept/scripts/host_subagent_workflow.py` and `Args` copied verbatim from `handoff.json` (`evaluate_args`, `concurrency`, and `progress_file`) so the GUI updates live. All **Mandatory Protocol** rules remain enforced verbatim (no shortcuts, no autoresearch).
+
 Honor the user's evaluator choice. In Claude Code, Gemini/Antigravity, Cursor and other non-Codex hosts, **replace `--model auto` in Step 2 with `--model host`** by default, even if the shell hides agent session markers. Use `--model host:<model>` when you know the isolated subagent's model name. If isolated subagents are unavailable, ask before using another provider's CLI or API quota.
 
 `--model auto` uses isolated host subagents when `P_ACCEPT_HOST_MODEL` is set or a supported non-Codex agent session is detected. Otherwise it tries Codex, configured API keys, Claude CLI and local Ollama in order, then falls back to `host:subagent`.
@@ -72,7 +89,7 @@ The active `v4_1` calibrators (`references/calibration_weights_v41_lw.json` Core
 
 The examples below use 10 peers for Save and Standard. For Min, use 6 for the download count (`--k` or `--count`). If the user specifies a larger pool, collect that many peers.
 
-Ask the user for:
+If the user has **not** specified a candidate manuscript yet, first launch `p-accept gui --port 0 --open --background` (single non-blocking call, zero extra tokens) so they can drag-and-drop or pick a file in the GUI, and ask in chat for:
 - **Candidate manuscript path** (PDF or Markdown)
 - **Target venue and year** (e.g., `ICLR 2026`, `ISCA 2026`, `ASPLOS 2026`, `NeurIPS 2025`)
 - **Reference papers source** (choose the cleanest option available):
