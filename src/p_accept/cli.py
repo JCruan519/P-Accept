@@ -102,6 +102,7 @@ from p_accept.ranking import (
     select_stratified_pairwise_anchors,
     should_escalate_v41_stage_c,
 )
+from p_accept import progress
 from p_accept.protocol import (
     DEFAULT_TOKEN_MODE,
     LOW_TOKEN_MODE_PERMUTATIONS,
@@ -651,6 +652,13 @@ def _run_blind_cohort_pipeline(
             f"to match {venue} reference page format."
         )
 
+    progress.emit_stage(
+        "blinding",
+        "running",
+        f"{stage_prefix}Blinding and auditing {len(all_raw_items)} papers",
+        total=len(all_raw_items),
+        unit="papers",
+    )
     blind_by_pid: dict[str, str] = {}
     slot_by_pid: dict[str, int] = {}
     visibility_by_pid: dict[str, dict[str, Any]] = {}
@@ -670,6 +678,14 @@ def _run_blind_cohort_pipeline(
     cand_blind_text = blind_by_pid[cand.paper_id]
     ref_blind_texts = [blind_by_pid[r.paper_id] for r in refs]
     ref_blind_map = {r.paper_id: blind_by_pid[r.paper_id] for r in refs}
+    progress.emit_stage(
+        "blinding",
+        "completed",
+        f"{stage_prefix}Blinded {len(all_raw_items)} papers (leakage audit passed)",
+        completed=len(all_raw_items),
+        total=len(all_raw_items),
+        unit="papers",
+    )
 
     print(
         f"{stage_prefix}[1/4] Extracting blind Stage A technical dossiers ({1 + len(refs)} papers, "
@@ -699,6 +715,13 @@ def _run_blind_cohort_pipeline(
             f"{stage_prefix}[2/4] Running Stage B blind multi-permutation ranking "
             f"(K={len(refs)}, M={permutations}, {dim_mode}, workers={workers})..."
         )
+        progress.emit_stage(
+            "stage_a",
+            "running",
+            f"{stage_prefix}Running Stage A dossier extraction & Stage B ranking",
+            total=1 + len(refs),
+            unit="papers",
+        )
         per_model_results: list[tuple[str, TechnicalDossier, Any]] = []
         primary_ref_dossiers: list[TechnicalDossier] = []
         for m_spec in models_to_run:
@@ -726,8 +749,11 @@ def _run_blind_cohort_pipeline(
 
     primary_dossier = per_model_results[0][1]
     ensemble_rank = aggregate_rank_results([r for _, _, r in per_model_results])
+    progress.emit_stage("stage_a", "completed", f"{stage_prefix}Stage A dossiers completed")
+    progress.emit_stage("stage_b", "completed", f"{stage_prefix}Stage B ranking completed")
 
     if post_stage_b_sanity is not None:
+        progress.emit_stage("sanity", "running", "Checking peer-tier concordance sanity")
         _, pre_c_sanity = _evaluate_cohort_sanity(
             references=refs,
             peer_audits=post_stage_b_sanity.get("peer_audits"),
@@ -742,7 +768,9 @@ def _run_blind_cohort_pipeline(
             and pre_c_sanity["blocked"]
             and not post_stage_b_sanity.get("weak_override")
         ):
+            progress.emit_stage("sanity", "failed", str(pre_c_sanity.get("summary") or "Sanity check failed"))
             raise _SanityGateBlocked(pre_c_sanity)
+        progress.emit_stage("sanity", "completed", str(pre_c_sanity.get("summary") or "Sanity check passed"))
 
     pairwise_res: DirectPairwiseResult | None = None
     if use_pairwise:
@@ -804,6 +832,7 @@ def _run_blind_cohort_pipeline(
             f"{stage_prefix}[3/4] Running Stage C {stage_c_desc}, "
             f"{len(anchors)} {anchor_label}, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
         )
+        progress.emit_stage("stage_c1", "running", f"{stage_prefix}Running Stage C prosecutor/defender/judge arbitration")
         pw_prompt_ver = V41_PROMPT_VERSION if is_v41 else prompt_ver
         pw_results: list[DirectPairwiseResult] = []
         for m_spec in models_to_run:
@@ -830,6 +859,9 @@ def _run_blind_cohort_pipeline(
             )
             pw_results.append(r_pw)
         pairwise_res = aggregate_pairwise_results(pw_results)
+        progress.emit_stage("stage_c1", "completed", f"{stage_prefix}Stage C1 completed")
+        progress.emit_stage("stage_c2", "completed", f"{stage_prefix}Stage C2 completed")
+        progress.emit_stage("stage_c3", "completed", f"{stage_prefix}Stage C3 completed")
         if is_v41:
             _, post_esc_reasons = should_escalate_v41_stage_c(
                 ensemble_rank, pairwise_res, visibilities=cohort_vis
@@ -843,6 +875,9 @@ def _run_blind_cohort_pipeline(
                 r_pw.escalation_reasons = list(esc_reasons)
     else:
         print(f"{stage_prefix}[3/4] Skipping Stage C direct pairwise verification (--no-pairwise).")
+        progress.emit_stage("stage_c1", "skipped", "Pairwise disabled (--no-pairwise)")
+        progress.emit_stage("stage_c2", "skipped", "Pairwise disabled (--no-pairwise)")
+        progress.emit_stage("stage_c3", "skipped", "Pairwise disabled (--no-pairwise)")
 
     return primary_dossier, ensemble_rank, per_model_results, pairwise_res
 
@@ -884,8 +919,10 @@ def _run_stage2_oral_cohort(
     """
     pos = cal_pred.get("positioning") or {}
     if not oral_eligible(pos):
+        progress.emit_stage("stage_2", "skipped", "Below Accept threshold for Stage 2 Oral standing")
         return {"status": "below_threshold"}
     if getattr(args, "no_oral", False):
+        progress.emit_stage("stage_2", "skipped", "Stage 2 disabled (--no-oral)")
         return {"status": "disabled"}
 
     raw_oral_k = getattr(args, "oral_k", None)
@@ -906,6 +943,13 @@ def _run_stage2_oral_cohort(
         f"          it in parallel against {oral_k} disjoint top-tier {args.venue} {prior_yr} peers "
         f"(targeting up to {award_quota} Best/Award + {max(0, oral_k - award_quota)} Oral/Spotlight)..."
     )
+    progress.emit_stage(
+        "stage_2",
+        "running",
+        f"Benchmarking against {oral_k} disjoint top-tier {args.venue} {prior_yr} peers",
+        total=oral_k,
+        unit="peers",
+    )
     try:
         pool, cohort_tier = oral_references(
             cand,
@@ -924,6 +968,7 @@ def _run_stage2_oral_cohort(
                 f"for {args.venue} {prior_yr}; keeping Stage 1 report without Stage 2 standing.",
                 file=sys.stderr,
             )
+            progress.emit_stage("stage_2", "skipped", f"Only {len(pool.valid_refs)}/{oral_k} top-tier peers available")
             return {
                 "status": "unavailable",
                 "n_valid": len(pool.valid_refs),
@@ -972,6 +1017,7 @@ def _run_stage2_oral_cohort(
             "Keeping Stage 1 report unchanged.",
             file=sys.stderr,
         )
+        progress.emit_stage("stage_2", "failed", f"Stage 2 failed: {type(exc).__name__}")
         return {"status": "failed", "error_type": type(exc).__name__}
 
     overall_pct = float(oral_rank.dim_percentiles.get("overall", 0.5))
@@ -1017,6 +1063,14 @@ def _run_stage2_oral_cohort(
     )
     if s2_alignment.get("available"):
         print(f"[Stage 2 Sanity Check] {s2_sanity['summary']}")
+    progress.emit_stage(
+        "stage_2",
+        "completed",
+        f"Stage 2 standing: #{overall_rank:.1f}/{len(oral_refs) + 1} ({accepted_score * 100:.0f}%)",
+        completed=len(oral_refs),
+        total=len(oral_refs),
+        unit="peers",
+    )
     return {
         "status": "scored",
         "methodology": "stage1_cohort_reuse",
@@ -1297,6 +1351,7 @@ def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    progress.emit_stage("preflight", "running", "Validating evaluation protocol and page limit")
     raw_pipeline = str(getattr(args, "pipeline", "v2") or "v2").strip()
     raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
     if raw_pipeline != "v2":
@@ -1382,6 +1437,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         pinned_limit = lookup_venue_page_limit(args.venue, year=args.year)
     cand_main_pages = cand.metadata.get("main_body_pages") if cand_path.suffix.lower() == ".pdf" else None
     if pinned_limit is not None and cand_main_pages is not None and int(cand_main_pages) < int(pinned_limit) - 2:
+        progress.emit_stage("preflight", "failed", f"Main-body pages {cand_main_pages} below limit {pinned_limit - 2}")
         return _emit_page_limit_reject(
             args=args,
             cand=cand,
@@ -1394,6 +1450,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             token_mode=token_mode,
         )
 
+    progress.emit_stage("preflight", "completed", "Protocol pre-flight check passed")
+    progress.emit_stage("peers", "running", f"Assembling reference pool for {args.venue} ({prior_yr})")
     auto_fetched = False
     if args.refs_dir:
         refs_dir = Path(args.refs_dir)
@@ -1443,6 +1501,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     pool_blocked = (len(refs) < required_k) or (pool_audit.low_relevance and not override_reason)
     if pool_blocked:
+        progress.emit_stage("peers", "failed", f"Reference pool audit failed ({len(refs)}/{required_k} valid peers)")
         eff_topic = (getattr(args, "ref_topic", "") or "").strip() or extract_candidate_topic_query(cand, max_terms=5)
         suggestions = suggest_same_field_papers(
             args.venue,
@@ -1480,6 +1539,14 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             print(f"\nSaved download list to: {sug_file}", file=sys.stderr)
         return 2
 
+    progress.emit_stage(
+        "peers",
+        "completed",
+        f"Audited {len(refs)} accepted reference peers",
+        completed=len(refs),
+        total=len(refs),
+        unit="peers",
+    )
     out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
     subagent_dir = (
         Path(args.subagent_dir)
@@ -1608,6 +1675,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         )
         return 2
 
+    progress.emit_stage("stage_d", "running", "Computing calibrated P(Accept) and positioning verdict")
     cal_pred, recency_offset = _score_stage_d(
         cal,
         primary_rank=primary_rank,
@@ -1620,6 +1688,11 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         args=args,
         prompt_ver=prompt_ver,
         ref_year=prior_yr,
+    )
+    progress.emit_stage(
+        "stage_d",
+        "completed",
+        f"P(Accept) = {float(cal_pred.get('p_accept', 0.0)) * 100:.1f}%",
     )
 
     actual_vision_used = bool(
@@ -1776,8 +1849,26 @@ def _write_evaluation_outputs(
         from p_accept.pdf_report import render_report_pdf
 
         pdf_lang = str(getattr(args, "lang", "en") or "en")
+        progress.emit_stage("pdf_render", "running", f"Rendering dashboard PDF ({pdf_lang})")
         engine = render_report_pdf(payload, pdf_out, lang=pdf_lang)
         saved_msg += f" and PDF ({engine}, {pdf_lang}) to {pdf_out}"
+        progress.emit_stage("pdf_render", "completed", f"Rendered PDF ({engine}, {pdf_lang})")
+        progress.emit_stage(
+            "pdf_render",
+            "completed",
+            saved_msg,
+            kind="artifact",
+            meta={"json_path": str(json_out), "md_path": str(md_out), "pdf_path": str(pdf_out)},
+        )
+    else:
+        progress.emit_stage("pdf_render", "skipped", "PDF generation skipped (--no-pdf)")
+        progress.emit_stage(
+            "pdf_render",
+            "skipped",
+            saved_msg,
+            kind="artifact",
+            meta={"json_path": str(json_out), "md_path": str(md_out)},
+        )
     print(saved_msg)
     print("\n" + report_md)
     return 0
@@ -2325,6 +2416,9 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
 
+    from p_accept.gui.launch import add_gui_parser
+
+    add_gui_parser(sub)
     return p
 
 

@@ -9,7 +9,7 @@ description: >-
   benchmark a draft against a venue's bar, or run a blind peer-anchored review.
 ---
 
-# P-Accept v4.1: Calibrated Paper Acceptance Verification
+# P-Accept v4.2: Calibrated Paper Acceptance Verification
 
 Estimate a manuscript's **calibrated acceptance probability $P(\text{Accept})$** at any target academic venue by eliminating the three failure modes of naive LLM-as-a-Reviewer:
 1. **Model Scoring Bias** → neutralized via **Peer-Anchored Comparative Ranking** against $K=10$ same-field prior-year accepted papers plus **Scoreless Bidirectional Pairwise Verification** (`E[H · ΔV]`) against 3 stratified accepted anchors (with full `C1 Prosecutor → C2 Defender → C3 Judge` isolation).
@@ -44,6 +44,21 @@ Ensure the `p-accept` Python package is installed in the workspace (or run from 
 ```bash
 uv pip install -e .
 ```
+
+### Optional Local GUI Workbench (Zero Extra Tokens, Dual Chat Output)
+
+When the user asks for a visual GUI, interactive setup, side-by-side PDF viewer, or live run dashboard, launch the local loopback workbench in one non-blocking shell call (auto-binds a free loopback port, zero extra LLM tokens, zero external dependencies):
+
+```bash
+p-accept gui --port 0 --open --background
+# Optionally pre-fill known parameters:
+p-accept gui --port 0 --open --background --candidate /path/to/draft.pdf --venue ICLR --year 2027
+```
+
+**Zero-Token & Dual-Output Contract for Host Agents:**
+1. **Zero Extra Tokens:** `p-accept gui --port 0 --open --background` prints one line (`http://127.0.0.1:<port>/#token=...`) and exits immediately. **NEVER** poll the GUI HTTP server, take browser screenshots of it, or inject GUI HTML/JSON back into the LLM context.
+2. **Always Output Full Results in Chat Too:** Even when the GUI is open, the host agent **MUST still deliver the complete Step 3 summary in conversation** (calibrated $P(\text{Accept})$, positioning verdict, key weaknesses, top revision priorities, and PDF/MD/JSON paths). If the user finds the GUI unnecessary and closes the browser tab, the evaluation continues cleanly and nothing is lost.
+3. **Host-Subagent Handoff:** If the user launches a `host`-subagent evaluation inside the GUI (status `awaiting_host`), read `<workspace>/jobs/<job_id>/handoff.json` and launch **ONE** `run_workflow` call with ScriptPath `.agents/skills/p-accept/scripts/host_subagent_workflow.py` and `Args` copied verbatim from `handoff.json` (`evaluate_args`, `concurrency`, and `progress_file`) so the GUI updates live. All **Mandatory Protocol** rules remain enforced verbatim (no shortcuts, no autoresearch).
 
 Honor the user's evaluator choice. In Claude Code, Gemini/Antigravity, Cursor and other non-Codex hosts, **replace `--model auto` in Step 2 with `--model host`** by default, even if the shell hides agent session markers. Use `--model host:<model>` when you know the isolated subagent's model name. If isolated subagents are unavailable, ask before using another provider's CLI or API quota.
 
