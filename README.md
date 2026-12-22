@@ -8,12 +8,17 @@
 
 **How P-Accept works** · [English video (YouTube)](https://youtu.be/ANQ8s4Qlc74) · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1gtU5zcEC9)
 
+**Full deep-dive explainer** · [English video (YouTube)](https://youtu.be/Ruo38LDmRMA) · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1URUBzfEJx/)
+
 [English](README.md) · [简体中文](README_CN.md) · [Quick start](#quick-start) · [Local GUI](#local-gui-workbench-new-in-v42) · [Example report](examples/example_report_ICLR2025_Oral.pdf) · [Results](RESULTS.md)
 
 [![Version](https://img.shields.io/badge/version-v4.2-0f172a.svg)](pyproject.toml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-1d4ed8.svg)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0d9488.svg)](LICENSE)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Codex%20%C2%B7%20Claude%20%C2%B7%20Gemini%20%C2%B7%20Cursor-15803d.svg)](#quick-start)
+
+<a href="https://trendshift.io/repositories/409813?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-409813" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/409813/daily?language=Python&amp;theme=dark" alt="mikutyan4%2FP-Accept | Trendshift" width="250" height="55"/></a>
+<a href="https://trendshift.io/repositories/409813?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-409813" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/409813/daily?theme=dark" alt="mikutyan4%2FP-Accept | Trendshift" width="250" height="55"/></a>
 
 </div>
 
@@ -64,10 +69,10 @@ That distinction matters when you revise. If the idea is strong but the evidence
 
 ## Quick start
 
-You'll need Python 3.10+ and access to an AI model. These commands install the v4.2 branch on macOS or Linux.
+You'll need Python 3.10+ and access to an AI model. These commands install P-Accept on macOS or Linux.
 
 ```bash
-git clone --branch dev4.2-GUI https://github.com/mikutyan4/P-Accept.git
+git clone https://github.com/mikutyan4/P-Accept.git
 cd P-Accept
 python3 -m venv .venv
 source .venv/bin/activate
@@ -93,6 +98,16 @@ p-accept evaluate --candidate ./draft.pdf --venue ICLR --year 2027 --out ./repor
 Prefer a guided setup? Run `p-accept gui --port 0 --open --background` for the local visual workbench, or `p-accept wizard` in the terminal. For a Chinese PDF, add `--lang zh` to the evaluation command.
 
 **Before reviewing an unpublished draft**, check your model provider. Automatic selection can use a configured API and consume paid quota. Blinding happens locally, but a cloud evaluator receives manuscript content, which can include page images. You can select a provider explicitly with `--model`.
+
+### Check your figures
+
+```bash
+p-accept figures --candidate ./draft.pdf --html
+```
+
+This reads the PDF only. For every figure it reports the size and contrast of the lettering at print size, the resolution of embedded images, colors that look alike with red-green color blindness, and Type 3 fonts, and it writes a Markdown and a JSON file; with `--html` it also writes a page that shows each figure beside its findings. It calls no model, uses no tokens, and is not part of P(Accept). Add `--lang zh` for a Chinese report.
+
+Add `--review` to also have a vision model answer a fixed checklist about the figures (caption, consistency, layout). This is off by default and uses tokens; `--passes 1` halves the cost.
 
 ## What you get
 
