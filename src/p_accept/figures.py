@@ -749,7 +749,7 @@ _TEXT = {
         "low_contrast_text": "{low_share}% of the lettering has a contrast under 3:1 against what is behind it (lowest {ratio}:1, {ink} on {behind}). Darken the lettering or lighten its background; WCAG asks for 4.5:1 for text.",
         "confusable_colors": "{pairs} look alike with red-green color blindness. Make sure they also differ in marker, line style or a direct label, or use a palette made for color-blind readers, such as Okabe-Ito.",
         "pair": "{a} and {b}",
-        "more_pairs": " (and {n} more pairs)",
+        "more_pairs": " (and {n} more)",
         "small_text": "{share}% of the lettering is under 6 pt at print size, {share5}% under 5 pt (smallest {smallest} pt). Export the figure at its final width and enlarge tick labels, legends and annotations to at least 6 pt.",
         "low_resolution_image": "An image that fills a large part of the figure has only about {dpi} dpi at print size. Export it at 300 dpi or more; for plots and diagrams, use vector graphics instead.",
         "type3_font": "The lettering uses Type 3 fonts, which some camera-ready checks reject. In matplotlib, set `pdf.fonttype` to 42 and export again.",

@@ -188,6 +188,12 @@ def test_first_figure_as_a_results_plot_is_a_tip_only_when_no_figure_explains_th
     review = no_method_figure["figures"][0]["review"]
     assert review["shown"] == [] and [(item["code"], item["level"]) for item in review["tips"]] == [("C1", "tip")]
 
+    # With Figure 1 alone the model has not seen the rest of the paper, so nothing is said about the paper as a whole.
+    only_first = check_figures(pdf)
+    lonely = _answer([1], opening, P1={"status": "problem", "evidence": "No figure shows the method.", "fix": "Add one."})
+    apply_review(only_first, [parse_answers(lonely, [1])], scope="first")
+    assert only_first["figures"][0]["review"]["tips"] == [] and only_first["review"]["paper_level"] == []
+
 
 def test_with_two_passes_only_what_both_report_is_shown(tmp_path: Path) -> None:
     pdf = _paper(tmp_path, [{}])
@@ -251,6 +257,21 @@ def test_the_model_is_asked_once_per_pass_and_cached_answers_are_reused(tmp_path
 
     with pytest.raises(RuntimeError, match="needs a model that reads images"):
         run_review(pdf, result, _TextOnly([_answer([1, 2])]), work_dir=tmp_path / "work", scope="all")
+
+
+def test_a_malformed_answer_is_asked_for_once_more_and_then_gives_up(tmp_path: Path) -> None:
+    pdf = _paper(tmp_path, [{}])
+    result = check_figures(pdf)
+    broken = {"paper": "candidate", "figures": []}  # no entry for Figure 1
+
+    recovers = _ScriptedVision([broken, _answer([1])])
+    _, answers = run_review(pdf, result, recovers, work_dir=tmp_path / "work", scope="all", passes=1)
+    assert len(recovers.calls) == 2 and len(answers) == 1
+
+    never = _ScriptedVision([broken])
+    with pytest.raises(ValueError, match="did not have the expected shape"):
+        run_review(pdf, result, never, work_dir=tmp_path / "work", scope="all", passes=1)
+    assert len(never.calls) == 2
 
 
 def test_reports_show_the_review_next_to_the_measurements(tmp_path: Path) -> None:
