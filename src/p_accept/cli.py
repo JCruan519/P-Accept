@@ -1,4 +1,4 @@
-"""Command-line interface for P-Accept: fetch-refs, blind, evaluate, calibrate, report."""
+"""Command-line interface for P-Accept: fetch-refs, blind, evaluate, calibrate, report, figures."""
 
 from __future__ import annotations
 
@@ -105,6 +105,7 @@ from p_accept.ranking import (
     select_stratified_pairwise_anchors,
     should_escalate_v41_stage_c,
 )
+from p_accept import progress
 from p_accept.protocol import (
     DEFAULT_TOKEN_MODE,
     LOW_TOKEN_MODE_PERMUTATIONS,
@@ -697,6 +698,13 @@ def _run_blind_cohort_pipeline(
             f"to match {venue} reference page format."
         )
 
+    progress.emit_stage(
+        "blinding",
+        "running",
+        f"{stage_prefix}Blinding and auditing {len(all_raw_items)} papers",
+        total=len(all_raw_items),
+        unit="papers",
+    )
     blind_by_pid: dict[str, str] = {}
     slot_by_pid: dict[str, int] = {}
     visibility_by_pid: dict[str, dict[str, Any]] = {}
@@ -716,6 +724,14 @@ def _run_blind_cohort_pipeline(
     cand_blind_text = blind_by_pid[cand.paper_id]
     ref_blind_texts = [blind_by_pid[r.paper_id] for r in refs]
     ref_blind_map = {r.paper_id: blind_by_pid[r.paper_id] for r in refs}
+    progress.emit_stage(
+        "blinding",
+        "completed",
+        f"{stage_prefix}Blinded {len(all_raw_items)} papers (leakage audit passed)",
+        completed=len(all_raw_items),
+        total=len(all_raw_items),
+        unit="papers",
+    )
 
     print(
         f"{stage_prefix}[1/4] Extracting blind Stage A technical dossiers ({1 + len(refs)} papers, "
@@ -745,6 +761,13 @@ def _run_blind_cohort_pipeline(
             f"{stage_prefix}[2/4] Running Stage B blind multi-permutation ranking "
             f"(K={len(refs)}, M={permutations}, {dim_mode}, workers={workers})..."
         )
+        progress.emit_stage(
+            "stage_a",
+            "running",
+            f"{stage_prefix}Running Stage A dossier extraction & Stage B ranking",
+            total=1 + len(refs),
+            unit="papers",
+        )
         per_model_results: list[tuple[str, TechnicalDossier, Any]] = []
         primary_ref_dossiers: list[TechnicalDossier] = []
         for m_spec in models_to_run:
@@ -772,8 +795,11 @@ def _run_blind_cohort_pipeline(
 
     primary_dossier = per_model_results[0][1]
     ensemble_rank = aggregate_rank_results([r for _, _, r in per_model_results])
+    progress.emit_stage("stage_a", "completed", f"{stage_prefix}Stage A dossiers completed")
+    progress.emit_stage("stage_b", "completed", f"{stage_prefix}Stage B ranking completed")
 
     if post_stage_b_sanity is not None:
+        progress.emit_stage("sanity", "running", "Checking peer-tier concordance sanity")
         _, pre_c_sanity = _evaluate_cohort_sanity(
             references=refs,
             peer_audits=post_stage_b_sanity.get("peer_audits"),
@@ -788,7 +814,9 @@ def _run_blind_cohort_pipeline(
             and pre_c_sanity["blocked"]
             and not post_stage_b_sanity.get("weak_override")
         ):
+            progress.emit_stage("sanity", "failed", str(pre_c_sanity.get("summary") or "Sanity check failed"))
             raise _SanityGateBlocked(pre_c_sanity)
+        progress.emit_stage("sanity", "completed", str(pre_c_sanity.get("summary") or "Sanity check passed"))
 
     pairwise_res: DirectPairwiseResult | None = None
     if use_pairwise:
@@ -850,6 +878,7 @@ def _run_blind_cohort_pipeline(
             f"{stage_prefix}[3/4] Running Stage C {stage_c_desc}, "
             f"{len(anchors)} {anchor_label}, {duel_mode}, models={len(models_to_run)}, workers={workers})..."
         )
+        progress.emit_stage("stage_c1", "running", f"{stage_prefix}Running Stage C prosecutor/defender/judge arbitration")
         pw_prompt_ver = V41_PROMPT_VERSION if is_v41 else prompt_ver
         pw_results: list[DirectPairwiseResult] = []
         for m_spec in models_to_run:
@@ -876,6 +905,9 @@ def _run_blind_cohort_pipeline(
             )
             pw_results.append(r_pw)
         pairwise_res = aggregate_pairwise_results(pw_results)
+        progress.emit_stage("stage_c1", "completed", f"{stage_prefix}Stage C1 completed")
+        progress.emit_stage("stage_c2", "completed", f"{stage_prefix}Stage C2 completed")
+        progress.emit_stage("stage_c3", "completed", f"{stage_prefix}Stage C3 completed")
         if is_v41:
             _, post_esc_reasons = should_escalate_v41_stage_c(
                 ensemble_rank, pairwise_res, visibilities=cohort_vis
@@ -889,6 +921,9 @@ def _run_blind_cohort_pipeline(
                 r_pw.escalation_reasons = list(esc_reasons)
     else:
         print(f"{stage_prefix}[3/4] Skipping Stage C direct pairwise verification (--no-pairwise).")
+        progress.emit_stage("stage_c1", "skipped", "Pairwise disabled (--no-pairwise)")
+        progress.emit_stage("stage_c2", "skipped", "Pairwise disabled (--no-pairwise)")
+        progress.emit_stage("stage_c3", "skipped", "Pairwise disabled (--no-pairwise)")
 
     return primary_dossier, ensemble_rank, per_model_results, pairwise_res
 
@@ -930,8 +965,10 @@ def _run_stage2_oral_cohort(
     """
     pos = cal_pred.get("positioning") or {}
     if not oral_eligible(pos):
+        progress.emit_stage("stage_2", "skipped", "Below Accept threshold for Stage 2 Oral standing")
         return {"status": "below_threshold"}
     if getattr(args, "no_oral", False):
+        progress.emit_stage("stage_2", "skipped", "Stage 2 disabled (--no-oral)")
         return {"status": "disabled"}
 
     raw_oral_k = getattr(args, "oral_k", None)
@@ -952,6 +989,13 @@ def _run_stage2_oral_cohort(
         f"          it in parallel against {oral_k} disjoint top-tier {args.venue} {prior_yr} peers "
         f"(targeting up to {award_quota} Best/Award + {max(0, oral_k - award_quota)} Oral/Spotlight)..."
     )
+    progress.emit_stage(
+        "stage_2",
+        "running",
+        f"Benchmarking against {oral_k} disjoint top-tier {args.venue} {prior_yr} peers",
+        total=oral_k,
+        unit="peers",
+    )
     try:
         pool, cohort_tier = oral_references(
             cand,
@@ -970,6 +1014,7 @@ def _run_stage2_oral_cohort(
                 f"for {args.venue} {prior_yr}; keeping Stage 1 report without Stage 2 standing.",
                 file=sys.stderr,
             )
+            progress.emit_stage("stage_2", "skipped", f"Only {len(pool.valid_refs)}/{oral_k} top-tier peers available")
             return {
                 "status": "unavailable",
                 "n_valid": len(pool.valid_refs),
@@ -1018,6 +1063,7 @@ def _run_stage2_oral_cohort(
             "Keeping Stage 1 report unchanged.",
             file=sys.stderr,
         )
+        progress.emit_stage("stage_2", "failed", f"Stage 2 failed: {type(exc).__name__}")
         return {"status": "failed", "error_type": type(exc).__name__}
 
     overall_pct = float(oral_rank.dim_percentiles.get("overall", 0.5))
@@ -1063,6 +1109,14 @@ def _run_stage2_oral_cohort(
     )
     if s2_alignment.get("available"):
         print(f"[Stage 2 Sanity Check] {s2_sanity['summary']}")
+    progress.emit_stage(
+        "stage_2",
+        "completed",
+        f"Stage 2 standing: #{overall_rank:.1f}/{len(oral_refs) + 1} ({accepted_score * 100:.0f}%)",
+        completed=len(oral_refs),
+        total=len(oral_refs),
+        unit="peers",
+    )
     return {
         "status": "scored",
         "methodology": "stage1_cohort_reuse",
@@ -1343,6 +1397,7 @@ def _auto_fetch_ref_year(venue: str, requested_year: int) -> int:
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
+    progress.emit_stage("preflight", "running", "Validating evaluation protocol and page limit")
     raw_pipeline = str(getattr(args, "pipeline", "v2") or "v2").strip()
     raw_prompt_ver = str(getattr(args, "prompt_version", "auto") or "auto").strip()
     if raw_pipeline != "v2":
@@ -1439,6 +1494,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         pinned_limit = lookup_venue_page_limit(args.venue, year=args.year)
     cand_main_pages = cand.metadata.get("main_body_pages") if cand_path.suffix.lower() == ".pdf" else None
     if pinned_limit is not None and cand_main_pages is not None and int(cand_main_pages) < int(pinned_limit) - 2:
+        progress.emit_stage("preflight", "failed", f"Main-body pages {cand_main_pages} below limit {pinned_limit - 2}")
         if include_arxiv:
             print("Manuscript too short for the selected venue. No ranking produced.", file=sys.stderr)
             return 2
@@ -1454,6 +1510,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             token_mode=token_mode,
         )
 
+    progress.emit_stage("preflight", "completed", "Protocol pre-flight check passed")
+    progress.emit_stage("peers", "running", f"Assembling reference pool for {args.venue} ({prior_yr})")
     auto_fetched = False
     if args.refs_dir:
         refs_dir = Path(args.refs_dir)
@@ -1514,6 +1572,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     ranking_only = mixed_pool is not None and len(refs) < required_k
     pool_blocked = (len(refs) < required_k or (pool_audit.low_relevance and not override_reason)) and not ranking_only
     if pool_blocked:
+        progress.emit_stage("peers", "failed", f"Reference pool audit failed ({len(refs)}/{required_k} valid peers)")
         eff_topic = (getattr(args, "ref_topic", "") or "").strip() or extract_candidate_topic_query(cand, max_terms=5)
         suggestions = suggest_same_field_papers(
             args.venue,
@@ -1551,6 +1610,14 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             print(f"\nSaved download list to: {sug_file}", file=sys.stderr)
         return 2
 
+    progress.emit_stage(
+        "peers",
+        "completed",
+        f"Audited {len(refs)} accepted reference peers",
+        completed=len(refs),
+        total=len(refs),
+        unit="peers",
+    )
     out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_p_accept_report.pdf")
     subagent_dir = (
         Path(args.subagent_dir)
@@ -1693,6 +1760,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         return 2
 
     if ranking_only:
+        progress.emit_stage("stage_d", "skipped", "Ranking only. Insufficient accepted papers for calibration.")
+        progress.emit_stage("stage_2", "skipped", "Ranking only. No Stage 2 comparison.")
         print("[arXiv] Ranking only. Insufficient accepted papers for an acceptance probability.")
         return _write_evaluation_outputs(
             args=args, cand_path=cand_path, report_md="", payload={
@@ -1701,6 +1770,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             },
         )
 
+    progress.emit_stage("stage_d", "running", "Computing calibrated P(Accept) and positioning verdict")
     cal_pred, recency_offset = _score_stage_d(
         cal,
         primary_rank=primary_rank,
@@ -1713,6 +1783,11 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         args=args,
         prompt_ver=prompt_ver,
         ref_year=prior_yr,
+    )
+    progress.emit_stage(
+        "stage_d",
+        "completed",
+        f"P(Accept) = {float(cal_pred.get('p_accept', 0.0)) * 100:.1f}%",
     )
 
     actual_vision_used = bool(
@@ -1875,8 +1950,26 @@ def _write_evaluation_outputs(
         from p_accept.pdf_report import render_report_pdf
 
         pdf_lang = str(getattr(args, "lang", "en") or "en")
+        progress.emit_stage("pdf_render", "running", f"Rendering dashboard PDF ({pdf_lang})")
         engine = render_report_pdf(payload, pdf_out, lang=pdf_lang)
         saved_msg += f" and PDF ({engine}, {pdf_lang}) to {pdf_out}"
+        progress.emit_stage("pdf_render", "completed", f"Rendered PDF ({engine}, {pdf_lang})")
+        progress.emit_stage(
+            "pdf_render",
+            "completed",
+            saved_msg,
+            kind="artifact",
+            meta={"json_path": str(json_out), "md_path": str(md_out), "pdf_path": str(pdf_out)},
+        )
+    else:
+        progress.emit_stage("pdf_render", "skipped", "PDF generation skipped (--no-pdf)")
+        progress.emit_stage(
+            "pdf_render",
+            "skipped",
+            saved_msg,
+            kind="artifact",
+            meta={"json_path": str(json_out), "md_path": str(md_out)},
+        )
     print(saved_msg)
     print("\n" + report_md)
     return 0
@@ -2129,6 +2222,66 @@ def cmd_render_pdf(args: argparse.Namespace) -> int:
     out_pdf = Path(args.out) if args.out else in_path.with_suffix(".pdf")
     engine = render_report_pdf(payload, out_pdf, engine=args.engine, lang=args.lang)
     print(f"Rendered editorial PDF ({engine}, {args.lang}) -> {out_pdf} ({out_pdf.stat().st_size / 1024:.1f} KB)")
+    return 0
+
+
+def cmd_figures(args: argparse.Namespace) -> int:
+    """Measure every figure of a PDF; with --review, also ask a model a fixed checklist. Never touches P(Accept)."""
+    from p_accept.figure_report import build_figures_html, format_review_markdown
+    from p_accept.figures import check_figures, format_figures_markdown
+
+    cand_path = Path(args.candidate)
+    if not cand_path.exists():
+        print(f"Candidate not found: {cand_path}", file=sys.stderr)
+        return 1
+    if cand_path.suffix.lower() != ".pdf":
+        print(f"`p-accept figures` reads figures from a PDF; got {cand_path.name}", file=sys.stderr)
+        return 1
+    result = check_figures(cand_path)
+    out_raw = Path(args.out) if args.out else Path(f"./{cand_path.stem}_figure_check.md")
+    # Only a trailing .md or .json is an extension; other dots are part of the name ("paper.v2").
+    known_suffix = out_raw.suffix.lower() in {".md", ".json"}
+    out_md = out_raw.with_suffix(".md") if known_suffix else out_raw.with_name(out_raw.name + ".md")
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    if args.review and result["figures"]:
+        from p_accept.figure_review import apply_review, run_review
+
+        spec, reason = resolve_evaluator_spec(args.model)
+        violations = validate_model_gate([spec])
+        if violations and not args.allow_weak_model:
+            print("Figure review not run:\n  " + "\n  ".join(violations), file=sys.stderr)
+            return 2
+        is_host = _is_host_subagent_spec(spec)
+        subagent_dir = Path(args.subagent_dir) if args.subagent_dir else out_md.parent / ".p_accept_subagent"
+        checkpoint = _resolve_checkpoint(no_cache=args.no_cache, checkpoint_arg=args.checkpoint, is_host_subagent=is_host, subagent_dir=subagent_dir)
+        print(f"Figure review: {spec} ({reason}); scope {args.review}, {args.passes} pass(es). This step uses tokens and is not part of P(Accept).")
+        try:
+            request, answers = run_review(
+                cand_path, result, create_evaluator(spec), work_dir=out_md.with_name(out_md.stem + "_figures"),
+                scope=args.review, passes=args.passes, lang=args.lang, checkpoint=checkpoint,
+            )  # fmt: skip
+        except SubagentTasksPending as pending:
+            resume = f"p-accept figures --candidate {cand_path} --review {args.review} --passes {args.passes} --model {args.model} --lang {args.lang} --out {out_md}" + (" --html" if args.html else "")
+            assert checkpoint is not None
+            return _emit_pending_subagent_instructions(pending, subagent_dir=subagent_dir, checkpoint_path=checkpoint.path, model_spec=spec, resume_cmd=resume)
+        except (RuntimeError, ValueError) as exc:
+            print(f"Figure review not run: {exc}", file=sys.stderr)
+            return 1
+        appendix = [entry["num"] for entry in request["figures"] if entry["after_references"]]
+        apply_review(result, answers, scope=args.review, model=spec, appendix=appendix)
+    reviewed = bool(result.get("review"))
+    out_md.write_text((format_review_markdown if reviewed else format_figures_markdown)(result, lang=args.lang), encoding="utf-8")
+    out_md.with_suffix(".json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    if args.html:
+        out_md.with_suffix(".html").write_text(build_figures_html(result, cand_path, lang=args.lang), encoding="utf-8")
+    summary = result["summary"]
+    kind = f"measured + model review, {result['model_calls']} model calls" if reviewed else "measured, 0 model calls"
+    print(
+        f"Figure check ({kind}): {summary['figures']} figures | "
+        f"small lettering {summary['small_text']} | low contrast {summary['low_contrast_text']} | "
+        f"low-resolution image {summary['low_resolution_image']} | look-alike colors {summary['confusable_colors']} | "
+        f"Type 3 fonts {summary['type3_font']} -> {out_md}"
+    )
     return 0
 
 
@@ -2403,6 +2556,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--lang", choices=["en", "zh"], default="en", help="PDF report language: en (English, default) or zh (Simplified Chinese)")
     p_pdf.set_defaults(func=cmd_render_pdf)
 
+    p_fig = sub.add_parser("figures", help="Measure every figure of a PDF (lettering size and contrast, image resolution, look-alike colors, Type 3 fonts); no model call, not part of P(Accept)")
+    p_fig.add_argument("--candidate", required=True, help="Path to candidate PDF")
+    p_fig.add_argument("--out", default=None, help="Output report path (writes .md and .json; default: ./<candidate>_figure_check.md)")
+    p_fig.add_argument("--lang", choices=["en", "zh"], default="en", help="Report language: en (English, default) or zh (Simplified Chinese)")
+    p_fig.add_argument("--html", action="store_true", help="Also write a self-contained HTML page that shows every figure beside its findings")
+    p_fig.add_argument(
+        "--review", nargs="?", const="main", choices=["first", "main", "all"], default=None,
+        help="Off by default. Also ask a vision model a fixed checklist about the figures (uses tokens; a cloud model receives the figures and the abstract). "
+        "first: Figure 1 only; main: figures up to the reference list (the default when the flag is given without a value); all: every figure. At most 12 figures are read.",
+    )  # fmt: skip
+    p_fig.add_argument("--passes", type=int, choices=[1, 2], default=2, help="Independent model passes for --review (default 2: a model finding is shown only if both passes report it). 1 costs half as much and reports more that is doubtful")
+    p_fig.add_argument("--model", default="auto", help="Model for --review, as in `p-accept evaluate` (default: auto). It must be able to read images")
+    p_fig.add_argument("--allow-weak-model", action="store_true", help="Let --review run with a model the weak-model gate would refuse")
+    p_fig.add_argument("--subagent-dir", default=None, help="Where host-subagent tasks for --review are written (default: .p_accept_subagent beside the report)")
+    p_fig.add_argument("--checkpoint", default=None, help="Optional JSONL cache file for --review answers (default: ~/.cache/p-accept/eval_cache.jsonl)")
+    p_fig.add_argument("--no-cache", action="store_true", help="Do not reuse cached --review answers")
+    p_fig.set_defaults(func=cmd_figures)
+
     p_cal = sub.add_parser("calibrate", help="Fit prior-odds weighted or monotone Firth-Jeffreys Borda calibration weights")
     p_cal.add_argument("--features-json", required=True)
     p_cal.add_argument("--calibrator", choices=["prior_adjusted", "borda"], default="prior_adjusted", help="Calibrator type: prior_adjusted (weighted Core6/V2, default) or borda (2D Firth/MLE)")
@@ -2443,6 +2614,9 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
 
+    from p_accept.gui.launch import add_gui_parser
+
+    add_gui_parser(sub)
     return p
 
 

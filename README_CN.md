@@ -1,6 +1,6 @@
 <div align="center">
 
-# P-Accept v4.1
+<h1><img src="figures/p_accept_icon.svg" width="40" height="40" alt="P-Accept" align="absmiddle">&nbsp; P-Accept v4.2</h1>
 
 ### 不用等几个月才拿到审稿意见。投稿前，先看看你的论文处在什么水平。
 
@@ -10,9 +10,9 @@
 
 **完整科普视频（全面讲解）** · [中文视频（哔哩哔哩）](https://www.bilibili.com/video/BV1URUBzfEJx/) · [English video (YouTube)](https://youtu.be/Ruo38LDmRMA)
 
-[English](README.md) · [简体中文](README_CN.md) · [快速上手](#快速上手) · [中文报告示例](examples/example_report_ICLR2025_Oral_zh.pdf) · [实验结果](RESULTS.md)
+[English](README.md) · [简体中文](README_CN.md) · [快速上手](#快速上手) · [本地 GUI](#本地可视化工作台v42-新增) · [中文报告示例](examples/example_report_ICLR2025_Oral_zh.pdf) · [实验结果](RESULTS.md)
 
-[![版本](https://img.shields.io/badge/version-v4.1-0f172a.svg)](pyproject.toml)
+[![版本](https://img.shields.io/badge/version-v4.2-0f172a.svg)](pyproject.toml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-1d4ed8.svg)](pyproject.toml)
 [![MIT 许可证](https://img.shields.io/badge/license-MIT-0d9488.svg)](LICENSE)
 [![Agent Skill](https://img.shields.io/badge/Agent%20Skill-Codex%20%C2%B7%20Claude%20%C2%B7%20Gemini%20%C2%B7%20Cursor-15803d.svg)](#快速上手)
@@ -27,6 +27,20 @@
 **AI 给你的论文打了 7 分。那去年中稿的论文能得几分？**
 
 P-Accept 默认从目标会议上一年录用的论文中找出十篇相关工作，隐去身份信息，再把你的稿件混入其中，打乱顺序进行盲评。
+
+## 本地可视化工作台（v4.2 新增）
+
+不想手敲命令行参数，希望边看 PDF 边勾选模式和会议？**P-Accept v4.2** 新增纯本地浏览器工作台，自动绑定空闲回环端口，零额外依赖，并内置低性能模式适配老旧电脑。
+
+[![P-Accept v4.2 本地可视化工作台中文界面，左侧展示校准后的强烈推荐录用结论卡、概率标尺与多维诊断，右侧同步预览中文评审报告 PDF。](figures/v42_gui_preview_zh.png)](examples/example_report_ICLR2025_Oral_zh.pdf)
+
+- **拖拽上传与零 Token 预检**：支持拖拽 PDF 或 Markdown 草稿（离线渲染 Markdown 与 LaTeX 公式），可视化配置目标会议与 Token 模式，并在消耗任何大模型 Token 前零成本预览同域匹配论文与盲审脱敏结果。
+- **实时进度条与左右分屏对照**：实时追踪流水线进度与日志，支持左侧查看校准结论与多维诊断、右侧同步翻阅中/英文报告 PDF，内置示例报告并支持一键向核心团队反馈。
+- **不增加 Token 消耗，随时关闭也不受影响**：开启本地工作台**不产生任何额外 Token 费用**；通过 AI 助手（Codex、Claude Code、Gemini、Cursor 等）调用时，助手本体仍会在对话窗口中照常输出完整结论、修改建议与 PDF 路径——如果你觉得开网页麻烦，随时关掉页面也不会影响流程或丢失结果。
+
+```bash
+p-accept gui --port 0 --open --background
+```
 
 ## v4.1 有什么新变化？
 
@@ -55,10 +69,10 @@ P-Accept 默认从目标会议上一年录用的论文中找出十篇相关工�
 
 ## 快速上手
 
-你需要 Python 3.10 或更高版本，以及一个可用的 AI 模型。以下命令适用于 macOS 和 Linux，会安装 v4.1 开发分支。
+你需要 Python 3.10 或更高版本，以及一个可用的 AI 模型。以下命令在 macOS 和 Linux 上安装 P-Accept。
 
 ```bash
-git clone --branch feat/dev4.0 https://github.com/mikutyan4/P-Accept.git
+git clone https://github.com/mikutyan4/P-Accept.git
 cd P-Accept
 python3 -m venv .venv
 source .venv/bin/activate
@@ -75,15 +89,27 @@ p-accept install-skill --agent codex
 
 > 用 P-Accept 帮我评估 `draft.pdf` 投稿 ICLR 2027 的录用概率，生成一份中文 PDF 报告，告诉我优先改哪一点最有帮助。
 
+如果你调用 P-Accept 时没有指定具体哪篇论文，AI 助手会自动先打开本地 GUI 工作台，方便你直接拖拽或点选稿件（也可以直接在对话里回复文件路径并随时关闭网页）。
+
 ### 也可以使用命令行
 
 ```bash
 p-accept evaluate --candidate ./draft.pdf --venue ICLR --year 2027 --lang zh --out ./report.pdf
 ```
 
-想跟着向导一步步操作？运行 `p-accept wizard`。如果需要英文 PDF，去掉 `--lang zh` 即可。
+想可视化操作？运行 `p-accept gui --port 0 --open --background` 打开本地工作台，或在终端运行 `p-accept wizard`。如果需要英文 PDF，去掉 `--lang zh` 即可。
 
 **评估未公开的稿件前，请先确认使用哪个模型。** 自动选择模型时，程序可能调用已配置的 API 并产生费用。匿名化在本地完成，使用云端模型时，稿件内容仍会发送给服务商，其中可能包括页面图片。可通过 `--model` 指定模型。
+
+### 检查论文里的图
+
+```bash
+p-accept figures --candidate ./draft.pdf --lang zh --html
+```
+
+这条命令只读取 PDF。它逐图报告印刷尺寸下图内文字的大小和对比度、位图分辨率、红绿色盲读者难以分辨的颜色，以及 Type 3 字体，并写出 Markdown 和 JSON 文件；加上 `--html` 还会写出一个网页，每张图旁边列出它的发现。它不调用模型，不消耗 token，也不计入录用概率。如果需要英文报告，去掉 `--lang zh` 即可。
+
+加上 `--review`，还会让能看图的模型按固定清单检查图注、一致性和版面。这一步默认关闭，会消耗 token；`--passes 1` 可以省一半。
 
 ## 你会拿到什么？
 
