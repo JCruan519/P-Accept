@@ -55,10 +55,10 @@ P-Accept 默认从目标会议上一年录用的论文中找出十篇相关工�
 
 ## 快速上手
 
-你需要 Python 3.10 或更高版本，以及一个可用的 AI 模型。以下命令适用于 macOS 和 Linux，会安装 v4.1 开发分支。
+你需要 Python 3.10 或更高版本，以及一个可用的 AI 模型。以下命令在 macOS 和 Linux 上安装 P-Accept。
 
 ```bash
-git clone --branch feat/dev4.0 https://github.com/mikutyan4/P-Accept.git
+git clone https://github.com/mikutyan4/P-Accept.git
 cd P-Accept
 python3 -m venv .venv
 source .venv/bin/activate
@@ -84,6 +84,16 @@ p-accept evaluate --candidate ./draft.pdf --venue ICLR --year 2027 --lang zh --o
 想跟着向导一步步操作？运行 `p-accept wizard`。如果需要英文 PDF，去掉 `--lang zh` 即可。
 
 **评估未公开的稿件前，请先确认使用哪个模型。** 自动选择模型时，程序可能调用已配置的 API 并产生费用。匿名化在本地完成，使用云端模型时，稿件内容仍会发送给服务商，其中可能包括页面图片。可通过 `--model` 指定模型。
+
+### 检查论文里的图
+
+```bash
+p-accept figures --candidate ./draft.pdf --lang zh --html
+```
+
+这条命令只读取 PDF。它逐图报告印刷尺寸下图内文字的大小和对比度、位图分辨率、红绿色盲读者难以分辨的颜色，以及 Type 3 字体，并写出 Markdown 和 JSON 文件；加上 `--html` 还会写出一个网页，每张图旁边列出它的发现。它不调用模型，不消耗 token，也不计入录用概率。如果需要英文报告，去掉 `--lang zh` 即可。
+
+加上 `--review`，还会让能看图的模型按固定清单检查图注、一致性和版面。这一步默认关闭，会消耗 token；`--passes 1` 可以省一半。
 
 ## 你会拿到什么？
 
