@@ -136,7 +136,9 @@ p-accept select-peers --candidate draft.pdf --venue ACL --year 2026 \
   --out-dir selected-refs
 ```
 
-On success, use `--refs-dir selected-refs` in `p-accept evaluate` for the same venue and year. Only matches from the preceding edition's main proceedings enter the folder. Other venues and preprints stay in the separate `context_only` list. A shortfall stops selection. See the [input format and checks](.agents/skills/p-accept/references/peer_selection.md).
+On success, use `--refs-dir selected-refs` in `p-accept evaluate` for the same venue and year. By default only papers from the preceding edition's main proceedings count toward the ranking.
+
+Add **`--include-arxiv`** to `select-peers` to let the agent choose relevant preprints for the final ranking. The agent selects individual papers according to relevance, recency and coverage before review. There is no fixed ratio. The group stays at K peers and can include zero preprints. Only a full group of K eligible proceedings papers supports a separate acceptance estimate. Otherwise, a complete mixed group yields a ranking only. See the [input format and checks](.agents/skills/p-accept/references/peer_selection.md).
 
 ### Can I use this outside AI?
 

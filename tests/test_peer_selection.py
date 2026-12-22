@@ -273,3 +273,152 @@ def test_pdf_symlink_cannot_escape_manifest_directory(tmp_path, capsys):
     assert select(inputs, [item], extra=["--proceedings", str(index(inputs, [item]))]) == 2
     assert json.loads(capsys.readouterr().out)["rejected"] == {"invalid_pdf": 1}
     assert not (inputs / "refs").exists()
+
+
+def arxiv_fixture(root, accepted=7, count=3):
+    official = [paper(root, f"Published{i}") for i in range(accepted)]
+    preprints = [
+        paper(root, f"Preprint{i}", venue="arXiv", tier="preprint", provenance="arxiv_preprint", include_in_ranking=True,
+              source_url=f"https://arxiv.org/abs/2503.{i+1:05d}")
+        for i in range(count)
+    ]
+    manifest = [*official, *preprints, paper(root, "Elsewhere", venue="EMNLP")]
+    return manifest, ["--proceedings", str(index(root, official))]
+
+
+def test_arxiv_opt_in_stages_only_valid_preprints(tmp_path, capsys):
+    rows, extra = arxiv_fixture(tmp_path)
+    rows += [
+        dict(rows[0], provenance="arxiv_preprint", source_url="https://arxiv.org/abs/2501.12345"),
+        dict(rows[-1], title="Invalid", provenance="arxiv_preprint", source_url="https://arxiv.org.example.org/abs/2503.12345"),
+        paper(tmp_path, "Future", available_on="2026-01-01", provenance="arxiv_preprint"),
+    ]
+    assert select(tmp_path, rows, k=10, extra=extra) == 2
+    assert not (tmp_path / "refs").exists()
+    assert json.loads(capsys.readouterr().out)["shortfall"] == 3
+    assert select(tmp_path, rows, k=10, extra=[*extra, "--include-arxiv"]) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert info["ready"] and not info["calibration_ready"]
+    assert info["ranking_shortfall"] == 0 and info["shortfall"] == 3
+    assert len(info["ranking_preprints"]) == 3
+    assert all(x["provenance"] == "arxiv_preprint" for x in info["ranking_preprints"])
+    assert len(info["target_peers"]) == 7
+    refs = tmp_path / "refs"
+    assert len(list(refs.glob("*.pdf"))) == 7
+    folder = refs / "arxiv-ranking"
+    cli.validate_selection(refs, "ACL", 2026, 2025)
+    with pytest.raises(ValueError):
+        cli.validate_selection(folder, "ACL", 2026, 2025)
+    next(folder.glob("*.pdf")).write_bytes(b"replaced")
+    with pytest.raises(ValueError):
+        cli.validate_selection(refs, "ACL", 2026, 2025)
+
+
+def test_arxiv_preprints_do_not_relax_minimum(tmp_path, capsys):
+    rows, extra = arxiv_fixture(tmp_path, count=2)
+    assert select(tmp_path, rows, k=10, extra=[*extra, "--include-arxiv"]) == 2
+    info = json.loads(capsys.readouterr().out)
+    assert info["ranking_shortfall"] == 1
+    assert not (tmp_path / "refs").exists()
+
+
+@pytest.mark.parametrize("accepted", [7, 10])
+def test_arxiv_final_rank_and_calibration(tmp_path, capsys, monkeypatch, accepted):
+    from p_accept.pdf_report import build_report_html, render_report_pdf
+    from p_accept.ranking import ComparativeRankResult, DIMENSIONS_V2
+
+    rows, extra = arxiv_fixture(tmp_path, accepted=accepted)
+    assert select(tmp_path, rows, k=10, extra=[*extra, "--include-arxiv"]) == 0
+    capsys.readouterr()
+    runs = []
+
+    def scripted(**kwargs):
+        refs = kwargs["refs"]
+        n = len(refs)
+        preprints = [p for p in refs if p.metadata.get("tier") == "preprint"]
+        runs.append((n, len(preprints), kwargs["use_pairwise"]))
+        # A preprint ranks ahead of the candidate in the simulated mixed comparison.
+        position = 2 if preprints else 1
+        rank = ComparativeRankResult(
+            "draft", "mock", n, 1, {d: 1 - (position - 1) / n for d in DIMENSIONS_V2},
+            {d: position for d in DIMENSIONS_V2},
+            ref_mean_ranks_overall={p.paper_id: i + 1 for i, p in enumerate(refs)},
+        )
+        dos = cli.TechnicalDossier("draft", "mock", {"fatal_flaw_severity": "none", "champion_strength": "solid"})
+        return dos, rank, [("mock", dos, rank)], None
+
+    monkeypatch.setattr(cli, "_run_blind_cohort_pipeline", scripted)
+    args = [
+        "evaluate", "--candidate", str(tmp_path / "draft.md"), "--venue", "ACL", "--year", "2026",
+        "--model", "host:gpt-6", "--no-pdf", "--no-oral", "--lang", "zh", "--no-cache",
+    ]
+
+    def evaluate(folder):
+        out = tmp_path / f"{folder}.md"
+        assert cli.main([*args, "--refs-dir", str(tmp_path / folder), "--out", str(out)]) == 0
+        return json.loads(out.with_suffix(".json").read_text()), out.read_text()
+
+    if accepted == 7:
+        monkeypatch.setattr(cli, "_score_stage_d", lambda **kw: pytest.fail("mixed calibration"))
+        monkeypatch.setattr(cli, "_run_stage2_oral_cohort", lambda **kw: pytest.fail("mixed Stage 2"))
+    result, md = evaluate("refs")
+    mixed = result["final_ranking"]
+    assert not mixed["calibrated"] and mixed["cohort_size"] == 11
+    assert mixed["available_accepted"] == accepted
+    assert mixed["accepted_count"] == 7 and mixed["preprint_count"] == 3
+    assert mixed["dim_mean_ranks"]["overall"] == 2
+    assert len(mixed["references"]) == 10
+    assert "含 arXiv 预印本的最终排名" in md and "Preprint0" in md
+    assert str(tmp_path) not in json.dumps(mixed)
+    en = build_report_html(result)
+    assert "Final ranking including arXiv" in en
+    assert "2.00 / 11" in en
+    dest = tmp_path / "rank.pdf"
+    render_report_pdf(result, dest, lang="en", engine="matplotlib")
+    with pymupdf.open(dest) as pdf:
+        assert "Final ranking including arXiv" in pdf[0].get_text()
+        assert (len(pdf) == 1) == (accepted == 7)
+    if accepted == 7:
+        assert runs == [(10, 3, False)]
+        assert result["report_type"] == "ranking_only" and "calibration" not in result
+        assert "P(Accept)" not in md and "P(Accept)" not in en
+    else:
+        assert runs == [(10, 0, True), (10, 3, False)]
+        assert select(tmp_path, rows, k=10, out="regular", extra=extra) == 0
+        regular, _ = evaluate("regular")
+        assert "final_ranking" not in regular
+        assert result["ranking"] == regular["ranking"]
+        assert result["calibration"] == regular["calibration"]
+        assert result["ranking"]["dim_mean_ranks"]["overall"] == 1
+        assert len(result["reference_pool"]) == 10
+
+
+@pytest.mark.parametrize("chosen", [0, 1, 4, 8, 10])
+def test_agent_selects_preprints_per_paper(tmp_path, capsys, chosen):
+    rows, extra = arxiv_fixture(tmp_path, accepted=10, count=10)
+    for i, row in enumerate(rows[10:20]):
+        row["include_in_ranking"] = i < chosen
+    assert select(tmp_path, rows, k=10, extra=[*extra, "--include-arxiv"]) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert len(info["ranking_proceedings"]) == 10 - chosen
+    assert len(info["ranking_preprints"]) == chosen
+    assert {p["title"] for p in info["ranking_preprints"]} == {r["title"] for r in rows[10:10 + chosen]}
+    assert len(info["target_peers"]) == 10 and info["calibration_ready"]
+    assert len(list((tmp_path / "refs").glob("*.pdf"))) == 10
+    assert (tmp_path / "refs/arxiv-ranking").exists() == bool(chosen)
+
+
+def test_agent_exclusions_never_pad_a_shortfall(tmp_path, capsys):
+    rows, extra = arxiv_fixture(tmp_path, accepted=6, count=6)
+    for row in rows[6:12]:
+        del row["include_in_ranking"]
+    flags = [*extra, "--include-arxiv"]
+    assert select(tmp_path, rows, k=10, extra=flags) == 0
+    assert len(json.loads(capsys.readouterr().out)["ranking_preprints"]) == 4
+    rows[6]["include_in_ranking"] = True
+    rows[7]["include_in_ranking"] = False
+    assert select(tmp_path, rows, k=10, extra=flags, out="explicit") == 2
+    assert json.loads(capsys.readouterr().out)["ranking_shortfall"] == 3
+    rows[7]["include_in_ranking"] = "false"
+    assert select(tmp_path, rows, k=10, extra=flags, out="bad") == 2
+    assert "boolean" in capsys.readouterr().err

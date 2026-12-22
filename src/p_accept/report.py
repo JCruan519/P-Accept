@@ -16,6 +16,55 @@ from p_accept.ranking import DIMENSIONS, DIMENSIONS_V2, DirectPairwiseResult
 from p_accept.rubric import V41_PROMPT_VERSION
 
 
+def arxiv_ranking_view(payload: dict[str, Any], lang: str) -> dict[str, Any]:
+    """Shared labels for a descriptive ranking, independent of venue calibration."""
+    rank = payload["final_ranking"]
+    zh = lang == "zh"
+    accepted, extra = rank["accepted_count"], rank["preprint_count"]
+    available = rank["available_accepted"]
+    size = rank["cohort_size"]
+    labels = {
+        "overall": ("Overall", "综合质量"), "novelty": ("Novelty", "创新性"),
+        "methodology": ("Methodology", "方法严谨性"), "experiments": ("Evidence", "证据充分性"),
+        "clarity": ("Clarity", "表达清晰度"), "veto_resistance": ("Veto resistance", "回应关键质疑"),
+    }
+    if "calibration" in payload:
+        note = (f"录用概率根据另行盲评的 {available} 篇正式录用论文计算。" if zh else
+                f"Acceptance estimates use a separate review of {available} proceedings papers only.")
+    else:
+        need = rank["required_accepted"]
+        note = (f"符合条件的录用论文只有 {available} 篇，未满 {need} 篇，本次仅报告排名。" if zh else
+                f"Only {available} of {need} required proceedings papers available. Ranking only.")
+    return {
+        "heading": "含 arXiv 预印本的最终排名" if zh else "Final ranking including arXiv preprints",
+        "summary": (f"原稿与 {accepted} 篇正式录用论文、{extra} 篇预印本共同盲评。" if zh else
+                    f"Draft ranked with {accepted} proceedings papers and {extra} arXiv preprints."),
+        "note": note,
+        "scope": ("百分位仅适用于本组论文，不代表目标会议录用论文中的位置。" if zh else
+                  "Percentiles describe this group only. They are not venue acceptance percentiles."),
+        "headers": ("评审维度", "平均名次", "组内百分位") if zh else ("Dimension", "Mean rank", "Group percentile"),
+        "rows": [
+            (label[zh], f"{rank['dim_mean_ranks'][dim]:.2f} / {size}", f"{rank['dim_percentiles'][dim]:.1%}")
+            for dim, label in labels.items()
+        ],
+    }
+
+
+def format_arxiv_ranking(payload: dict[str, Any], lang: str = "en") -> str:
+    view = arxiv_ranking_view(payload, lang)
+    lines = [
+        f"# {view['heading']}", "", payload.get("candidate_title", ""), "",
+        view["summary"], "", view["note"], "", view["scope"], "",
+        "| " + " | ".join(view["headers"]) + " |", "| --- | ---: | ---: |",
+    ]
+    lines.extend("| " + " | ".join(row) + " |" for row in view["rows"])
+    lines.extend(["", "### arXiv 预印本" if lang == "zh" else "### arXiv preprints", ""])
+    for peer in payload["final_ranking"]["references"]:
+        if peer["provenance"] == "arxiv_preprint":
+            lines.append(f"- {peer['title']} (<{peer['source_url']}>)")
+    return "\n".join(lines) + "\n\n"
+
+
 def _unicode_bar(frac: float, width: int = 12) -> str:
     f = max(0.0, min(1.0, float(frac)))
     filled = int(round(f * width))

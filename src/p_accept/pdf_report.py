@@ -30,7 +30,7 @@ from p_accept.calibration import (
 )
 from p_accept.protocol import format_peer_provenance
 from p_accept.ranking import DIMENSIONS, DIMENSIONS_V2
-from p_accept.report import oral_summary, order_margins, veto_cap_note
+from p_accept.report import arxiv_ranking_view, oral_summary, order_margins, veto_cap_note
 
 # Restrained archival print ink palette (pure paper, rich ink, hairline gray, 1 quiet accent)
 INK = {
@@ -1028,10 +1028,36 @@ def _render_mini_margin_svg(margin: float, outcome: str, *, scale: float = 3.0) 
     )
 
 
+def _arxiv_ranking_html(payload: dict[str, Any], lang: str) -> str:
+    view = arxiv_ranking_view(payload, lang)
+    title = html.escape(payload.get("candidate_title", ""))
+    rows = []
+    for i, row in enumerate([view["headers"], *view["rows"]]):
+        cells = "".join(f'<td style="padding:10px 0;border-bottom:1px solid #dededa">{value}</td>' for value in row)
+        rows.append(f'<tr style="font-weight:{600 if i < 2 else 400}">{cells}</tr>')
+    return f"""
+    <section style="font:11pt/1.55 Arial,'PingFang SC',sans-serif;color:#263748;border-top:2px solid #1c3f60">
+      <h1 style="font-size:20pt;margin:20px 0 10px">{view["heading"]}</h1>
+      <p style="color:#5c5852;margin-bottom:26px;overflow-wrap:anywhere">{title}</p>
+      <p>{view["summary"]}</p>
+      <table style="border-collapse:collapse;width:100%;margin:16px 0 24px">{''.join(rows)}</table>
+      <p style="font-weight:600">{view["note"]}</p>
+      <p style="margin-top:8px">{view["scope"]}</p>
+    </section>"""
+
+
 def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
     """Build print-ready 2-part editorial HTML/CSS/SVG (Part I: Review Card, Part II: Review Feedback)."""
     is_zh = str(lang or "en").lower().startswith("zh")
     lang_code = "zh" if is_zh else "en"
+    ranking_page = ""
+    if "final_ranking" in payload:
+        ranking_page = _arxiv_ranking_html(payload, lang_code)
+        if "calibration" not in payload:
+            return (f'<!DOCTYPE html><html lang="{lang_code}"><head><meta charset="utf-8">'
+                    '<style>@page{size:Letter;margin:.7in}</style></head>'
+                    f'<body>{ranking_page}</body></html>')
+        ranking_page = f'<div style="break-after:page">{ranking_page}</div>'
     vm = _extract_normalized_metrics(payload)
     pos = vm["pos"]
     tier_idx = int(pos["tier_index"])
@@ -1915,6 +1941,7 @@ def build_report_html(payload: dict[str, Any], *, lang: str = "en") -> str:
 </style>
 </head>
 <body>
+{ranking_page}
 
 <!-- ==================== PART I: REVIEW CARD ==================== -->
 <div class="part-one">
@@ -2122,10 +2149,8 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
     from matplotlib.patches import Circle, FancyBboxPatch
     from matplotlib.textpath import TextToPath
 
-    vm = _extract_normalized_metrics(payload)
-    pos = vm["pos"]
-    tier_idx = int(pos["tier_index"])
-    accent = _verdict_color(tier_idx)
+    rank_only = "final_ranking" in payload and "calibration" not in payload
+    vm = {"title": payload.get("candidate_title", "")} if rank_only else _extract_normalized_metrics(payload)
     out_pdf.parent.mkdir(parents=True, exist_ok=True)
 
     with ExitStack() as resources:
@@ -2153,6 +2178,33 @@ def _render_via_matplotlib(payload: dict[str, Any], out_pdf: Path, *, lang: str 
 
         # PdfPages embeds fonts at close, before the temporary font is removed.
         pdf = resources.enter_context(PdfPages(str(out_pdf)))
+        if "final_ranking" in payload:
+            view = arxiv_ranking_view(payload, lang)
+            fig = plt.figure(figsize=(8.5, 11), facecolor=INK["paper"])
+
+            def label(x, y, text, size=11, color="body"):
+                fig.text(x, y, text, fontsize=size, color=INK[color], parse_math=False,
+                         fontproperties=font_cjk if _CJK_RE.search(text) else None)
+
+            label(.08, .90, view["heading"], 19, "navy")
+            title = _wrap_to_width(
+                vm["title"], lambda line: sum(2 if ord(c) > 127 else 1 for c in line) <= 74, max_lines=2,
+            )
+            for i, line in enumerate(title):
+                label(.08, .845 - i * .027, line, 10, "muted")
+            label(.08, .74, view["summary"])
+            for i, row in enumerate([view["headers"], *view["rows"]]):
+                for x, value in zip((.08, .46, .69), row):
+                    label(x, .66 - i * .059, value, 11, "navy" if i < 2 else "body")
+            label(.08, .205, view["note"], 10)
+            label(.08, .16, view["scope"], 10, "muted")
+            pdf.savefig(fig)
+            plt.close(fig)
+            if rank_only:
+                return
+        pos = vm["pos"]
+        tier_idx = int(pos["tier_index"])
+        accent = _verdict_color(tier_idx)
         # Part I: Review Card
         fig = plt.figure(figsize=(8.5, 11.0), facecolor=INK["paper"])
         ax = fig.add_axes([0, 0, 1, 1], facecolor=INK["paper"])

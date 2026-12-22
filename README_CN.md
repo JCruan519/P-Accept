@@ -134,7 +134,9 @@ p-accept select-peers --candidate draft.pdf --venue ACL --year 2026 \
   --out-dir selected-refs
 ```
 
-筛选成功后，运行 `p-accept evaluate` 时保持相同的会议和年份，传入 `--refs-dir selected-refs`。只有与上一届目标会议主会论文集匹配的论文会进入该目录。其他会议论文和预印本单独列在 `context_only` 中，数量不足时程序报告缺口。详见[清单格式与核验规则](.agents/skills/p-accept/references/peer_selection.md)。
+筛选成功后，运行 `p-accept evaluate` 时保持相同的会议和年份，传入 `--refs-dir selected-refs`。默认只和上一届目标会议的主会录用论文排名。
+
+如允许 arXiv 预印本参与最终排名，在 `select-peers` 命令中加上 **`--include-arxiv`**。Agent 在盲评前根据研究问题的相关性、发表时间和已有录用论文的覆盖范围逐篇筛选。参照论文总数保持为 K，预印本没有固定比例，也可以为 0 篇。录用概率只用符合条件的 K 篇主会录用论文单独估算。如果只有加入预印本后才能凑齐 K 篇，程序只报告排名。详见[清单格式与核验规则](.agents/skills/p-accept/references/peer_selection.md)。
 
 ### AI 以外的领域也可以用吗？
 

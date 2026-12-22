@@ -11,6 +11,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
+from functools import partial
 from itertools import chain, islice
 from pathlib import Path
 from typing import Any
@@ -78,7 +79,7 @@ from p_accept.oral import (
     recency_adjusted_score,
     search_oral_peers,
 )
-from p_accept.peer_selection import PAPER_TYPES, select_peers, validate_selection
+from p_accept.peer_selection import PAPER_TYPES, load_arxiv_ranking_pool, select_peers, validate_selection
 from p_accept.presets import (
     download_preset_peers,
     list_presets,
@@ -359,7 +360,7 @@ def cmd_select_peers(args: argparse.Namespace) -> int:
             _load_candidate(args.candidate), args.manifest,
             venue=args.venue, year=args.year, paper_type=args.paper_type,
             since=args.since, as_of=args.as_of, k=args.k, out_dir=args.out_dir,
-            proceedings=args.proceedings,
+            proceedings=args.proceedings, include_arxiv=args.include_arxiv,
         )
     except (OSError, RuntimeError):
         print("Cannot read the local inputs or write the selected papers.", file=sys.stderr)
@@ -369,6 +370,20 @@ def cmd_select_peers(args: argparse.Namespace) -> int:
         return 2
 
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+    if args.include_arxiv:
+        if not report["ready"]:
+            print(
+                f"No arXiv ranking pool created. Eligible preprints: {len(report['ranking_preprints'])}. "
+                f"Ranking shortfall: {report['ranking_shortfall']}. Check duplicates and relevance.",
+                file=sys.stderr,
+            )
+            return 2
+        print(
+            f"Final ranking: {len(report['ranking_proceedings'])} proceedings papers and "
+            f"{len(report['ranking_preprints'])} preprints. Only proceedings papers count toward calibration.",
+            file=sys.stderr,
+        )
+        return 0
     if not report["ready"]:
         if report["index"] == "unavailable":
             print("No usable index for the exact edition. Supply --proceedings.", file=sys.stderr)
@@ -1406,12 +1421,17 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
 
     explicit_limit = getattr(args, "main_page_limit", None)
     refs_dir_hint = Path(args.refs_dir) if args.refs_dir else None
+    selection = None
     if refs_dir_hint is not None:
         try:
-            validate_selection(refs_dir_hint, args.venue, args.year, prior_yr)
+            selection = validate_selection(refs_dir_hint, args.venue, args.year, prior_yr)
         except (ValueError, OSError):
             print("Invalid select-peers receipt, edition or files. Rebuild the pool.", file=sys.stderr)
             return 2
+    include_arxiv = selection is not None and "arxiv_files" in selection
+    if include_arxiv and selection.get("requested") != eff_k:
+        print("Match the arXiv selection's --k and evaluation mode.", file=sys.stderr)
+        return 2
     pinned_limit = explicit_limit or _read_pinned_venue_page_limit(
         refs_dir_hint, venue=args.venue, year=args.year
     )
@@ -1419,6 +1439,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         pinned_limit = lookup_venue_page_limit(args.venue, year=args.year)
     cand_main_pages = cand.metadata.get("main_body_pages") if cand_path.suffix.lower() == ".pdf" else None
     if pinned_limit is not None and cand_main_pages is not None and int(cand_main_pages) < int(pinned_limit) - 2:
+        if include_arxiv:
+            print("Manuscript too short for the selected venue. No ranking produced.", file=sys.stderr)
+            return 2
         return _emit_page_limit_reject(
             args=args,
             cand=cand,
@@ -1478,7 +1501,18 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         if r.paper_id in tier_by_pid and not r.metadata.get("tier"):
             r.metadata["tier"] = tier_by_pid[r.paper_id]
 
-    pool_blocked = (len(refs) < required_k) or (pool_audit.low_relevance and not override_reason)
+    mixed_pool = None
+    if include_arxiv:
+        try:
+            mixed_pool = load_arxiv_ranking_pool(refs_dir, cand, refs, required_k, args.venue, selection)
+        except (OSError, ValueError, RuntimeError):
+            print("Invalid arXiv ranking pool. Rebuild the selection.", file=sys.stderr)
+            return 2
+        ranked_accepted = len(selection["ranking_accepted_ids"])
+        print(f"[arXiv] Separate final ranking with {ranked_accepted} proceedings papers and "
+              f"{len(mixed_pool.valid_refs) - ranked_accepted} preprints. Preprints never enter calibration.")
+    ranking_only = mixed_pool is not None and len(refs) < required_k
+    pool_blocked = (len(refs) < required_k or (pool_audit.low_relevance and not override_reason)) and not ranking_only
     if pool_blocked:
         eff_topic = (getattr(args, "ref_topic", "") or "").strip() or extract_candidate_topic_query(cand, max_terms=5)
         suggestions = suggest_same_field_papers(
@@ -1604,31 +1638,44 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "strict_gate": True,
         "weak_override": bool(weak_override_reason),
     }
+    run_cohort = partial(
+        _run_blind_cohort_pipeline, cand=cand, cand_path=cand_path, venue=args.venue,
+        models_to_run=models_to_run, primary_model=primary_spec, use_v2=use_v2,
+        prompt_ver=prompt_ver, max_chars=max_chars, use_vision=use_vision, use_indep=use_indep,
+        use_bidir=use_bidir, permutations=eff_permutations, seed=args.seed, workers=workers,
+        ckpt=ckpt, strict_pairwise=True, token_mode=token_mode,
+        codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
+    )
+    final_ranking = None
     try:
-        primary_dossier, primary_rank, per_model_results, pairwise_res = _run_blind_cohort_pipeline(
-            cand=cand,
-            cand_path=cand_path,
-            refs=refs,
-            venue=args.venue,
-            models_to_run=models_to_run,
-            primary_model=primary_spec,
-            use_v2=use_v2,
-            prompt_ver=prompt_ver,
-            max_chars=max_chars,
-            use_vision=use_vision,
-            use_indep=use_indep,
-            use_pairwise=use_pairwise,
-            use_bidir=use_bidir,
-            permutations=eff_permutations,
-            seed=args.seed,
-            workers=workers,
-            ckpt=ckpt,
-            stage_prefix="",
-            strict_pairwise=True,
-            post_stage_b_sanity=sanity_ctx,
-            codex_reasoning_effort=getattr(args, "codex_reasoning_effort", None),
-            token_mode=token_mode,
-        )
+        if not ranking_only:
+            primary_dossier, primary_rank, per_model_results, pairwise_res = run_cohort(
+                refs=refs, use_pairwise=use_pairwise, stage_prefix="", post_stage_b_sanity=sanity_ctx,
+            )
+        if mixed_pool is not None:
+            # Stage B produces the actual six-dimensional ranks. Never pass this
+            # result to the venue calibrator, anchor duels or Stage 2.
+            mixed_sanity = {**sanity_ctx, "peer_audits": mixed_pool.peer_audits}
+            _, mixed_rank, _, _ = run_cohort(
+                refs=mixed_pool.valid_refs, use_pairwise=False, stage_prefix="[arXiv ranking] ",
+                post_stage_b_sanity=mixed_sanity,
+            )
+            final_ranking = {
+                "scope": "proceedings_and_arxiv", "calibrated": False,
+                "accepted_count": ranked_accepted, "required_accepted": required_k,
+                "available_accepted": len(refs),
+                "preprint_count": len(mixed_pool.valid_refs) - ranked_accepted,
+                "cohort_size": len(mixed_pool.valid_refs) + 1,
+                "dim_mean_ranks": mixed_rank.dim_mean_ranks,
+                "dim_percentiles": mixed_rank.dim_percentiles,
+                "model": mixed_rank.model, "permutations": eff_permutations,
+                "sanity_check": mixed_sanity.get("result"),
+                "references": [
+                    {"title": peer.title, "source_url": peer.source_url, "provenance": peer.provenance,
+                     "peer_only_rank": mixed_rank.ref_mean_ranks_overall.get(peer.paper_id)}
+                    for peer in mixed_pool.peer_audits
+                ],
+            }
     except SubagentTasksPending as pending:
         return _handle_pending_subagent(pending)
     except _SanityGateBlocked as blocked_exc:
@@ -1644,6 +1691,15 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if ranking_only:
+        print("[arXiv] Ranking only. Insufficient accepted papers for an acceptance probability.")
+        return _write_evaluation_outputs(
+            args=args, cand_path=cand_path, report_md="", payload={
+                "candidate_title": cand.title, "venue": args.venue, "year": args.year,
+                "report_type": "ranking_only", "final_ranking": final_ranking,
+            },
+        )
 
     cal_pred, recency_offset = _score_stage_d(
         cal,
@@ -1784,6 +1840,8 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         "dossier": report_dossier,
         "oral_comparison": oral_comparison,
     }
+    if final_ranking is not None:
+        payload["final_ranking"] = final_ranking
     if pairwise_res is not None:
         payload["pairwise"] = pairwise_res.to_dict()
     if len(per_model_results) > 1:
@@ -1805,6 +1863,10 @@ def _write_evaluation_outputs(
     json_out = md_out.with_suffix(".json")
     pdf_out = out_raw if out_raw.suffix.lower() == ".pdf" else md_out.with_suffix(".pdf")
 
+    if "final_ranking" in payload:
+        from p_accept.report import format_arxiv_ranking
+
+        report_md = format_arxiv_ranking(payload, lang=args.lang) + report_md
     md_out.write_text(report_md, encoding="utf-8")
     json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -2212,6 +2274,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_select.add_argument("--since", type=date.fromisoformat, required=True, help="Earliest date, inclusive (YYYY-MM-DD)")
     p_select.add_argument("--as-of", type=date.fromisoformat, required=True, help="Cutoff, inclusive (YYYY-MM-DD)")
     p_select.add_argument("--proceedings", type=Path, help="Local target proceedings index in place of the preset")
+    p_select.add_argument(
+        "--include-arxiv", action="store_true",
+        help="Allow agent-selected arXiv preprints in the final ranking, never in acceptance estimates",
+    )
     p_select.add_argument("--k", type=int, default=STANDARD_MIN_K, help="Required number of accepted peers")
     p_select.add_argument("--out-dir", type=Path, required=True, help="New directory to use as --refs-dir")
     p_select.set_defaults(func=cmd_select_peers)
