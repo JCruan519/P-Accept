@@ -31,6 +31,7 @@ STAGE = "figure_review"
 PROMPT_FILE = "figure_review_v1.md"
 SCOPES = ("first", "main", "all")
 MAX_FIGURES_PER_REVIEW = 12  # one request sees all its figures at once, so that it can compare them
+ANSWER_ATTEMPTS = 2  # how often the model is asked before a malformed answer ends the review
 
 ROLES = ("result_plot", "qualitative", "overview", "illustration", "table_like")
 STATUSES = ("problem", "ok", "na", "unclear")
@@ -294,10 +295,18 @@ def run_review(
                 image_paths=images, max_tokens=max_tokens, record_template=record,
             )  # fmt: skip
             continue
-        response = evaluator.complete_json(system_prompt, user_prompt, image_paths=images, max_tokens=max_tokens)
-        if not (response.metadata or {}).get("vision_used", True):
-            raise RuntimeError(f"{evaluator.provider}:{evaluator.model} answered without reading the images, so the figure review was not run.")
-        answer = parse_answers(response.parsed, numbers)
+        answer, refused = None, None
+        for _ in range(ANSWER_ATTEMPTS):  # a model now and then drops a figure or a field: ask once more
+            response = evaluator.complete_json(system_prompt, user_prompt, image_paths=images, max_tokens=max_tokens)
+            if not (response.metadata or {}).get("vision_used", True):
+                raise RuntimeError(f"{evaluator.provider}:{evaluator.model} answered without reading the images, so the figure review was not run.")
+            try:
+                answer = parse_answers(response.parsed, numbers)
+                break
+            except ValueError as error:
+                refused = error
+        if answer is None:
+            raise ValueError(f"the model's answer did not have the expected shape ({refused})")
         if checkpoint is not None:
             checkpoint.put(key, {**record, "answers": answer})
         answers.append(answer)
@@ -338,6 +347,8 @@ def apply_review(
     passes = [{entry["num"]: entry for entry in answer["figures"]} for answer in answers]
     reviewed = sorted(passes[0])
     method_is_shown = any(passes[0][number]["role"] in EXPLAINS_METHOD for number in reviewed)
+    # Whether a figure is missing, or which figures to merge, cannot be judged from Figure 1 alone.
+    whole_paper = scope != "first" and len(reviewed) > 1
     for figure in result["figures"]:
         number = figure["number"]
         if number not in passes[0]:
@@ -347,7 +358,7 @@ def apply_review(
         flagged = [{code for code in CHECKS if entry["checks"][code]["status"] == "problem"} for entry in per_pass]
         reported = Counter(code for codes in flagged for code in codes)
         kept = set.intersection(*flagged) | {code for code in EITHER_PASS if reported[code]}
-        dropped = {"C1"} if method_is_shown else set()  # a results plot may open a paper that also shows its method
+        dropped = {"C1"} if method_is_shown or not whole_paper else set()  # a results plot may open a paper that also shows its method
         measured_pairs = bool((figure.get("colors") or {}).get("confusable_pairs"))
         items = [
             {"code": finding["code"], "level": finding["level"], "category": MEASURED[finding["code"]], "source": "measured", "finding": finding}
@@ -378,7 +389,7 @@ def apply_review(
         }
     paper_level = []
     for code in PAPER_CHECKS:
-        if all(answer["paper_level"][code]["status"] == "problem" for answer in answers):
+        if whole_paper and all(answer["paper_level"][code]["status"] == "problem" for answer in answers):
             paper_level.append({"code": code, **answers[0]["paper_level"][code]})
     # What to change first: findings in the main body before those in the appendix, fixes before advice.
     counts: dict[str, list[int]] = {}  # per code: figures with a fix / with advice in the main body, then in the appendix
