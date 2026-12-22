@@ -68,30 +68,32 @@ The active `v4_1` calibrators (`references/calibration_weights_v41_lw.json` Core
 
 ## 3-Step Workflow
 
-### Step 1 — Assemble a contemporary same-field reference pool
+### Step 1 — Find and verify the comparison papers
 
 The examples below use 10 peers for Save and Standard. For Min, use 6 for the download count (`--k` or `--count`). If the user specifies a larger pool, collect that many peers.
 
-Ask the user (or inspect from context) for:
-- **Candidate manuscript path** (PDF or Markdown)
-- **Target venue and year** (e.g., `ACL 2027`, `ICLR 2027`, `ISCA 2027`, `NeurIPS 2026`)
-- **Reference papers source** (choose the cleanest option available):
+**The user supplies the manuscript (PDF or Markdown), target venue and year. The agent finds the papers.** Infer these inputs from context and ask only for missing ones. Do not ask the user to choose databases, supply peer titles or PDFs, or prepare a manifest. Use Option A unless the user explicitly requests a historical comparison or specifies a local collection.
 
-1. **Option A — Contemporary Same-Field, Same-Genre Peer Gathering (Default & Recommended!):**
-   In fast-moving AI/ML/NLP fields, built-in preset catalogs often lag 12–18+ months behind the submission frontier and frequently lack genre parity (e.g., matching a survey against empirical method papers). Build a fresh, same-era, same-subfield, **same-genre** pool using a strict **three-tier cascade** (for surveys, search exclusively for surveys—direct same-topic concurrent surveys first, then recent peer-reviewed surveys in the same field, then contemporary same-field arXiv surveys):
+1. **Option A — Agent-led literature search (default)**
+   - Read the draft locally. Identify the research question, manuscript type, closest public work and common terms for the task. Search using public topic terms and synonyms. Keep unpublished titles, text, author details and files out of search requests.
+   - Check each candidate's abstract and contribution against the draft. For a survey, look for surveys of the same subject. For a method, look for comparable tasks, goals and constraints. Verify ambiguous cases in the paper itself. A keyword match alone is insufficient.
+   - Search recent work available by the evaluation date or the user's earlier cutoff. Check the latest proceedings and follow citations from close matches. Refresh the search for a new evaluation. Reuse the exact pool for a resumed run or a requested replication.
    - **Tier 1 (Target Venue, Latest Edition):** Search the latest published proceedings of the target venue online (e.g., ACL Anthology, OpenReview, CVF, USENIX) for same-field, same-genre accepted papers (tag `provenance: "official_proceedings"` or `"arxiv_venue_verified"`).
    - **Tier 2 (Sister Top Venues, Last ~12–18 Months):** Expand to peer-reviewed same-field, same-genre papers accepted at comparable venues/journals (e.g., NLP/ML: `ACL`, `EMNLP`, `ICLR`, `ICML`, `NeurIPS`, `COLM`, `IJCAI`, `TMLR`).
    - **Tier 3 (Contemporary Same-Field, Same-Genre arXiv Backfill):** If recent peer-reviewed same-genre papers in a narrow frontier subfield are fewer than `K`, backfill remaining slots with representative, full-length (`>= 6` pages) contemporary same-field, **same-genre** arXiv preprints (tag `provenance: "arxiv_preprint"`).
-   - Write a prioritized JSON manifest (`paper_id`, `title`, `venue`, `year`, `provenance`, `tier`, `manuscript_type`, optional `genre_verified`, `pdf_url` or `local_path`) and build/audit the pool with `scripts/build_contemporary_pool.py` (passing `--expected-genre survey` for surveys, or `method` / `benchmark` / `theory` accordingly):
+   - Verify publication status, date and track against the proceedings or decision record. Distinguish Findings from the main conference. Merge versions of the same work, prefer the published version, and label unconfirmed arXiv papers as preprints. Save the search date, queries, source links and selection reasons locally.
+   - **Generate the manifest yourself** in a fresh run directory. Order eligible peers by the priorities above and include backups for download failures. Each entry needs `paper_id`, `title`, `venue`, `year`, `provenance`, `tier`, `manuscript_type` and `pdf_url` or `local_path`. Set `genre_verified: true` for survey titles without a survey marker only after checking the paper.
+   - Run the helper from the installed skill directory with the P-Accept Python environment. Use a new output directory because the helper prunes unselected PDFs. Example for an ACL survey, with `RUN` set to the absolute run directory and `DRAFT` to the manuscript path:
      ```bash
      python scripts/build_contemporary_pool.py \
-       --manifest ./contemporary_manifest.json \
-       --candidate /path/to/my_paper.pdf \
+       --manifest "$RUN/contemporary_manifest.json" \
+       --candidate "$DRAFT" \
        --venue ACL --year 2027 --main-page-limit 8 \
        --expected-genre survey \
-       --out-dir ./refs_2026_contemporary --k 10 --min-pages 6
+       --out-dir "$RUN/refs" --k 10 --min-pages 6
      ```
-     This downloads/validates exactly `K` unique PDFs, rejects self-matches/duplicates/short stubs/genre mismatches, writes `peer_provenance.json` (with `manuscript_type`) + `venue_meta.json`, and enforces `audit_reference_pool` (TF-IDF mean similarity `>= 0.035`).
+     Use `method`, `benchmark` or `theory` for the corresponding manuscript types. The helper processes the manifest in order and checks declared genre, PDF length, duplicates, self-matches and topic similarity. If the pool falls short, search alternate terms, cited work and other eligible sources yourself and repeat the audit before invoking the shortfall rule. Never relax the matching criteria to fill a slot.
+   - Once the audit passes, keep `peer_provenance.json` and `venue_meta.json` with the selected PDFs. Pass that exact directory to Step 2 via `--refs-dir`. Do not let the CLI silently choose a different catalog. Keep the search notes and unblinded metadata out of evaluator prompts.
    - **Step 2 flags for contemporary pools:** Pass `--ref-year <pool_latest_year> --recency-offset 0.0` (removes the stale prior-year drift penalty when peers are contemporary) and pass `--no-oral` when the bundled preset does not yet contain top-tier Award/Oral tags for `<pool_latest_year>` (unless supplying a matching contemporary `--oral-refs-dir`), preventing Stage 2 from silently falling back to an older preset year.
 
 2. **Option B — Strict Single-Venue Historical Preset Mode (Optional for legacy single-venue bar calibration):**
@@ -116,16 +118,15 @@ Ask the user (or inspect from context) for:
 
 ### Step 2 — Run the blind evaluation
 
-Run the end-to-end P-Accept pipeline (this automatically generates the Markdown report, JSON payload, and **Dashboard PDF Review Report**):
+Run the end-to-end P-Accept pipeline to generate Markdown, JSON and the **Dashboard PDF Review Report**. This example continues Option A with 2026 peers and no matching top-tier catalog:
 
 ```bash
 p-accept evaluate \
-  --candidate /path/to/my_paper.pdf \
-  --refs-dir ./refs_ICLR_2026 \
-  --venue ICLR \
-  --year 2027 \
+  --candidate "$DRAFT" --refs-dir "$RUN/refs" \
+  --venue ACL --year 2027 --main-page-limit 8 \
+  --ref-year 2026 --recency-offset 0.0 --no-oral \
   --model auto \
-  --out ./p_accept_report.pdf
+  --out "$RUN/p_accept_report.pdf"
 ```
 
 For a different mode, add the corresponding `--token-mode` option from the table. Keep the same arguments on every resume. Use `--lang zh` for a Chinese report. The CLI uses `--pipeline v2` with `--prompt-version auto` resolving to `v4_1`. Only add `--ensemble-model` when the user requests a second evaluator.
