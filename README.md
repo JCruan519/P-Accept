@@ -85,6 +85,16 @@ Prefer a guided setup? Run `p-accept wizard`. For a Chinese PDF, add `--lang zh`
 
 **Before reviewing an unpublished draft**, check your model provider. Automatic selection can use a configured API and consume paid quota. Blinding happens locally, but a cloud evaluator receives manuscript content, which can include page images. You can select a provider explicitly with `--model`.
 
+### Check your figures
+
+```bash
+p-accept figures --candidate ./draft.pdf --html
+```
+
+This reads the PDF only. For every figure it reports the size and contrast of the lettering at print size, the resolution of embedded images, colors that look alike with red-green color blindness, and Type 3 fonts, and it writes a Markdown and a JSON file; with `--html` it also writes a page that shows each figure beside its findings. It calls no model, uses no tokens, and is not part of P(Accept). Add `--lang zh` for a Chinese report.
+
+Add `--review` to also have a vision model answer a fixed checklist about the figures (caption, consistency, layout). This is off by default and uses tokens; `--passes 1` halves the cost.
+
 ## What you get
 
 P-Accept writes a **PDF review**, a Markdown report, and a JSON result. Start with the reviewer's explanation of the biggest weakness. Use the rankings to see whether the same issue shows up across comparisons.
