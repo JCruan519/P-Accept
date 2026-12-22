@@ -89,6 +89,8 @@ p-accept install-skill --agent codex
 
 > 用 P-Accept 帮我评估 `draft.pdf` 投稿 ICLR 2027 的录用概率，生成一份中文 PDF 报告，告诉我优先改哪一点最有帮助。
 
+如果你调用 P-Accept 时没有指定具体哪篇论文，AI 助手会自动先打开本地 GUI 工作台，方便你直接拖拽或点选稿件（也可以直接在对话里回复文件路径并随时关闭网页）。
+
 ### 也可以使用命令行
 
 ```bash

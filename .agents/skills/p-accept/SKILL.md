@@ -53,9 +53,11 @@ Ensure the `p-accept` Python package is installed in the workspace (or run from 
 uv pip install -e .
 ```
 
-### Optional Local GUI Workbench (Zero Extra Tokens, Dual Chat Output)
+### Local GUI Workbench (Auto-Open When No Paper Is Specified, Zero Extra Tokens)
 
-When the user asks for a visual GUI, interactive setup, side-by-side PDF viewer, or live run dashboard, launch the local loopback workbench in one non-blocking shell call (auto-binds a free loopback port, zero extra LLM tokens, zero external dependencies):
+Launch the local loopback workbench in one non-blocking shell call (auto-binds a free loopback port, zero extra LLM tokens, zero external dependencies) in **either** of these cases:
+- **No candidate paper specified yet:** Whenever the user invokes P-Accept without naming a specific manuscript file (e.g., *"Use P-Accept"*, *"Check my paper with P-Accept"*), **launch the GUI first** so they can drag-and-drop or pick a workspace file visually, return the local URL, and also ask briefly in chat for the paper path and target venue in case they prefer replying in chat.
+- **User asks for a visual UI:** Whenever the user requests a GUI, interactive setup, side-by-side PDF viewer, or live run dashboard.
 
 ```bash
 p-accept gui --port 0 --open --background
@@ -87,7 +89,7 @@ The active `v4_1` calibrators (`references/calibration_weights_v41_lw.json` Core
 
 The examples below use 10 peers for Save and Standard. For Min, use 6 for the download count (`--k` or `--count`). If the user specifies a larger pool, collect that many peers.
 
-Ask the user for:
+If the user has **not** specified a candidate manuscript yet, first launch `p-accept gui --port 0 --open --background` (single non-blocking call, zero extra tokens) so they can drag-and-drop or pick a file in the GUI, and ask in chat for:
 - **Candidate manuscript path** (PDF or Markdown)
 - **Target venue and year** (e.g., `ICLR 2026`, `ISCA 2026`, `ASPLOS 2026`, `NeurIPS 2025`)
 - **Reference papers source** (choose the cleanest option available):

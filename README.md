@@ -89,6 +89,8 @@ Replace `codex` with `claude`, `gemini`, `cursor`, or `all` as needed. Open your
 
 > Use P-Accept to review `draft.pdf` for ICLR 2027. Generate a PDF report and tell me which revision would make the biggest difference.
 
+If you invoke P-Accept without naming a specific paper file, your agent automatically opens the local GUI workbench first so you can drag and drop a draft visually (or simply reply with the file path in chat).
+
 ### Or run it from the terminal
 
 ```bash
