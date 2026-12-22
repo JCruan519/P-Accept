@@ -55,10 +55,10 @@ P-Accept 默认从目标会议上一年录用的论文中找出十篇相关工�
 
 ## 快速上手
 
-你需要 Python 3.10 或更高版本，以及一个可用的 AI 模型。以下命令适用于 macOS 和 Linux，会安装 v4.1 开发分支。
+你需要 Python 3.10 或更高版本，以及一个可用的 AI 模型。以下命令在 macOS 和 Linux 上安装 P-Accept。
 
 ```bash
-git clone --branch feat/dev4.0 https://github.com/mikutyan4/P-Accept.git
+git clone https://github.com/mikutyan4/P-Accept.git
 cd P-Accept
 python3 -m venv .venv
 source .venv/bin/activate

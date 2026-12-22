@@ -55,10 +55,10 @@ That distinction matters when you revise. If the idea is strong but the evidence
 
 ## Quick start
 
-You'll need Python 3.10+ and access to an AI model. These commands install the v4.1 development branch on macOS or Linux.
+You'll need Python 3.10+ and access to an AI model. These commands install P-Accept on macOS or Linux.
 
 ```bash
-git clone --branch feat/dev4.0 https://github.com/mikutyan4/P-Accept.git
+git clone https://github.com/mikutyan4/P-Accept.git
 cd P-Accept
 python3 -m venv .venv
 source .venv/bin/activate
