@@ -12,7 +12,7 @@ description: >-
 # P-Accept v4.1: Calibrated Paper Acceptance Verification
 
 Estimate a manuscript's **calibrated acceptance probability $P(\text{Accept})$** at any target academic venue by eliminating the three failure modes of naive LLM-as-a-Reviewer:
-1. **Model Scoring Bias** → neutralized via **Peer-Anchored Comparative Ranking** against same-field prior-year accepted papers (10 by default) plus **Scoreless Bidirectional Pairwise Verification** (`E[H · ΔV]`) against 3 stratified accepted anchors (with full `C1 Prosecutor → C2 Defender → C3 Judge` isolation).
+1. **Model Scoring Bias** → neutralized via **Peer-Anchored Comparative Ranking** against **contemporary same-field peers** (10 by default, prioritizing recent accepted papers from the target or sister venues and backfilling with contemporary same-field arXiv preprints when needed) plus **Scoreless Bidirectional Pairwise Verification** (`E[H · ΔV]`) against 3 stratified anchors (with full `C1 Prosecutor → C2 Defender → C3 Judge` isolation).
 2. **Ownership & Sycophancy Bias** → eliminated via **Strict Blind Preprocessing** (70k full-paper text + blind-masked interior page montages stripping Page 0, headers/footers, author blocks, venues, copyright, awards, URLs, and terminal sections) + **Strict Offline Isolation** (zero web search / zero external lookups).
 3. **Uncalibrated Probability Distributions & Cross-Venue Noise** → grounded via an **OpenReview-Calibrated Bayesian Prior-Odds + Arbuzov et al. (2026) Venue Review-Noise Model** reporting de-noised **Oracle Consensus Merit $P(\text{Accept})$** alongside the noisy Single-Shot Committee Lottery $P_{\text{1-shot}}$.
 
@@ -31,14 +31,14 @@ Use **Save** unless the user requests another mode. Let the CLI choose the numbe
 All modes rank all six dimensions and compare the draft with three anchors in both orders. Use `--token-mode standard` for a full three-pass review. Increasing `--permutations` in Save or Min still ranks clarity and veto resistance only once and keeps the same pairwise checks.
 
 **Requirements for every mode**
-- Use at least the selected mode’s `K` unique, valid prior-year accepted papers (at least four pages each) and at least its `M` permutations. Exclude the candidate and duplicate PDFs.
-- **Same-Field Relevance:** **`--ref-selection topic_matched`** — you MUST actively search for and select **same-field** prior-year accepted papers matching the candidate's subfield (validated by TF-IDF relevance audit).
+- Use at least the selected mode’s `K` unique, valid contemporary same-field peer papers (at least 6 pages for full papers under Contemporary Mode, or at least 4 pages under preset mode) and at least its `M` permutations. Exclude the candidate and duplicate PDFs.
+- **Same-Field Relevance, Recency & Genre Parity:** **`--ref-selection topic_matched`** — you MUST actively search for and select **contemporary, same-field, same-genre** papers matching the candidate's subfield AND manuscript type (validated by TF-IDF relevance audit and `--expected-genre`), instead of defaulting blindly to stale 1–2 year old built-in presets or mixing incompatible genres. **When evaluating a Survey/Review paper, 100% of the peer pool MUST be same-field Survey/Review papers** (prioritize direct same-topic concurrent surveys, then recent target/sister-venue accepted surveys, then contemporary same-field arXiv surveys); method/system, benchmark/dataset, and theory papers must likewise match same-genre peers.
 - Keep `--pipeline v2`, vision for PDF cohorts, independent aspect rankings, bidirectional A/B + B/A verification, venue noise scaling and strict offline blinding enabled.
 - **Output Deliverable:** Always generate and present the **Dashboard PDF Review Report** (`<out>.pdf`, created automatically alongside `.md` and `.json`).
 
 **Strictly Forbidden Agent Shortcuts:**
 1. Do not switch to a cheaper mode, go below the selected mode’s minimums, or pass `--no-vision`, `--no-pairwise`, `--no-swap-pairwise`, `--joint-dims`, `--ref-selection random` or `--no-noise-scaling` without explicit user approval. Save needs no override. A request for Min authorizes its smaller pool. The CLI records Min as `NON-STANDARD OVERRIDE` automatically.
-2. **NEVER** skip searching for same-field accepted papers, and **NEVER** fill `--refs-dir` with random arXiv preprints, workshop papers, unverified drafts, or off-topic papers.
+2. **NEVER** skip searching for same-field same-genre peer papers, **NEVER** mix empirical/method papers into a survey evaluation pool to pad `K`, and **NEVER** fill `--refs-dir` with off-topic papers, short workshop stubs, unverified random drafts, or unrelated arXiv dumps. Under the default Contemporary Same-Field policy, accepted same-genre papers from the latest target/sister venues take priority, and verified contemporary same-field same-genre full-length arXiv preprints (`>= 6` pages) are explicitly permitted to complete the `K`-paper pool provided every entry is transparently tagged in `peer_provenance.json` and passes both `--expected-genre` and the TF-IDF same-field relevance audit.
 3. **NEVER** pass `--allow-nonstandard-protocol` or `--allow-weak-model` on your own initiative. Those flags are strictly scoped and require explicit user approval (`--allow-nonstandard-protocol` covers pool/protocol deviations; `--allow-weak-model` covers weak-model or failed runtime sanity overrides), with reasons printed at the top of the report.
 4. **NEVER** hand-estimate or fabricate `P(Accept)`, percentiles, or pairwise outcomes outside `p-accept evaluate`.
 5. Stop and ask the user how to proceed if the peer pool is too small or the CLI exits with code `2` and `[PROTOCOL GUARD — USER PERMISSION REQUIRED]`. Explain the reason. For a shortfall, report how many verified same-field peers were found and how many are missing. Show `SUGGESTED_PAPERS_TO_DOWNLOAD.md` when available.
@@ -68,39 +68,49 @@ The active `v4_1` calibrators (`references/calibration_weights_v41_lw.json` Core
 
 ## 3-Step Workflow
 
-### Step 1 — Assemble the prior-year reference pool
+### Step 1 — Assemble a contemporary same-field reference pool
 
 The examples below use 10 peers for Save and Standard. For Min, use 6 for the download count (`--k` or `--count`). If the user specifies a larger pool, collect that many peers.
 
-Ask the user for:
+Ask the user (or inspect from context) for:
 - **Candidate manuscript path** (PDF or Markdown)
-- **Target venue and year** (e.g., `ICLR 2026`, `ISCA 2026`, `ASPLOS 2026`, `NeurIPS 2025`)
+- **Target venue and year** (e.g., `ACL 2027`, `ICLR 2027`, `ISCA 2027`, `NeurIPS 2026`)
 - **Reference papers source** (choose the cleanest option available):
 
-1. **Option A — Preset-First Automatic Same-Field Peer Fetching (Default & Recommended!):**
-   P-Accept ships a verified, metadata-only **Preset Conference Catalog** (`data/presets/`, **36 conferences / 55,787 verified accepted main-track papers** across `ICLR`, `NeurIPS`, `ICML`, `COLM`, `AAAI`, `CVPR`, `ICCV`, `ECCV`, `ACL`, `EMNLP`, `KDD`, `ISCA`, `ASPLOS`, `MICRO`, `HPCA`, `DAC`, `OSDI`, `SOSP`, `SIGMOD`, `CHI`, `CCS`, `MICCAI`).
-   - Check bundled presets or inspect top-matched verified prior-year peers **before** downloading:
+1. **Option A — Contemporary Same-Field, Same-Genre Peer Gathering (Default & Recommended!):**
+   In fast-moving AI/ML/NLP fields, built-in preset catalogs often lag 12–18+ months behind the submission frontier and frequently lack genre parity (e.g., matching a survey against empirical method papers). Build a fresh, same-era, same-subfield, **same-genre** pool using a strict **three-tier cascade** (for surveys, search exclusively for surveys—direct same-topic concurrent surveys first, then recent peer-reviewed surveys in the same field, then contemporary same-field arXiv surveys):
+   - **Tier 1 (Target Venue, Latest Edition):** Search the latest published proceedings of the target venue online (e.g., ACL Anthology, OpenReview, CVF, USENIX) for same-field, same-genre accepted papers (tag `provenance: "official_proceedings"` or `"arxiv_venue_verified"`).
+   - **Tier 2 (Sister Top Venues, Last ~12–18 Months):** Expand to peer-reviewed same-field, same-genre papers accepted at comparable venues/journals (e.g., NLP/ML: `ACL`, `EMNLP`, `ICLR`, `ICML`, `NeurIPS`, `COLM`, `IJCAI`, `TMLR`).
+   - **Tier 3 (Contemporary Same-Field, Same-Genre arXiv Backfill):** If recent peer-reviewed same-genre papers in a narrow frontier subfield are fewer than `K`, backfill remaining slots with representative, full-length (`>= 6` pages) contemporary same-field, **same-genre** arXiv preprints (tag `provenance: "arxiv_preprint"`).
+   - Write a prioritized JSON manifest (`paper_id`, `title`, `venue`, `year`, `provenance`, `tier`, `manuscript_type`, optional `genre_verified`, `pdf_url` or `local_path`) and build/audit the pool with `scripts/build_contemporary_pool.py` (passing `--expected-genre survey` for surveys, or `method` / `benchmark` / `theory` accordingly):
      ```bash
-     p-accept presets
-     p-accept search-peers --candidate /path/to/my_paper.pdf --venue ICLR --year 2027 --top 15
-     # Optionally download the top 10 verified PDFs directly:
-     p-accept search-peers --candidate /path/to/my_paper.pdf --venue ICLR --year 2027 --download-dir ./refs_ICLR_2026 --k 10
+     python scripts/build_contemporary_pool.py \
+       --manifest ./contemporary_manifest.json \
+       --candidate /path/to/my_paper.pdf \
+       --venue ACL --year 2027 --main-page-limit 8 \
+       --expected-genre survey \
+       --out-dir ./refs_2026_contemporary --k 10 --min-pages 6
      ```
-   - Or simply omit `--refs-dir` when calling `p-accept evaluate` (or run `p-accept fetch-refs --source auto --venue <V> --year <PRIOR_YEAR> --count 10 --out-dir ./refs_<V>_<PRIOR_YEAR>`): P-Accept **searches our local preset catalog first** via TF-IDF (excluding candidate self-matches and balancing Poster/Spotlight/Oral tiers), fetches **official camera-ready proceedings PDFs first** (`CVF`, `ACL Anthology`, `AAAI`, `USENIX`, `OpenReview` / `api2.openreview.net`), and applies **4 strict arXiv version guards** when falling back to arXiv (title Jaccard $\ge 0.90$ + colon-prefix lock, date-window check, workshop/stub comment rejection with venue-confirmation priority, and venue-aware minimum page count $\ge 7$ pages for full papers / $\ge 5$ for 6-page EDA), stamping each peer's source provenance (`Official PDF` / `arXiv Verified` / `arXiv Preprint` / `Local PDF`) onto the report and Protocol Compliance Receipt before locking into strict offline mode.
-   - If the search comes up short, use the suggested titles and DOI links to identify missing peers.
-   - *(Pass `--ref-selection random` only if you explicitly want venue-wide random peers instead of same-field peers.)*
+     This downloads/validates exactly `K` unique PDFs, rejects self-matches/duplicates/short stubs/genre mismatches, writes `peer_provenance.json` (with `manuscript_type`) + `venue_meta.json`, and enforces `audit_reference_pool` (TF-IDF mean similarity `>= 0.035`).
+   - **Step 2 flags for contemporary pools:** Pass `--ref-year <pool_latest_year> --recency-offset 0.0` (removes the stale prior-year drift penalty when peers are contemporary) and pass `--no-oral` when the bundled preset does not yet contain top-tier Award/Oral tags for `<pool_latest_year>` (unless supplying a matching contemporary `--oral-refs-dir`), preventing Stage 2 from silently falling back to an older preset year.
 
-2. **Option B — Local PDF folder (for paywalled / closed-proceedings venues with few open-access PDFs):**
+2. **Option B — Strict Single-Venue Historical Preset Mode (Optional for legacy single-venue bar calibration):**
+   P-Accept ships a metadata-only **Preset Conference Catalog** (`data/presets/`, **36 conferences / 55,787 verified accepted main-track papers** across `ICLR`, `NeurIPS`, `ICML`, `COLM`, `AAAI`, `CVPR`, `ICCV`, `ECCV`, `ACL`, `EMNLP`, `KDD`, `ISCA`, `ASPLOS`, `MICRO`, `HPCA`, `DAC`, `OSDI`, `SOSP`, `SIGMOD`, `CHI`, `CCS`, `MICCAI`). Use this **only** when the user explicitly prefers strict historical single-venue accepted-paper calibration over recency:
    ```bash
-   p-accept fetch-refs --source local --local-dir /path/to/prior_year_pdfs \
-     --venue ISCA --year 2025 --count 10 --out-dir ./refs_ISCA_2025
+   p-accept presets
+   p-accept search-peers --candidate /path/to/my_paper.pdf --venue ICLR --year 2027 --top 15
+   p-accept search-peers --candidate /path/to/my_paper.pdf --venue ICLR --year 2027 --download-dir ./refs_ICLR_2026 --k 10
+   ```
+   Official camera-ready PDFs are fetched first with 4 arXiv version guards when falling back. If short, report the titles/DOIs from `SUGGESTED_PAPERS_TO_DOWNLOAD.md`.
+
+3. **Option C — Local PDF Folder:**
+   ```bash
+   p-accept fetch-refs --source local --local-dir /path/to/local_pdfs \
+     --venue ISCA --year 2026 --count 10 --out-dir ./refs_ISCA_2026
    ```
    *(For any custom venue not in `references/venues.yaml`, pass `--accept-rate <0.XX>` to `p-accept evaluate`!)*
 
-3. **Option C — Guided Agent Gathering (proceedings sites / DBLP / OpenReview):**
-   Gather the required number of accepted papers from the target venue's previous year into `./refs_<VENUE>_<PRIOR_YEAR>/*.pdf` **before** entering the offline evaluation step.
-
-> **Important:** Download/collect all reference papers in Step 1 **before** Step 2 begins. Never access the internet during Step 2. When gathering `<Venue> <Year>` online in Step 1, also check and return the target year's `main_body_page_limit` tag (zero extra evaluation tokens) and pin it via `--main-page-limit <N>` (or `venue_meta.json` via `fetch-refs` / `search-peers`); `p-accept evaluate` directly rejects drafts whose main-body page count is `< main_body_page_limit - 2` before running any LLM calls.
+> **Important:** Download/collect all reference papers in Step 1 **before** Step 2 begins. Never access the internet during Step 2. When gathering `<Venue> <Year>` online in Step 1, also check and pin the target year's `main_body_page_limit` via `--main-page-limit <N>` (or `venue_meta.json`); `p-accept evaluate` rejects drafts whose main-body page count is `< main_body_page_limit - 2` before running any LLM calls.
 
 ---
 
@@ -142,9 +152,9 @@ For a different mode, add the corresponding `--token-mode` option from the table
 
 ### Step 3 — Deliver the Two-Part PDF Report & Actionable Diagnostics
 
-Read the generated `p_accept_report.md` (and `.json`), verify that `p_accept_report.pdf` was generated (or re-render anytime with `p-accept render-pdf p_accept_report.json --lang en|zh --out p_accept_report.pdf`; if the user asked in Chinese, pass `--lang zh` and optionally translate the Part II dossier/pairwise prose into natural Chinese in a localized JSON before rendering so the entire PDF reads in cohesive Chinese), and present to the user:
-1. **Dashboard PDF Review Report:** Link prominently to the generated `p_accept_report.pdf` (plus `.md` and `.json`), confirm the **Protocol Compliance Receipt** (actual status label, token mode, `K`, `M` and mean same-field similarity), and report the **Peer Alignment (Sanity Check)** result (concordance, Somers' $D$, permutation $p$-value, or `UNVERIFIED` when no tier contrast exists, plus any `WARN`/`FAIL` banner).
-2. **Positioning Verdict & Calibrated Acceptance Probability:** Present the 5-tier venue-calibrated positioning band (**Reject → Borderline Reject → Borderline Accept → Accept → Strong Accept**), headline Oracle Consensus Merit $P(\text{Accept})$ with 90% CI and base-rate lift ratio (plotted directly on the Page-1 `0% → 100%` number line), alongside the Single-Shot Committee Lottery $P_{\text{1-shot}}$, listwise/pairwise breakdown, and Arbuzov noise multiplier $\gamma_v$. When Stage 2 ran, report its Accepted Score, rank out of the actual cohort size including the draft, peer mix, standing against award papers and actual anchor duels.
+Read the generated `p_accept_report.md` (and `.json`), verify that `p_accept_report.pdf` was generated (or re-render anytime with `p-accept render-pdf p_accept_report.json --lang en|zh --out p_accept_report.pdf`; if the user asked in Chinese, pass `--lang zh` and optionally translate the Part II dossier/pairwise prose into natural Chinese in a localized JSON before rendering; if headless Chrome/Chromium is installed outside default paths—e.g., Playwright's Chrome for Testing or Microsoft Edge—symlink it to a temporary `bin/chromium` and prepend that directory to `PATH` with `--engine chrome --lang zh` to avoid falling back to Matplotlib), and present to the user:
+1. **Dashboard PDF Review Report:** Link prominently to the generated `p_accept_report.pdf` (plus `.md` and `.json`), confirm the **Protocol Compliance Receipt** (actual status label, token mode, `K`, `M`, mean same-field similarity, **exact peer-pool year distribution, cross-venue composition, and accepted-vs-arXiv ratio**), and report the **Peer Alignment (Sanity Check)** result (concordance, Somers' $D$, permutation $p$-value, or `UNVERIFIED` when no tier contrast exists, plus any `WARN`/`FAIL` banner).
+2. **Positioning Verdict & Calibrated Acceptance Probability:** Present the 5-tier venue-calibrated positioning band (**Reject → Borderline Reject → Borderline Accept → Accept → Strong Accept**), headline Oracle Consensus Merit $P(\text{Accept})$ with 90% CI and base-rate lift ratio (plotted directly on the Page-1 `0% → 100%` number line), alongside the Single-Shot Committee Lottery $P_{\text{1-shot}}$, listwise/pairwise breakdown, and Arbuzov noise multiplier $\gamma_v$. When the pool mixes cross-venue peers or arXiv preprints, explicitly state that absolute $P(\text{Accept})$ reflects competitiveness against that contemporary same-field frontier cohort rather than a pure single-venue historical cutoff calibration. When Stage 2 ran, report its Accepted Score, rank out of the actual cohort size including the draft, peer mix, standing against award papers and actual anchor duels.
 3. **Peer-Anchored Dimension Profile:** Mean rank and peer percentile vs. prior-year accepted papers across **Novelty, Methodology, Experiments, Clarity, Veto Resistance, and Overall Merit**.
 4. **Direct Head-to-Head Pairwise Verdicts:** Win/tie/loss outcomes and `E[H · ΔV]` verdict summaries against the stratified accepted anchors (plus C1/C2/C3 isolated Prosecutor/Defender findings).
 5. **Actionable Revision Priorities:** Concrete strengths where the draft beats accepted peers, the specific technical/empirical gaps hurting its standing, and the **top 3 highest-leverage revisions** before submission.
@@ -154,6 +164,7 @@ Read the generated `p_accept_report.md` (and `.json`), verify that `p_accept_rep
 ## Honest Limits (tell the user)
 
 - Peer review itself has substantial irreducible noise near the decision cutoff (Arbuzov et al., 2026: even top-10% ICLR papers face ~15–25% single-shot rejection). A strong paper realistically lands in the **45%–75%** range rather than 95%+.
+- **Calibration assumption under Contemporary Same-Field pools:** P-Accept's probability calibrator assumes the reference cohort sits near the venue's accepted bar. When a pool mixes accepted papers from sister venues or contemporary arXiv preprints to keep pace with a fast-moving field, relative rankings, pairwise duels, and actionable revision feedback gain temporal validity, while the absolute `P(Accept)` scalar should be read as competitiveness against that contemporary frontier cohort rather than an exact single-venue historical cutoff probability.
 - On held-out ICLR 2023 out-of-fold validation (`results/v41/v41_cv_summary.json`), `v4_1` achieves `ROC-AUC = 0.824` (`95% CI [0.743, 0.897]`) fused ($N=120$) and `0.778` listwise ($N=200$, `ECE = 0.042`). On clean held-out ICLR 2025 ($N=60$ ensemble), `v4_1` separates tiers monotonically from `Withdrawn 6.7%` and `Desk-Rej 20.8%` through `Reject 30.4%`, `Poster 33.7%`, `Spotlight 38.4%`, up to `Oral 72.5%` (Spearman rating $\rho = 0.494$, $p = 6.0 \times 10^{-5}$ for `sol_1shot`; inter-model Spearman $\rho = 0.937$), with `0%` inversions (`0/243`) on the Safe-Toy stress test.
 - On zero-shot Computer Architecture (`ISCA/ASPLOS/MICRO/HPCA`, $N=45$), `v4_1` separates Best Papers from regular accepted papers at **`ROC-AUC 0.778`** (`95% CI [0.611, 0.912]`, Mann-Whitney $p = 0.00136$; `0.707` on 2026 post-cutoff papers, $n=20$) with zero architecture retraining.
 - Treat the output as a calibrated, peer-anchored second opinion with a 90% confidence interval—not an oracle verdict.
